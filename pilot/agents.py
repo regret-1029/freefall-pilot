@@ -137,7 +137,18 @@ class AgentRouter:
         self.stop_gate = stop_gate or brain.stop_gate
         self._running_procs: dict[int, asyncio.subprocess.Process] = {}
         self._running_tasks: dict[int, asyncio.Task[Any]] = {}
+        self._request_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.codex_sandbox: str = cfg.codex_sandbox if cfg.codex_sandbox in ("read-only", "workspace-write") else "workspace-write"
+
+    async def shutdown(self) -> None:
+        """Cancel background agent polling/runner tasks cleanly before closing SQLite."""
+        tasks = list(self._running_tasks.values())
+        self._running_tasks.clear()
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     # -- Discovery & Status -------------------------------------------------
 
@@ -257,10 +268,65 @@ class AgentRouter:
             raise ValueError("任务内容不能为空")
 
         if request_id:
-            existing = self.ledger.find_by_request_id(actor, request_id)
-            if existing is not None:
-                return existing
+            req_key = (actor, request_id.strip())
+            lock = self._request_locks.setdefault(req_key, asyncio.Lock())
+            async with lock:
+                try:
+                    existing = self.ledger.find_by_request_id(actor, request_id)
+                    if existing is not None:
+                        return existing
+                    return await self._submit_unlocked(
+                        agent,
+                        cleaned,
+                        mode=mode,
+                        provider=provider,
+                        attach_screenshot=attach_screenshot,
+                        attachment_jpeg=attachment_jpeg,
+                        auto_send=auto_send,
+                        parent_local_id=parent_local_id,
+                        resume_session_id=resume_session_id,
+                        parent_mode=parent_mode,
+                        actor=actor,
+                        source_ip=source_ip,
+                        request_id=request_id,
+                    )
+                finally:
+                    if not lock.locked():
+                        self._request_locks.pop(req_key, None)
 
+        return await self._submit_unlocked(
+            agent,
+            cleaned,
+            mode=mode,
+            provider=provider,
+            attach_screenshot=attach_screenshot,
+            attachment_jpeg=attachment_jpeg,
+            auto_send=auto_send,
+            parent_local_id=parent_local_id,
+            resume_session_id=resume_session_id,
+            parent_mode=parent_mode,
+            actor=actor,
+            source_ip=source_ip,
+            request_id=None,
+        )
+
+    async def _submit_unlocked(
+        self,
+        agent: str,
+        cleaned: str,
+        *,
+        mode: str | None = None,
+        provider: str | None = None,
+        attach_screenshot: bool = False,
+        attachment_jpeg: bytes | None = None,
+        auto_send: bool = True,
+        parent_local_id: int | None = None,
+        resume_session_id: str | None = None,
+        parent_mode: str | None = None,
+        actor: str = "mobile",
+        source_ip: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
         gen = self.stop_gate.snapshot()
         aid = (agent or self.cfg.default_agent or "codex").strip().lower()
 
@@ -298,6 +364,9 @@ class AgentRouter:
                 cleaned,
                 launcher_dir=Path(self.cfg.launcher_dir),
             )
+            # Re-verify generation immediately after async detection before ANY task creation or launch!
+            if not self.stop_gate.is_valid(gen):
+                raise ControlLockedError("任务派发期间已被急停拦截")
             if plan is not None:
                 rec = self.ledger.create_task(
                     cleaned,
@@ -348,6 +417,9 @@ class AgentRouter:
                 )
                 return rec
 
+        if not self.stop_gate.is_valid(gen):
+            raise ControlLockedError("任务派发期间已被急停拦截")
+
         if aid == "antigravity":
             return await self._submit_antigravity(
                 cleaned,
@@ -395,6 +467,24 @@ class AgentRouter:
 
         aid = orig.get("agent") or "freefall"
         if aid == "freefall":
+            if request_id:
+                req_key = (actor, request_id.strip())
+                lock = self._request_locks.setdefault(req_key, asyncio.Lock())
+                async with lock:
+                    try:
+                        existing = self.ledger.find_by_request_id(actor, request_id)
+                        if existing is not None:
+                            return existing
+                        return await self.brain.answer_task(
+                            local_id,
+                            cleaned,
+                            actor=actor,
+                            source_ip=source_ip,
+                            request_id=request_id,
+                        )
+                    finally:
+                        if not lock.locked():
+                            self._request_locks.pop(req_key, None)
             return await self.brain.answer_task(
                 local_id,
                 cleaned,
@@ -529,7 +619,7 @@ class AgentRouter:
                 text=text,
                 mode=sandbox,
             )
-            task = asyncio.create_task(self._run_codex_proc(local_id, cmd, img_tmp), name=f"codex-{local_id}")
+            task = asyncio.create_task(self._run_codex_proc(local_id, cmd, img_tmp, generation), name=f"codex-{local_id}")
             self._running_tasks[local_id] = task
             img_tmp = None  # ownership transferred to _run_codex_proc finally block
             return rec
@@ -540,11 +630,15 @@ class AgentRouter:
                 except Exception:
                     pass
 
-    async def _run_codex_proc(self, local_id: int, cmd: list[str], img_tmp: Path | None) -> None:
+    async def _run_codex_proc(self, local_id: int, cmd: list[str], img_tmp: Path | None, generation: int) -> None:
         final_messages: list[str] = []
         notes: list[str] = []
         thread_id: str | None = None
         try:
+            if not self.stop_gate.is_valid(generation):
+                self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截 Codex 启动")
+                self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
+                return
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -553,6 +647,12 @@ class AgentRouter:
                 stderr=asyncio.subprocess.PIPE,
                 creationflags=creationflags,
             )
+            if not self.stop_gate.is_valid(generation):
+                if proc.pid:
+                    _kill_pid_tree(proc.pid)
+                self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="启动瞬间已被急停终止")
+                self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
+                return
             self._running_procs[local_id] = proc
             assert proc.stdout is not None
             while True:
@@ -670,7 +770,12 @@ class AgentRouter:
         generation: int,
         request_id: str | None = None,
     ) -> dict[str, Any]:
+        if not self.stop_gate.is_valid(generation):
+            raise ControlLockedError("急停已拦截 Antigravity 启动")
         mode, info = self._antigravity_transport()
+        if not self.stop_gate.is_valid(generation):
+            raise ControlLockedError("急停已拦截 Antigravity 启动")
+
         if mode == "conversation_api":
             ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
             csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
@@ -682,8 +787,14 @@ class AgentRouter:
                 provider="antigravity",
                 parent_local_id=parent_local_id,
                 state="active",
+                actor=actor,
+                request_id=request_id,
             )
             local_id = rec["local_id"]
+            if not self.stop_gate.is_valid(generation):
+                rec = self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截，未启动 Antigravity") or rec
+                self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
+                return rec
             payload: dict[str, Any] = {
                 "title": f"手机任务 #{local_id}",
                 "model": "pro",
@@ -709,7 +820,18 @@ class AgentRouter:
             body = r.json()
             conv = body.get("conversation") or {}
             cid = str(conv.get("id") or conv.get("conversationId") or "")
-            self.ledger.update_task(local_id, session_id=cid, notes=[f"已在 Antigravity 创建任务会话"])
+            # If E-Stop fired while CreateConversation was in flight, DO NOT mark done or start poller!
+            if not self.stop_gate.is_valid(generation):
+                rec = self.ledger.update_task(
+                    local_id,
+                    session_id=cid or None,
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="请求在途期间触发了急停，Antigravity 远端会话无法自动撤回，请核查电脑",
+                ) or rec
+                self.bus.publish("task.stale", local_id=local_id, agent="antigravity", state="stale_unknown")
+                return rec
+            self.ledger.update_task(local_id, session_id=cid, notes=["已在 Antigravity 创建任务会话"])
             self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "conversation_id": cid})
             self.bus.publish("task.created", local_id=local_id, agent="antigravity", session_id=cid, text=text)
             if cid:
@@ -726,11 +848,17 @@ class AgentRouter:
                 provider="antigravity:agy",
                 parent_local_id=parent_local_id,
                 state="active",
+                actor=actor,
+                request_id=request_id,
             )
             local_id = rec["local_id"]
+            if not self.stop_gate.is_valid(generation):
+                rec = self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截，未启动 agy") or rec
+                self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
+                return rec
             self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "mode": "agy_cli"})
             self.bus.publish("task.created", local_id=local_id, agent="antigravity", text=text)
-            task = asyncio.create_task(self._run_agy_cli(local_id, exe, text), name=f"agy-cli-{local_id}")
+            task = asyncio.create_task(self._run_agy_cli(local_id, exe, text, generation), name=f"agy-cli-{local_id}")
             self._running_tasks[local_id] = task
             return rec
 
@@ -834,9 +962,13 @@ class AgentRouter:
         finally:
             self._running_tasks.pop(local_id, None)
 
-    async def _run_agy_cli(self, local_id: int, exe: str, text: str) -> None:
+    async def _run_agy_cli(self, local_id: int, exe: str, text: str, generation: int) -> None:
         workdir = Path(self.cfg.agent_workdir) if (self.cfg.agent_workdir and Path(self.cfg.agent_workdir).exists()) else Path.cwd()
         try:
+            if not self.stop_gate.is_valid(generation):
+                self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截，未启动 agy")
+                self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
+                return
             proc = await asyncio.create_subprocess_exec(
                 exe, "run", "--mode", "accept-edits", wrap_antigravity_prompt(text),
                 cwd=str(workdir),
@@ -845,6 +977,12 @@ class AgentRouter:
                 stderr=asyncio.subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if not self.stop_gate.is_valid(generation):
+                if proc.pid:
+                    _kill_pid_tree(proc.pid)
+                self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="启动瞬间已被急停终止")
+                self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
+                return
             self._running_procs[local_id] = proc
             out_bytes, _ = await proc.communicate()
             cur = self.ledger.get_task(local_id)
@@ -1025,7 +1163,19 @@ class AgentRouter:
                 task.cancel()
             self._running_tasks.pop(lid, None)
 
-        # 3) Inspect any still-active non-freefall tasks (e.g., Antigravity remote ConversationService)
+        # 3) Inspect any still-active OR already-stale_unknown non-freefall tasks
+        for stale_t in self.ledger.list_stale_pilot_tasks():
+            aid = stale_t.get("agent") or "freefall"
+            if aid == "freefall":
+                continue
+            all_external_confirmed = False
+            task_receipts.append({
+                "local_id": stale_t["local_id"],
+                "agent": aid,
+                "status": "stale_unknown",
+                "detail": stale_t.get("stale_reason") or "先前急停未能确认外部状态，仍需核查电脑",
+            })
+
         for active in self.ledger.list_active_pilot_tasks():
             aid = active.get("agent") or "freefall"
             if aid == "freefall":
@@ -1081,6 +1231,11 @@ class AgentRouter:
             "ok": stop_status == "confirmed",
             "local_blocked": True,
             "stop_status": stop_status,
+            "detail": (
+                "已确认急停生效"
+                if stop_status == "confirmed"
+                else "本机已停止输入，但仍有外部任务未能确认停止，请核查电脑"
+            ),
             "estop_locked": self.stop_gate.is_stopped,
             "generation": self.stop_gate.generation,
             "via": via,

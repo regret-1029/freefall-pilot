@@ -79,7 +79,7 @@ def _apk_metadata(apk_path: Path | None) -> dict[str, Any]:
     sidecar = apk_path.with_name(apk_path.name + ".json")
     if sidecar.exists():
         try:
-            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
         except Exception:
             meta = {}
     build_type = str(meta.get("build_type") or "debug").lower()
@@ -361,6 +361,7 @@ def create_app(
         try:
             yield
         finally:
+            await state.agents.shutdown()
             await state.stop_status_cache()
             state.tunnel.stop()
             await state.asr.close()
@@ -625,9 +626,15 @@ def create_app(
     async def wake_app(app_id: str, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request, allow_internal=True)
         try:
-            res = await asyncio.to_thread(state.wake.wake, app_id)
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        try:
+            res = await asyncio.to_thread(state.wake.wake, app_id, generation=gen)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if res.get("aborted"):
+            raise HTTPException(status_code=423, detail=str(res.get("message") or "操作已被急停拦截"))
         asyncio.create_task(state.refresh_caches_once())
         state.ledger.audit(
             actor=actor,
@@ -843,9 +850,13 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.post("/api/v1/stop")
-    async def emergency_stop(request: Request) -> dict[str, Any]:
+    async def emergency_stop(request: Request) -> JSONResponse:
         actor, ip = _require_stop_auth(request)
-        return await state.agents.emergency_stop_all(actor=actor, source_ip=ip)
+        res = await state.agents.emergency_stop_all(actor=actor, source_ip=ip)
+        # Return HTTP 503 when external stop is only partial/unconfirmed so legacy clients
+        # checking only HTTP 2xx can NEVER misreport full stop confirmation!
+        status_code = 200 if res.get("stop_status") == "confirmed" else 503
+        return JSONResponse(status_code=status_code, content=res)
 
     @app.post("/api/v1/resume")
     async def resume_control(request: Request) -> dict[str, Any]:
@@ -1061,7 +1072,8 @@ def create_app(
         }
         if "hwnd" in req.model_fields_set:
             state.clear_staged_frames()
-            vp = await asyncio.to_thread(state.brain.set_viewport, req.hwnd, req.title, focus=req.focus)
+            allow_focus = bool(req.focus) and (not state.stop_gate.is_stopped)
+            vp = await asyncio.to_thread(state.brain.set_viewport, req.hwnd, req.title, focus=allow_focus)
             res.update(vp)
             await state.brain.push_single_frame()
         if req.watch is not None:

@@ -736,14 +736,12 @@
       state.stagedAttachment = null;
       try {
         const r = await api("/api/v1/stop", { method: "POST" });
-        if (!r.ok) {
-          toast(r.data.detail || "尚未确认急停生效，请检查连接和电脑状态");
-        } else if (r.data.stop_status === "confirmed") {
+        if (r.data && r.data.stop_status === "confirmed" && r.ok) {
           toast(`已确认急停（${r.data.elapsed_ms}ms）`);
-        } else if (r.data.stop_status === "partial") {
+        } else if (r.data && r.data.stop_status === "partial") {
           toast("本机已停止输入，但仍有外部任务需核查（请查看记录）", 4500);
         } else {
-          toast("尚未确认急停生效，请检查连接和电脑状态", 4500);
+          toast(r.data?.detail || "尚未确认急停生效，请检查连接和电脑状态", 4500);
         }
       } catch {
         toast("急停请求超时或失败，请检查连接和电脑状态", 4500);

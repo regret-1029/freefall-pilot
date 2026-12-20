@@ -384,11 +384,11 @@ class PilotApi(private val store: PilotStore) {
         runCatching {
             client.newCall(builder.build()).execute().use { resp ->
                 val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
-                if (!resp.isSuccessful || obj == null) {
+                if (obj == null || (!resp.isSuccessful && !obj.has("stop_status"))) {
                     return@withContext ApiResult(
                         false,
                         resp.code,
-                        message = obj?.optString("detail") ?: "尚未确认急停生效，请检查连接和电脑状态",
+                        message = obj?.optString("detail").orEmpty().ifBlank { "尚未确认急停生效，请检查连接和电脑状态" },
                     )
                 }
                 val via = obj.optString("via", "ok")

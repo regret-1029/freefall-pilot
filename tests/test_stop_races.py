@@ -252,7 +252,7 @@ def test_a2_honest_stop_receipt_when_external_unconfirmed(tmp_path: Path) -> Non
         t_agy = pilot.ledger.create_task("查文档", agent="antigravity", session_id="conv-123", mode="原生直连", state="active")
 
         stop_r = client.post("/api/v1/stop")
-        assert stop_r.status_code == 200
+        assert stop_r.status_code == 503
         body = stop_r.json()
         assert body["local_blocked"] is True
         assert body["stop_status"] == "partial"

@@ -14,6 +14,35 @@ from typing import Any
 
 _UNSET: Any = object()
 
+PROTECTED_TERMINAL_STATES: frozenset[str] = frozenset({"stopped", "stale_unknown", "failed"})
+
+
+def normalize_freefall_outcome(
+    mode: str | None,
+    state: str,
+    raw_outcome: str | None,
+    existing_outcome: str | None = None,
+) -> str | None:
+    """Single authoritative outcome normalizer shared by WS updates and periodic reconcile.
+
+    Ensures dry-run / guide tasks are NEVER upgraded to `completed`, stopped tasks stay
+    `stopped`, and stale_unknown tasks have `NULL` outcome.
+    """
+    if state == "stale_unknown":
+        return None
+    if state == "stopped":
+        return "stopped"
+    if state == "failed":
+        return "error"
+    if state == "done":
+        if raw_outcome == "needs_input" or existing_outcome == "needs_input":
+            return "needs_input"
+        if (mode or "").lower() in ("dry-run", "guide") or existing_outcome == "previewed":
+            if raw_outcome in (None, "", "completed", "previewed"):
+                return "previewed"
+        return raw_outcome or existing_outcome or "completed"
+    return raw_outcome
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
@@ -165,16 +194,23 @@ class Ledger:
         now = utc_now_iso()
         req_clean = request_id.strip() if isinstance(request_id, str) and request_id.strip() else None
         with self._lock:
-            cur = self._conn.execute(
-                """
-                INSERT INTO tasks
-                  (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, request_id, created_ts, updated_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, req_clean, now, now),
-            )
-            self._conn.commit()
-            return self.get_task(int(cur.lastrowid))  # type: ignore[return-value]
+            try:
+                cur = self._conn.execute(
+                    """
+                    INSERT INTO tasks
+                      (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, request_id, created_ts, updated_ts)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, req_clean, now, now),
+                )
+                self._conn.commit()
+                return self.get_task(int(cur.lastrowid))  # type: ignore[return-value]
+            except sqlite3.IntegrityError:
+                if req_clean and actor:
+                    existing = self.find_by_request_id(actor, req_clean)
+                    if existing is not None:
+                        return existing
+                raise
 
     def find_by_request_id(self, actor: str, request_id: str) -> dict[str, Any] | None:
         req_clean = request_id.strip()
@@ -284,6 +320,20 @@ class Ledger:
                 ).fetchall()
             return [self._row_to_task(r) for r in rows if r is not None]
 
+    def list_stale_pilot_tasks(self, agent: str | None = None) -> list[dict[str, Any]]:
+        """List pilot tasks currently in `stale_unknown` (unverified external stop/disconnect)."""
+        with self._lock:
+            if agent is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM tasks WHERE source = 'pilot' AND agent = ? AND state = 'stale_unknown' ORDER BY local_id ASC",
+                    (agent,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM tasks WHERE source = 'pilot' AND state = 'stale_unknown' ORDER BY local_id ASC"
+                ).fetchall()
+            return [self._row_to_task(r) for r in rows if r is not None]
+
     def mark_active_tasks_stale(self, reason: str, *, agent: str = "freefall") -> list[dict[str, Any]]:
         """Mark all in-flight tasks for an agent as stale_unknown on disconnect (never auto-resubmit)."""
         now = utc_now_iso()
@@ -337,33 +387,48 @@ class Ledger:
             for ff_id, bt in brain_by_id.items():
                 existing = self.find_by_freefall_id(ff_id)
                 b_state = str(bt.get("state") or "active")
-                b_outcome = bt.get("outcome")
+                b_outcome_raw = bt.get("outcome")
                 b_notes = list(bt.get("notes") or [])
                 if existing is None:
+                    ext_mode = str(bt.get("mode") or "unknown")
+                    norm_out = normalize_freefall_outcome(ext_mode, b_state, b_outcome_raw)
                     ext = self.create_task(
                         str(bt.get("title") or f"external task #{ff_id}"),
-                        mode="unknown",
+                        mode=ext_mode,
                         source="external",
                         freefall_id=ff_id,
                         state=b_state,
                     )
                     ext = self.update_task(
                         ext["local_id"],
-                        outcome=b_outcome,
+                        outcome=norm_out,
                         notes=b_notes,
                     ) or ext
                     external_added.append(ext)
                 else:
+                    if existing.get("agent") != "freefall":
+                        continue
+                    # Protected terminal states MUST NEVER be regressed/overwritten by periodic reconcile!
+                    if existing["state"] in PROTECTED_TERMINAL_STATES:
+                        continue
+                    norm_out = normalize_freefall_outcome(
+                        existing.get("mode"),
+                        b_state,
+                        b_outcome_raw,
+                        existing.get("outcome"),
+                    )
+                    if existing["state"] == "done" and b_state in ("active", "queued"):
+                        continue
                     changed = (
                         existing["state"] != b_state
-                        or existing["outcome"] != b_outcome
+                        or existing["outcome"] != norm_out
                         or existing["notes"] != b_notes
                     )
-                    if changed and existing["state"] != "stale_unknown":
+                    if changed:
                         upd = self.update_task(
                             existing["local_id"],
                             state=b_state,
-                            outcome=b_outcome,
+                            outcome=norm_out,
                             notes=b_notes,
                         )
                         if upd:

@@ -29,51 +29,35 @@ class StopGate:
 
     def __init__(self, killswitch: KillSwitch | None = None) -> None:
         self.killswitch = killswitch or KillSwitch()
-        self._lock = threading.RLock()
+        self._lock = self.killswitch._lock
         self.relay_lock = threading.Lock()
-        self._generation: int = 1
-        self._stopped: bool = False
 
     @property
     def is_stopped(self) -> bool:
-        with self._lock:
-            return self._stopped
+        return self.killswitch.stopped
 
     @property
     def generation(self) -> int:
-        with self._lock:
-            return self._generation
+        return self.killswitch.generation
 
     def snapshot(self) -> int:
         """Capture current generation or raise ControlLockedError if Emergency Stop is active."""
-        with self._lock:
-            if self._stopped or self.killswitch.stopped:
-                raise ControlLockedError("当前处于急停锁定状态，请先在手机点击「恢复控制」")
-            return self._generation
+        gen = self.killswitch.snapshot()
+        if gen is None:
+            raise ControlLockedError("当前处于急停锁定状态，请先在手机点击「恢复控制」")
+        return gen
 
     def trip(self) -> int:
         """Immediately block all in-flight and future local actions and advance generation."""
-        with self._lock:
-            self._stopped = True
-            self._generation += 1
-            self.killswitch.trip()
-            return self._generation
+        return self.killswitch.trip()
 
     def resume(self) -> int:
         """Explicitly unlock control for NEW operations while keeping all pre-stop generations invalid."""
-        with self._lock:
-            self._stopped = False
-            self._generation += 1
-            self.killswitch.reset()
-            return self._generation
+        return self.killswitch.reset()
 
     def is_valid(self, gen: int) -> bool:
-        with self._lock:
-            return (not self._stopped) and (not self.killswitch.stopped) and self._generation == gen
+        return self.killswitch.is_valid(gen)
 
     def run_if_valid(self, gen: int, fn: Callable[..., T], *args: Any, **kwargs: Any) -> tuple[bool, T | None]:
         """Atomically verify generation & stop state, then commit a short local side effect."""
-        with self._lock:
-            if self._stopped or self.killswitch.stopped or self._generation != gen:
-                return False, None
-            return True, fn(*args, **kwargs)
+        return self.killswitch.run_if_valid(gen, fn, *args, **kwargs)

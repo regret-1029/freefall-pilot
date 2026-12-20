@@ -1,4 +1,4 @@
-# 掌舵 · Freefall Pilot (`v0.4.1`)
+# 掌舵 · Freefall Pilot (`v0.4.2`)
 
 Windows 桌面 AI 任务与实时看屏的手机驾驶舱：在手机端派发任务、审核高风险操作、查看任务进度与明确回执、随时急停并恢复控制。
 
@@ -42,7 +42,7 @@ py -3.11 -m venv "$env:USERPROFILE\freefall-pilot-venv"
 
 # 2. 安装构建好的 wheel 包
 python -m pip install --upgrade pip
-pip install .\freefall_pilot-0.4.1-py3-none-any.whl
+pip install .\freefall_pilot-0.4.2-py3-none-any.whl
 
 # 3. 核对版本与本机环境提示
 freefall-pilot --version

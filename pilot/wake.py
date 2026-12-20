@@ -361,13 +361,23 @@ class WakeManager:
             })
         return out
 
-    def wake(self, app_id: str) -> dict[str, Any]:
+    def wake(self, app_id: str, *, generation: int | None = None) -> dict[str, Any]:
         spec = self.specs.get(app_id)
         if spec is None:
             raise KeyError(f"unknown wake app: {app_id}")
 
+        def _guarded(fn: Any, *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+            if self.stop_gate is not None and generation is not None:
+                return self.stop_gate.run_if_valid(generation, fn, *args, **kwargs)
+            if self.stop_gate is not None and self.stop_gate.is_stopped:
+                return False, None
+            return True, fn(*args, **kwargs)
+
         # If window already exists, bring it forward first
-        focused, title = focus_window_by_keywords(spec.title_keywords)
+        ok_f, res_f = _guarded(focus_window_by_keywords, spec.title_keywords)
+        if not ok_f:
+            return {"ok": False, "aborted": True, "app_id": app_id, "name": spec.name, "message": "急停已拦截应用唤醒"}
+        focused, title = res_f
         if focused:
             return {"ok": True, "app_id": app_id, "name": spec.name, "action": "focused", "window": title}
 
@@ -376,13 +386,19 @@ class WakeManager:
             return {"ok": False, "app_id": app_id, "name": spec.name, "message": "Windows only"}
         try:
             if lt == "startapp":
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{tgt}"], close_fds=True)
+                ok_l, _ = _guarded(subprocess.Popen, ["explorer.exe", f"shell:AppsFolder\\{tgt}"], close_fds=True)
+                if not ok_l:
+                    return {"ok": False, "aborted": True, "app_id": app_id, "name": spec.name, "message": "急停已拦截应用启动"}
             elif lt == "exe":
-                if not Path(tgt).exists():
+                if not tgt or not Path(tgt).exists():
                     return {"ok": False, "app_id": app_id, "name": spec.name, "message": f"未找到程序：{tgt}"}
-                subprocess.Popen([tgt], close_fds=True)
+                ok_l, _ = _guarded(subprocess.Popen, [tgt], close_fds=True)
+                if not ok_l:
+                    return {"ok": False, "aborted": True, "app_id": app_id, "name": spec.name, "message": "急停已拦截应用启动"}
             else:
-                os.startfile(tgt)  # type: ignore[attr-defined]
+                ok_l, _ = _guarded(os.startfile, tgt)  # type: ignore[attr-defined]
+                if not ok_l:
+                    return {"ok": False, "aborted": True, "app_id": app_id, "name": spec.name, "message": "急停已拦截应用启动"}
             return {"ok": True, "app_id": app_id, "name": spec.name, "action": "launched", "target": tgt}
         except Exception as exc:
             return {"ok": False, "app_id": app_id, "name": spec.name, "message": str(exc)}
@@ -436,7 +452,19 @@ class WakeManager:
                     "message": "急停已生效，未启动窗口或复制文本",
                 }
 
-            wake_res = self.wake(app_id)
+            wake_res = self.wake(app_id, generation=gen)
+            if wake_res.get("aborted") or not _still_allowed():
+                return {
+                    "ok": False,
+                    "aborted": True,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "foreground_verified": False,
+                    "clipboard_copied": False,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": "急停已生效，已拦截窗口唤醒与后续发送",
+                }
             if not wake_res.get("ok"):
                 return wake_res
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import io
 import json
 import logging
@@ -22,6 +23,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -32,7 +34,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from .config import PilotConfig
-from .ledger import Ledger, utc_now_iso
+from .ledger import Ledger, PROTECTED_TERMINAL_STATES, normalize_freefall_outcome, utc_now_iso
 from .power import PowerKeepAwake
 from .stop_gate import ControlLockedError, StopGate
 from .win_input import (
@@ -119,8 +121,15 @@ class BrainSupervisor:
         self.power = power or PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
         self.stop_gate = stop_gate or StopGate()
         self.killswitch = self.stop_gate.killswitch
-        self.executor = executor or CommandExecutor(killswitch=self.killswitch)
+        self.executor = executor or CommandExecutor(
+            killswitch=self.killswitch,
+            stop_gate=self.stop_gate,
+            live_check=lambda: self.drive_consent and self.mode == "drive",
+        )
+        self.executor.stop_gate = self.stop_gate
         self.executor.killswitch = self.killswitch
+        if self.executor.live_check is None:
+            self.executor.live_check = lambda: self.drive_consent and self.mode == "drive"
         self.notify_callback = notify_callback
         self.spawn_brain = spawn_brain
         self._capture_fn = capture_fn or self._default_capture
@@ -152,6 +161,7 @@ class BrainSupervisor:
         self._last_dispatched_local_id: int | None = None
 
         # Sharkode-style viewport targeting, adaptive FPS & "Watch Window" change detector
+        self._viewport_lock = threading.RLock()
         self.viewport_hwnd: int | None = None
         self.viewport_title: str = "整块电脑屏幕"
         self.viewport_scope: str = "full_screen"  # full_screen | desktop_region
@@ -165,31 +175,47 @@ class BrainSupervisor:
         self._watch_last_motion_ts: float = 0.0
         self._watch_last_check_ts: float = 0.0
 
-    def _default_capture(self, seq: int) -> CapturedFrame | None:
+    def _default_capture(self, seq: int, *, target_hwnd: int | None = None) -> CapturedFrame | None:
         return capture_screen_jpeg(
             seq,
             max_edge=self.cfg.capture_max_edge,
             jpeg_quality=self.cfg.jpeg_quality,
-            target_hwnd=self.viewport_hwnd,
+            target_hwnd=target_hwnd,
             draw_cursor=True,
         )
 
+    def _invoke_capture(self, seq: int, target_hwnd: int | None) -> CapturedFrame | None:
+        fn = self._capture_fn
+        try:
+            sig = inspect.signature(fn)
+            if "target_hwnd" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return fn(seq, target_hwnd=target_hwnd)
+        except (TypeError, ValueError):
+            pass
+        return fn(seq)
+
     def set_viewport(self, hwnd: int | None, title: str | None = None, *, focus: bool = True) -> dict[str, Any]:
-        self.viewport_version += 1
         if not hwnd:
-            self.viewport_hwnd = None
-            self.viewport_title = "整块电脑屏幕"
-            self.viewport_scope = "full_screen"
-            self.viewport_status = "ok"
-            self.viewport_error = None
-            self._watch_prev_thumb = None
-            return {
-                "hwnd": None,
-                "title": self.viewport_title,
-                "scope": self.viewport_scope,
-                "status": self.viewport_status,
-                "viewport_version": self.viewport_version,
-            }
+            with self._viewport_lock:
+                self.viewport_version += 1
+                self.viewport_hwnd = None
+                self.viewport_title = "整块电脑屏幕"
+                self.viewport_scope = "full_screen"
+                self.viewport_status = "ok"
+                self.viewport_error = None
+                self._latest_frame = None
+                self._frames_by_seq.clear()
+                self._frame_order.clear()
+                self._watch_prev_thumb = None
+                return {
+                    "hwnd": None,
+                    "title": self.viewport_title,
+                    "scope": self.viewport_scope,
+                    "status": self.viewport_status,
+                    "viewport_version": self.viewport_version,
+                }
         real_title = title or f"窗口 #{hwnd}"
         if focus:
             ok, focused_title = focus_window_by_hwnd(int(hwnd))
@@ -197,33 +223,42 @@ class BrainSupervisor:
                 real_title = focused_title
             elif not ok:
                 # Never silently expand to full screen when user picked a specific window!
-                self.viewport_hwnd = int(hwnd)
-                self.viewport_title = real_title[:48]
-                self.viewport_scope = "desktop_region"
-                self.viewport_status = "paused_unavailable"
-                self.viewport_error = "目标窗口已关闭或无法恢复，已暂停采集（未扩大到整屏）"
-                self._latest_frame = None
-                return {
-                    "hwnd": self.viewport_hwnd,
-                    "title": self.viewport_title,
-                    "scope": self.viewport_scope,
-                    "status": self.viewport_status,
-                    "error": self.viewport_error,
-                    "viewport_version": self.viewport_version,
-                }
-        self.viewport_hwnd = int(hwnd)
-        self.viewport_title = real_title[:48]
-        self.viewport_scope = "desktop_region"
-        self.viewport_status = "ok"
-        self.viewport_error = None
-        self._watch_prev_thumb = None
-        return {
-            "hwnd": self.viewport_hwnd,
-            "title": self.viewport_title,
-            "scope": self.viewport_scope,
-            "status": self.viewport_status,
-            "viewport_version": self.viewport_version,
-        }
+                with self._viewport_lock:
+                    self.viewport_version += 1
+                    self.viewport_hwnd = int(hwnd)
+                    self.viewport_title = real_title[:48]
+                    self.viewport_scope = "desktop_region"
+                    self.viewport_status = "paused_unavailable"
+                    self.viewport_error = "目标窗口已关闭或无法恢复，已暂停采集（未扩大到整屏）"
+                    self._latest_frame = None
+                    self._frames_by_seq.clear()
+                    self._frame_order.clear()
+                    return {
+                        "hwnd": self.viewport_hwnd,
+                        "title": self.viewport_title,
+                        "scope": self.viewport_scope,
+                        "status": self.viewport_status,
+                        "error": self.viewport_error,
+                        "viewport_version": self.viewport_version,
+                    }
+        with self._viewport_lock:
+            self.viewport_version += 1
+            self.viewport_hwnd = int(hwnd)
+            self.viewport_title = real_title[:48]
+            self.viewport_scope = "desktop_region"
+            self.viewport_status = "ok"
+            self.viewport_error = None
+            self._latest_frame = None
+            self._frames_by_seq.clear()
+            self._frame_order.clear()
+            self._watch_prev_thumb = None
+            return {
+                "hwnd": self.viewport_hwnd,
+                "title": self.viewport_title,
+                "scope": self.viewport_scope,
+                "status": self.viewport_status,
+                "viewport_version": self.viewport_version,
+            }
 
     def set_watch(self, enabled: bool) -> dict[str, Any]:
         self.watch_active = bool(enabled)
@@ -389,13 +424,14 @@ class BrainSupervisor:
             else:
                 proc.kill()
             proc.wait(timeout=3)
-            return True
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=1.5)
             except Exception:
                 pass
-            return True
+        # NEVER lie about process termination: confirm exit via poll() is not None!
+        return proc.poll() is not None
 
     async def _close_ws(self) -> None:
         ws = self._ws
@@ -547,24 +583,34 @@ class BrainSupervisor:
         logger.info("Brain session established: %s (provider=%s, mode=%s)", self.brain_session_id, self.provider, self.mode)
 
     async def push_single_frame(self) -> CapturedFrame | None:
-        self._frame_seq += 1
-        seq = self._frame_seq
-        frame = await asyncio.to_thread(self._capture_fn, seq)
-        if frame is None:
-            if self.viewport_hwnd is not None:
-                self.viewport_status = "paused_unavailable"
-                self.viewport_error = "目标窗口已最小化、关闭或不可见，已暂停该范围画面采集（不会自动扩大到整屏）"
-                self._latest_frame = None
-            return None
-        self.viewport_status = "ok"
-        self.viewport_error = None
-        self._latest_frame = frame
-        self._frames_by_seq[seq] = frame
-        self._frame_order.append(seq)
-        while len(self._frames_by_seq) > 12 and self._frame_order:
-            old = self._frame_order.popleft()
-            if old != seq:
-                self._frames_by_seq.pop(old, None)
+        with self._viewport_lock:
+            self._frame_seq += 1
+            seq = self._frame_seq
+            snap_version = self.viewport_version
+            snap_hwnd = self.viewport_hwnd
+        frame = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd)
+        with self._viewport_lock:
+            # Discard stale frame if viewport changed while capture was in flight!
+            if snap_version != self.viewport_version:
+                return None
+            if frame is None:
+                if self.viewport_hwnd is not None:
+                    self.viewport_status = "paused_unavailable"
+                    self.viewport_error = "目标窗口已最小化、关闭或不可见，已暂停该范围画面采集（不会自动扩大到整屏）"
+                    self._latest_frame = None
+                return None
+            # Discard out-of-order older frame if a newer frame already committed!
+            if self._latest_frame is not None and seq < self._latest_frame.seq:
+                return None
+            self.viewport_status = "ok"
+            self.viewport_error = None
+            self._latest_frame = frame
+            self._frames_by_seq[seq] = frame
+            self._frame_order.append(seq)
+            while len(self._frames_by_seq) > 12 and self._frame_order:
+                old = self._frame_order.popleft()
+                if old != seq:
+                    self._frames_by_seq.pop(old, None)
         if self.connected and self._ws is not None:
             try:
                 await self._ws_send_frame(frame)
@@ -755,19 +801,22 @@ class BrainSupervisor:
             except Exception:
                 outcome = "stopped" if b_state == "stopped" else "completed"
 
+            outcome = normalize_freefall_outcome(
+                rec.get("mode"),
+                b_state,
+                outcome,
+                rec.get("outcome"),
+            )
             if outcome == "needs_input":
                 question = self.last_said or (b_notes[-1] if b_notes else "Freefall 需要你补充信息")
-            elif b_state == "done" and outcome == "completed" and rec.get("mode") in ("dry-run", "guide"):
-                # C1: dry-run / guide never mutated the PC — report `previewed`, not `completed`
-                outcome = "previewed"
             self.power.release(f"task-{rec['local_id']}")
         elif b_state == "active":
             self.power.acquire(f"task-{rec['local_id']}")
 
         prev_state = rec["state"]
         prev_outcome = rec.get("outcome")
-        # Late completion/running events MUST NEVER overwrite a task already stopped or marked stale_unknown
-        if prev_state in ("stopped", "stale_unknown") and b_state != prev_state:
+        # Late completion/running events MUST NEVER overwrite a task already stopped, failed, or stale_unknown
+        if prev_state in PROTECTED_TERMINAL_STATES and b_state != prev_state:
             return
         updated = self.ledger.update_task(
             rec["local_id"],
@@ -955,14 +1004,28 @@ class BrainSupervisor:
     async def _handle_computer_commands(self, d: dict[str, Any]) -> None:
         cmds = d.get("cmds") or []
         results: list[dict[str, Any]] = []
+        try:
+            gen = self.stop_gate.snapshot()
+        except ControlLockedError:
+            gen = None
+
         for item in cmds:
+            if gen is None or not self.stop_gate.is_valid(gen):
+                results.append({
+                    "cmd_id": str(item.get("cmd_id") or ""),
+                    "ok": False,
+                    "error": "stopped by emergency stop",
+                    "at": time.monotonic(),
+                })
+                continue
             seq = item.get("frame_seq") or item.get("seq")
-            frame = self._frames_by_seq.get(int(seq)) if seq is not None else self._latest_frame
-            if frame is None:
-                frame = self._latest_frame
+            with self._viewport_lock:
+                frame = self._frames_by_seq.get(int(seq)) if seq is not None else self._latest_frame
+                if frame is None:
+                    frame = self._latest_frame
             item_mode = str(item.get("mode") or self.mode)
             is_live = (item_mode == "drive") and self.drive_consent and (self.mode == "drive")
-            res = await self.executor.execute_wire_item(item, frame, live=is_live)
+            res = await self.executor.execute_wire_item(item, frame, live=is_live, generation=gen)
             results.append(res)
             self.bus.publish(
                 "command.executed",
@@ -973,9 +1036,10 @@ class BrainSupervisor:
                 error=res.get("error"),
             )
             # Push a fresh frame shortly after live mutation so the brain observes the effect
-            if is_live and res.get("ok") and not self.killswitch.stopped:
+            if is_live and res.get("ok") and self.stop_gate.is_valid(gen):
                 await asyncio.sleep(0.08)
-                await self.push_single_frame()
+                if self.stop_gate.is_valid(gen):
+                    await self.push_single_frame()
 
         if self.connected and self._ws is not None and results:
             try:
@@ -1228,7 +1292,9 @@ class BrainSupervisor:
             self.bus.publish("confirm.resolved", confirm_id=cid, kind="freefall", status="cancelled")
 
         active_freefall = self.ledger.list_active_pilot_tasks(agent="freefall")
-        need_external_confirm = bool(active_freefall) or self.connected
+        existing_stale_ff = self.ledger.list_stale_pilot_tasks(agent="freefall")
+        managed_alive = bool(self.spawn_brain and self._proc is not None and self._proc.poll() is None)
+        need_external_confirm = bool(active_freefall) or bool(existing_stale_ff) or self.connected or managed_alive
 
         t_ext0 = time.monotonic()
         stop_confirmed = False
@@ -1270,8 +1336,17 @@ class BrainSupervisor:
 
         confirm_ms = int((time.monotonic() - t_ext0) * 1000)
 
-        brain_confirmed = (not need_external_confirm) or stop_confirmed
+        # Unresolved stale_unknown tasks keep repeated E-Stop honestly `partial` until reconciled/confirmed!
+        unresolved_stale = [st for st in existing_stale_ff if not stop_confirmed]
+        brain_confirmed = ((not need_external_confirm) or stop_confirmed) and (not unresolved_stale)
         task_receipts: list[dict[str, Any]] = []
+        for st in unresolved_stale:
+            task_receipts.append({
+                "local_id": st["local_id"],
+                "agent": "freefall",
+                "status": "stale_unknown",
+                "detail": st.get("stale_reason") or "先前急停未能确认外部状态，仍需核查电脑",
+            })
         for active in active_freefall:
             self.power.release(f"task-{active['local_id']}")
             if brain_confirmed:

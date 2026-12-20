@@ -2239,7 +2239,7 @@ private fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设置 · 掌舵 v0.4.1", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("设置 · 掌舵 v0.4.2", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),

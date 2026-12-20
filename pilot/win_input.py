@@ -678,20 +678,54 @@ def parse_wire_command(line: str) -> ParsedWireCommand:
 
 
 class KillSwitch:
-    """Thread-safe emergency stop flag for input execution."""
+    """Thread-safe emergency stop flag with monotonic operation generation.
+
+    Every `trip()` AND every `reset()` advances `generation` so an older in-flight
+    command holding a pre-stop generation can NEVER resume after control is unlocked.
+    """
 
     def __init__(self) -> None:
         self._event = threading.Event()
+        self._lock = threading.RLock()
+        self._generation: int = 1
 
-    def trip(self) -> None:
-        self._event.set()
+    def trip(self) -> int:
+        with self._lock:
+            self._event.set()
+            self._generation += 1
+            return self._generation
 
-    def reset(self) -> None:
-        self._event.clear()
+    def reset(self) -> int:
+        with self._lock:
+            self._event.clear()
+            self._generation += 1
+            return self._generation
 
     @property
     def stopped(self) -> bool:
-        return self._event.is_set()
+        with self._lock:
+            return self._event.is_set()
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def snapshot(self) -> int | None:
+        with self._lock:
+            if self._event.is_set():
+                return None
+            return self._generation
+
+    def is_valid(self, gen: int) -> bool:
+        with self._lock:
+            return (not self._event.is_set()) and self._generation == gen
+
+    def run_if_valid(self, gen: int, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        with self._lock:
+            if self._event.is_set() or self._generation != gen:
+                return False, None
+            return True, fn(*args, **kwargs)
 
 
 @dataclass
@@ -897,11 +931,52 @@ class CommandExecutor:
         *,
         injector: WinInputInjector | None = None,
         killswitch: KillSwitch | None = None,
+        stop_gate: Any | None = None,
+        live_check: Callable[[], bool] | None = None,
         open_app_callback: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         self.injector = injector or WinInputInjector()
-        self.killswitch = killswitch or KillSwitch()
+        self.stop_gate = stop_gate
+        self.killswitch = (
+            killswitch
+            or (getattr(stop_gate, "killswitch", None) if stop_gate is not None else None)
+            or KillSwitch()
+        )
+        self.live_check = live_check
         self.open_app_callback = open_app_callback
+
+    def _snapshot_gen(self) -> int | None:
+        if self.stop_gate is not None:
+            try:
+                return int(self.stop_gate.snapshot())
+            except Exception:
+                return None
+        return self.killswitch.snapshot()
+
+    def _is_valid(self, gen: int) -> bool:
+        if self.stop_gate is not None:
+            return bool(self.stop_gate.is_valid(gen))
+        return self.killswitch.is_valid(gen)
+
+    def _run_if_valid(self, gen: int, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        if self.stop_gate is not None:
+            return self.stop_gate.run_if_valid(gen, fn, *args, **kwargs)
+        return self.killswitch.run_if_valid(gen, fn, *args, **kwargs)
+
+    def _can_commit_live(self, gen: int) -> bool:
+        if not self._is_valid(gen):
+            return False
+        if self.live_check is not None and not self.live_check():
+            return False
+        return True
+
+    def _commit_live_sync(self, gen: int, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+        def _guarded() -> Any:
+            if self.live_check is not None and not self.live_check():
+                raise PermissionError("live execution revoked (mode downgraded)")
+            return fn(*args, **kwargs)
+
+        return self._run_if_valid(gen, _guarded)
 
     def release_all(self) -> list[str]:
         return self.injector.release_all()
@@ -912,13 +987,15 @@ class CommandExecutor:
         frame: CapturedFrame | None,
         *,
         live: bool,
+        generation: int | None = None,
     ) -> dict[str, Any]:
         """Execute a single `computer.commands` item and return a `computer.command.results` dict."""
         cmd_id = str(item.get("cmd_id") or "")
         line = str(item.get("line") or "")
         at = time.monotonic()
 
-        if self.killswitch.stopped:
+        gen = generation if generation is not None else self._snapshot_gen()
+        if gen is None or not self._is_valid(gen):
             return {"cmd_id": cmd_id, "ok": False, "error": "stopped by emergency stop", "at": at}
 
         try:
@@ -934,7 +1011,7 @@ class CommandExecutor:
             ms = int(parsed.args.get("ms", 250))
             end = time.monotonic() + (ms / 1000.0)
             while time.monotonic() < end:
-                if self.killswitch.stopped:
+                if not self._is_valid(gen):
                     return {"cmd_id": cmd_id, "ok": False, "error": "stopped during wait", "at": time.monotonic()}
                 await asyncio.sleep(min(0.05, max(0.0, end - time.monotonic())))
             return {"cmd_id": cmd_id, "ok": True, "at": time.monotonic()}
@@ -944,11 +1021,17 @@ class CommandExecutor:
             logger.info("[dry-run] planned command: %s", line)
             return {"cmd_id": cmd_id, "ok": True, "at": time.monotonic()}
 
-        # Live execution (drive mode only!)
+        # Live execution (drive mode only — every OS action atomically generation-fenced!)
+        async def _commit(fn: Callable[..., Any], *args: Any) -> Any:
+            ok_run, val = await asyncio.to_thread(self._commit_live_sync, gen, fn, *args)
+            if not ok_run:
+                raise RuntimeError("stopped or generation expired")
+            return val
+
         try:
             if parsed.verb == "open":
                 app_name = str(parsed.args.get("text", "")).strip()
-                ok, detail = await asyncio.to_thread(self._open_app, app_name)
+                ok, detail = await _commit(self._open_app, app_name)
                 if not ok:
                     return {"cmd_id": cmd_id, "ok": False, "error": f"open_not_found: {detail}", "at": time.monotonic()}
                 return {
@@ -967,22 +1050,20 @@ class CommandExecutor:
 
             if parsed.verb == "move":
                 gx, gy = frame_px_to_screen(parsed.args["x"], parsed.args["y"], frame)  # type: ignore[arg-type]
-                await asyncio.to_thread(self.injector.move, gx, gy)
+                await _commit(self.injector.move, gx, gy)
             elif parsed.verb == "click":
                 gx, gy = frame_px_to_screen(parsed.args["x"], parsed.args["y"], frame)  # type: ignore[arg-type]
-                await asyncio.to_thread(
-                    self.injector.click, gx, gy, parsed.args["button"], parsed.args["count"]
-                )
+                await _commit(self.injector.click, gx, gy, parsed.args["button"], parsed.args["count"])
             elif parsed.verb == "double":
                 gx, gy = frame_px_to_screen(parsed.args["x"], parsed.args["y"], frame)  # type: ignore[arg-type]
-                await asyncio.to_thread(self.injector.click, gx, gy, "left", 2)
+                await _commit(self.injector.click, gx, gy, "left", 2)
             elif parsed.verb == "drag":
                 x1, y1 = frame_px_to_screen(parsed.args["x1"], parsed.args["y1"], frame)  # type: ignore[arg-type]
                 x2, y2 = frame_px_to_screen(parsed.args["x2"], parsed.args["y2"], frame)  # type: ignore[arg-type]
-                await self._do_drag(x1, y1, x2, y2)
+                await self._do_drag(x1, y1, x2, y2, gen=gen)
             elif parsed.verb == "scroll":
                 gx, gy = frame_px_to_screen(parsed.args["x"], parsed.args["y"], frame)  # type: ignore[arg-type]
-                await asyncio.to_thread(self.injector.scroll, gx, gy, parsed.args["dx"], parsed.args["dy"])
+                await _commit(self.injector.scroll, gx, gy, parsed.args["dx"], parsed.args["dy"])
             elif parsed.verb == "type":
                 text = str(parsed.args.get("text", ""))
                 if len(text) > MAX_TYPE_CHARS:
@@ -993,29 +1074,32 @@ class CommandExecutor:
                         "at": time.monotonic(),
                     }
                 for ch in text:
-                    if self.killswitch.stopped:
+                    if not self._can_commit_live(gen):
                         self.injector.release_all()
                         return {"cmd_id": cmd_id, "ok": False, "error": "stopped during type", "at": time.monotonic()}
-                    await asyncio.to_thread(self.injector.type_unicode_char, ch)
+                    ok_ch, _ = await asyncio.to_thread(self._commit_live_sync, gen, self.injector.type_unicode_char, ch)
+                    if not ok_ch:
+                        self.injector.release_all()
+                        return {"cmd_id": cmd_id, "ok": False, "error": "stopped during type", "at": time.monotonic()}
                     await asyncio.sleep(TYPE_GAP_S)
             elif parsed.verb == "press":
-                await asyncio.to_thread(self.injector.press_combo, parsed.args["keys"])
+                await _commit(self.injector.press_combo, parsed.args["keys"])
             elif parsed.verb == "hold":
                 k = parsed.args["key"]
                 if k == "mouse":
                     pos = self.injector.held.mouse_down_pos or (0.0, 0.0)
-                    await asyncio.to_thread(self.injector.mouse_down, pos[0], pos[1], "left")
+                    await _commit(self.injector.mouse_down, pos[0], pos[1], "left")
                 else:
-                    await asyncio.to_thread(self.injector.key_down, k)
+                    await _commit(self.injector.key_down, k)
             elif parsed.verb == "release":
                 k = parsed.args["key"]
                 if k == "all":
                     await asyncio.to_thread(self.injector.release_all)
                 elif k == "mouse":
                     pos = self.injector.held.mouse_down_pos or (0.0, 0.0)
-                    await asyncio.to_thread(self.injector.mouse_up, pos[0], pos[1], "left")
+                    await _commit(self.injector.mouse_up, pos[0], pos[1], "left")
                 else:
-                    await asyncio.to_thread(self.injector.key_up, k)
+                    await _commit(self.injector.key_up, k)
             else:
                 return {"cmd_id": cmd_id, "ok": False, "error": f"unhandled verb: {parsed.verb}", "at": time.monotonic()}
 
@@ -1024,17 +1108,35 @@ class CommandExecutor:
             self.injector.release_all()
             return {"cmd_id": cmd_id, "ok": False, "error": str(exc), "at": time.monotonic()}
 
-    async def _do_drag(self, x1: float, y1: float, x2: float, y2: float, steps: int = 12) -> None:
-        await asyncio.to_thread(self.injector.mouse_down, x1, y1, "left")
+    async def _do_drag(self, x1: float, y1: float, x2: float, y2: float, steps: int = 12, *, gen: int) -> None:
+        ok_down, _ = await asyncio.to_thread(self._commit_live_sync, gen, self.injector.mouse_down, x1, y1, "left")
+        if not ok_down:
+            raise RuntimeError("stopped before drag")
+        aborted = False
         try:
             for i in range(1, steps + 1):
-                if self.killswitch.stopped:
+                if not self._can_commit_live(gen):
+                    aborted = True
                     raise RuntimeError("stopped during drag")
                 t = i / steps
-                await asyncio.to_thread(self.injector.move, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+                ok_step, _ = await asyncio.to_thread(
+                    self._commit_live_sync, gen, self.injector.move, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+                )
+                if not ok_step:
+                    aborted = True
+                    raise RuntimeError("stopped during drag")
                 await asyncio.sleep(0.015)
+        except Exception:
+            aborted = True
+            raise
         finally:
-            await asyncio.to_thread(self.injector.mouse_up, x2, y2, "left")
+            if aborted or not self._can_commit_live(gen):
+                # Release IN PLACE without moving cursor to (x2, y2)!
+                await asyncio.to_thread(self.injector.release_all)
+            else:
+                ok_up, _ = await asyncio.to_thread(self._commit_live_sync, gen, self.injector.mouse_up, x2, y2, "left")
+                if not ok_up:
+                    await asyncio.to_thread(self.injector.release_all)
 
     def _open_app(self, app_name: str) -> tuple[bool, str]:
         if not app_name:

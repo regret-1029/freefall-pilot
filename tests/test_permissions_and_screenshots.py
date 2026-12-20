@@ -91,7 +91,7 @@ def test_b1_codex_readonly_flags_resume_guard_and_workdir(tmp_path: Path) -> Non
 
         captured_cmds: list[list[str]] = []
 
-        async def _fake_run_codex(local_id: int, cmd: list[str], img_tmp: Path | None) -> None:
+        async def _fake_run_codex(local_id: int, cmd: list[str], img_tmp: Path | None, generation: int | None = None) -> None:
             captured_cmds.append(list(cmd))
             pilot.ledger.update_task(local_id, state="done", outcome="completed", reply="ok", session_id="thr_ro_1")
             if img_tmp and img_tmp.exists():
@@ -160,7 +160,7 @@ def test_b2_staged_screenshot_binds_exact_previewed_frame_and_scope(tmp_path: Pa
         seen_pixels: list[tuple[int, int, int]] = []
         seen_paths: list[Path] = []
 
-        async def _fake_codex(local_id: int, cmd: list[str], img_tmp: Path | None) -> None:
+        async def _fake_codex(local_id: int, cmd: list[str], img_tmp: Path | None, generation: int | None = None) -> None:
             if img_tmp is not None:
                 seen_paths.append(img_tmp)
                 im = Image.open(img_tmp).convert("RGB")
