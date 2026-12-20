@@ -12,8 +12,8 @@ android {
         applicationId = "com.freefall.pilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.4.2"
+        versionCode = 9
+        versionName = "0.4.3"
     }
 
     buildTypes {

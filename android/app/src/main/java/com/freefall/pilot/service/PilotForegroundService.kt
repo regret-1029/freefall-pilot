@@ -171,6 +171,12 @@ class PilotForegroundService : Service() {
                         progress = -1,
                         accentColor = COLOR_DANGER,
                     )
+                    "task.acknowledged" -> updateLive(
+                        title = "已人工核查 · $agent",
+                        text = "已记录电脑核查确认",
+                        progress = -1,
+                        accentColor = COLOR_EMERALD,
+                    )
                     "freefall.down" -> updateLive(
                         title = "电脑连接中断 · ${store.deviceName}",
                         text = "正在等待重连…",
@@ -196,7 +202,11 @@ class PilotForegroundService : Service() {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(4000)
-            if (store.isPaired) connectSse()
+            if (store.isPaired) {
+                // Probe & auto-failover between LAN and Remote HTTPS before reopening SSE
+                runCatching { api.probeAndFailover() }
+                connectSse()
+            }
         }
     }
 

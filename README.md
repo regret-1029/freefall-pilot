@@ -1,4 +1,4 @@
-# 掌舵 · Freefall Pilot (`v0.4.2`)
+# 掌舵 · Freefall Pilot (`v0.4.3`)
 
 Windows 桌面 AI 任务与实时看屏的手机驾驶舱：在手机端派发任务、审核高风险操作、查看任务进度与明确回执、随时急停并恢复控制。
 
@@ -42,7 +42,7 @@ py -3.11 -m venv "$env:USERPROFILE\freefall-pilot-venv"
 
 # 2. 安装构建好的 wheel 包
 python -m pip install --upgrade pip
-pip install .\freefall_pilot-0.4.2-py3-none-any.whl
+pip install .\freefall_pilot-0.4.3-py3-none-any.whl
 
 # 3. 核对版本与本机环境提示
 freefall-pilot --version
@@ -97,12 +97,22 @@ freefall-pilot serve --lan --open-pair --no-brain
 
 1. 在电脑浏览器打开 `http://127.0.0.1:8790/pair`（仅允许本机回环访问）。
 2. **使用 Web 驾驶舱（免装 App）**：用手机浏览器（Chrome / Edge / 系统浏览器）扫描「1. 手机扫码配对」二维码，一次性 5 分钟配对码用后即焚，会话令牌存入 `HttpOnly; SameSite=Strict` Cookie。
-3. **使用 Android 原生 App（可选）**：若 `dist/freefall-pilot.apk`（或 `%USERPROFILE%\.freefall-pilot\freefall-pilot.apk`）已就绪，`/pair` 会展示包版本、构建类型（如 `debug 内测包`）与 SHA-256 哈希；下载安装后用 App 内「扫一扫」扫描配对码。若未提供 APK，`/pair` 会直接提示改用手机浏览器 Web 驾驶舱。
+3. **使用 Android 原生 App（可选）**。若 `dist/freefall-pilot.apk` 或 `%USERPROFILE%\.freefall-pilot\freefall-pilot.apk` 已就绪，`/pair` 会展示包版本、构建类型和 SHA-256 哈希。安装后打开掌舵，点「扫码连接」，扫描电脑上的配对二维码。若未提供 APK，可使用手机浏览器进入 Web 驾驶舱。
+
+### Android 操作速查
+
+| 想做什么 | 入口 |
+| --- | --- |
+| 查看电脑画面 | 点设备名选择整屏或窗口区域。双指缩放，放大后拖动查看细节，右上角可进入全屏。点状态文字刷新画面。 |
+| 操作电脑 | 「点按」开启时，轻点、双击、长按分别对应左键单击、双击、右键。也可点「触控板」移动鼠标。 |
+| 给电脑输入文字 | 点画面下方的「键盘」，输入后选「输入」或「并回车」。再点「键盘」收起。 |
+| 给 AI 发消息 | 点底部助手名切换接收方。点语音键左侧的键盘图标打字，或按住说话、上滑取消。默认先转成文字供核对。 |
+| 查看任务和切换外观 | 点右上角时钟查看任务记录，展开可读完整回复。点齿轮进入设置，切换深色模式或调整语音偏好。 |
 
 ### 取消配对 / 吊销设备
 
 - **在电脑端**：打开 `http://127.0.0.1:8790/pair`，在「3. 已配对设备」中点击对应设备的「吊销」，该设备令牌立即失效。
-- **在手机 Android App 端**：点右上角「设置」→「断开并重新扫码」。
+- **在 Android 手机端**，点右上角「设置」→「取消配对」，再确认断开。
 
 ### 数据、配置与日志位置
 
@@ -131,9 +141,9 @@ pip uninstall -y freefall-pilot
 
 ## 4. 安全边界与急停说明
 
-- **急停生效边界**：点击手机「急停」（或通知栏急停按钮，使用低权限 `X-Stop-Token`）会先在服务端递增操作代次并封锁本机一切新操作与键鼠注入，取消旧代次待审批项，再中止托管子进程与 Freefall Brain。急停后必须由已配对设备显式点击「恢复控制（安全模式）」（`POST /api/v1/resume`，拒绝 `X-Stop-Token`）才可继续新任务，且绝不重放旧任务。
+- **急停生效边界**。点击手机「急停」或通知栏急停按钮后，服务端会尝试封锁新的电脑操作、取消待审批项，并停止托管进程及 Freefall Brain。已转交给外部应用的任务可能继续运行。恢复前请核对电脑状态，再由已配对设备点「恢复控制」（`POST /api/v1/resume`，拒绝 `X-Stop-Token`）。
 - **诚实回执**：仅当本机拦截且所有相关执行方均确认停止时返回 `stop_status = "confirmed"`；若外部应用或 Brain 失联无法确认，返回 `partial` 并将未确认任务标记为 `stale_unknown` 提示人工核查。
-- **截图范围与默认关闭**：新建、续聊和语音提交均**默认不附图**。需要附图给 Codex 时，须先点击「预览附图」固定单帧，提交时仅发送预览过的同一帧图像数据。锁定窗口采用桌面区域裁剪（明确标为“桌面区域”），目标窗口关闭或最小化时暂停采集与点屏，绝不静默扩大为整屏。
+- **截图范围与默认关闭**。新建、续聊和语音提交均**默认不附图**。给 Codex 附图时，在 Android 底部点图片加号，或在网页点「预览附图」。点手机上的缩略图可以放大核对内容，点叉可移除。窗口模式截取的是桌面区域，可能包含遮挡该窗口的其他内容。目标窗口关闭或最小化时暂停采集与点屏。
 - **公网穿透降级**：通过 Cloudflare Quick Tunnel 访问时，默认禁用直接键鼠注入、高风险系统命令、Freefall `drive` 模式以及 Codex `danger-full-access`。
 
 ---

@@ -334,6 +334,37 @@ class Ledger:
                 ).fetchall()
             return [self._row_to_task(r) for r in rows if r is not None]
 
+    def acknowledge_stale_task(
+        self,
+        local_id: int,
+        *,
+        resolution: str = "verified",
+        actor: str = "mobile",
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        """Mark a `stale_unknown` task as manually inspected by the user so future E-Stops can confirm cleanly."""
+        res = resolution.strip().lower()
+        if res not in ("verified", "stopped"):
+            raise ValueError("resolution must be 'verified' or 'stopped'")
+        with self._lock:
+            cur = self.get_task(local_id)
+            if cur is None:
+                raise KeyError("task not found")
+            if cur["state"] != "stale_unknown":
+                raise ValueError(f"任务 #{local_id} 当前状态为 {cur['state']}，无需核查确认")
+            notes = list(cur.get("notes") or [])
+            msg = f"用户已人工核查（{res}，by {actor}）" + (f"：{note.strip()[:200]}" if note.strip() else "")
+            notes.append(msg)
+            new_state = "stopped" if res == "stopped" else "done"
+            new_outcome = "stopped" if res == "stopped" else "acknowledged"
+            return self.update_task(
+                local_id,
+                state=new_state,
+                outcome=new_outcome,
+                stale_reason=None,
+                notes=notes[-20:],
+            )
+
     def mark_active_tasks_stale(self, reason: str, *, agent: str = "freefall") -> list[dict[str, Any]]:
         """Mark all in-flight tasks for an agent as stale_unknown on disconnect (never auto-resubmit)."""
         now = utc_now_iso()

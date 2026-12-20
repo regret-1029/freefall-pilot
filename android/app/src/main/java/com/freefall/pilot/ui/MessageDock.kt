@@ -1,0 +1,247 @@
+package com.freefall.pilot.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolean, compact: Boolean,
+    onTyping: (Boolean) -> Unit, onAgents: () -> Unit) {
+    val reply = state.replyTargetTask
+    val target = reply?.agent ?: state.selectedAgent
+    val name = agentVisual(target).fallbackName
+    val cs = MaterialTheme.colorScheme
+    val staged = state.stagedAttachment
+    val editing = typing || state.inputText.isNotEmpty()
+    val busy = state.submitting || state.isTranscribing || state.isRecording || state.stagingFrame
+    val selectable = !busy && reply == null
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(typing) { if (typing) focus.requestFocus() }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (staged?.bitmap != null) {
+            var enlarged by remember(staged.token) { mutableStateOf(false) }
+            Surface(color = cs.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
+                Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clickable { enlarged = !enlarged }.padding(9.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Image(staged.bitmap.asImageBitmap(), "查看待发送截图", Modifier.size(64.dp, 40.dp)
+                                .clip(RoundedCornerShape(6.dp)).background(Color.Black), contentScale = ContentScale.Fit)
+                            Column {
+                                Text("仅本条附图 · #${staged.seq}", style = MaterialTheme.typography.titleSmall)
+                                Text(staged.scopeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        IconButton(onClick = vm::clearStagedAttachment, enabled = !busy) {
+                            Icon(Icons.Outlined.Close, "移除截图", Modifier.size(20.dp))
+                        }
+                    }
+                    if (enlarged) {
+                        androidx.compose.ui.window.Dialog(onDismissRequest = { enlarged = false },
+                            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                            Column(Modifier.fillMaxSize().background(cs.background).safeDrawingPadding()) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { enlarged = false }) { Icon(Icons.Outlined.Close, "关闭截图") }
+                                    Text("待发送截图", Modifier.weight(1f), color = cs.onBackground,
+                                        style = MaterialTheme.typography.titleMedium)
+                                    TextButton(onClick = { enlarged = false; vm.emergencyStop() }) { Text("急停", color = cs.error) }
+                                }
+                                Image(staged.bitmap.asImageBitmap(), "待发送完整截图",
+                                    Modifier.fillMaxWidth().weight(1f).background(Color(0xFF101622)),
+                                    contentScale = ContentScale.Fit)
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("仅本条发给 $name", color = cs.onBackground, style = MaterialTheme.typography.titleSmall)
+                                        Text(staged.scopeLabel, color = cs.onSurfaceVariant, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    TextButton(onClick = vm::clearStagedAttachment, enabled = !busy) { Text("移除", color = cs.error) }
+                                    Button(onClick = { enlarged = false }) { Text("返回") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(Modifier.height(48.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = selectable, role = Role.Button, onClickLabel = "切换助手", onClick = onAgents)
+                .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                AgentBadge(target, size = 25.dp)
+                Text(if (reply == null) name else "$name · #${reply.localId}", style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (reply == null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = cs.onSurfaceVariant)
+            }
+            if (reply != null) {
+                IconButton(onClick = { vm.setReplyTarget(null) }, enabled = !busy) {
+                    Icon(Icons.Rounded.Close, "结束续聊", Modifier.size(18.dp))
+                }
+            }
+            if (target == "codex" && staged == null) {
+                IconButton(enabled = !busy && !state.streamInterrupted && state.screenBitmap != null &&
+                    state.status?.brain?.viewportStatus != "paused_unavailable", onClick = vm::stagePreviewAttachment) {
+                    if (state.stagingFrame) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Outlined.AddPhotoAlternate, "附上本次电脑截图", Modifier.size(23.dp))
+                }
+            }
+            if (!editing && reply == null) {
+                TextButton(enabled = !busy, onClick = vm::toggleVoiceAutoSend, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Icon(if (state.voiceAutoSend) Icons.Outlined.Bolt else Icons.Outlined.EditNote, null,
+                        Modifier.size(19.dp), tint = if (state.voiceAutoSend) cs.secondary else cs.onSurfaceVariant)
+                    Spacer(Modifier.width(3.dp))
+                    Text(if (state.voiceAutoSend) "松手直发" else "先转文字", color = if (state.voiceAutoSend) cs.secondary
+                        else cs.onSurfaceVariant, fontSize = 13.sp)
+                }
+            } else if (!editing && state.voiceAutoSend) {
+                IconButton(enabled = !busy, onClick = vm::toggleVoiceAutoSend) {
+                    Icon(Icons.Outlined.Bolt, "松手直发已开启，点击关闭", tint = cs.secondary)
+                }
+            }
+        }
+        if (editing) {
+            Row(Modifier.fillMaxWidth().background(cs.surface, RoundedCornerShape(25.dp))
+                .border(1.dp, cs.outlineVariant, RoundedCornerShape(25.dp)).padding(5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (state.inputText.isEmpty()) {
+                    IconButton(onClick = { onTyping(false) }) { Icon(Icons.Outlined.MicNone, "切换到语音") }
+                } else Spacer(Modifier.width(12.dp))
+                BasicTextField(value = state.inputText, onValueChange = vm::updateInput,
+                    modifier = Modifier.weight(1f).focusRequester(focus).padding(vertical = 7.dp),
+                    readOnly = state.submitting, maxLines = if (compact) 2 else 4,
+                    cursorBrush = SolidColor(cs.secondary),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                    decorationBox = { inner ->
+                        Box {
+                            if (state.inputText.isEmpty()) Text(if (reply == null) "发消息给 $name" else "继续追问 $name",
+                                color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            inner()
+                        }
+                    })
+                FilledIconButton(onClick = { vm.submitInput() }, enabled = state.inputText.isNotBlank() && !busy) {
+                    if (state.submitting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Rounded.ArrowUpward, "发送给 $name")
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(onClick = { onTyping(true) }, enabled = !busy, shape = CircleShape, color = cs.surface,
+                    border = BorderStroke(1.dp, cs.outlineVariant), modifier = Modifier.size(56.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Keyboard, "打字给 $name", Modifier.size(25.dp)) }
+                }
+                VoiceButton(vm, state, Modifier.weight(1f).height(56.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceButton(vm: PilotViewModel, state: PilotUiState, modifier: Modifier) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    var cancelling by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        vm.showToast(if (it) "麦克风已开启，请重新按住说话" else "请先开启麦克风权限")
+    }
+    val cs = MaterialTheme.colorScheme
+    val recording = state.isRecording
+    val bg by animateColorAsState(when {
+        recording && cancelling -> cs.error
+        recording -> cs.secondary
+        else -> cs.primary
+    }, label = "recording")
+    val fg = if (recording) { if (cancelling) cs.onError else cs.onSecondary } else cs.onPrimary
+    val label = when {
+        state.isTranscribing -> "正在识别…"
+        recording && cancelling -> "松手取消"
+        recording -> if (state.voiceAutoSend) "松手发送 · 上滑取消" else "松手转文字 · 上滑取消"
+        state.voiceAutoSend -> "按住说话 · 松手发送"
+        else -> "按住说话"
+    }
+    DisposableEffect(vm) {
+        onDispose { if (vm.ui.value.isRecording) vm.cancelVoiceRecording() }
+    }
+    Box(modifier.clip(CircleShape).background(bg)
+        .semantics(mergeDescendants = true) { role = Role.Button }
+        .pointerInput(vm) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                val current = vm.ui.value
+                if (current.isTranscribing || current.submitting || current.stagingFrame) return@awaitEachGesture
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    permission.launch(Manifest.permission.RECORD_AUDIO)
+                    return@awaitEachGesture
+                }
+                cancelling = false
+                if (!vm.startVoiceRecording()) return@awaitEachGesture
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                try {
+                    while (true) {
+                        val finger = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        cancelling = finger.position.y < -16.dp.toPx()
+                        if (finger.isConsumed) break
+                        finger.consume()
+                        if (!finger.pressed) {
+                            if (!cancelling) vm.stopVoiceRecordingAndTranscribe()
+                            break
+                        }
+                    }
+                } finally {
+                    if (vm.ui.value.isRecording) vm.cancelVoiceRecording()
+                    cancelling = false
+                }
+            }
+        }, contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (state.isTranscribing) CircularProgressIndicator(Modifier.size(19.dp), color = fg, strokeWidth = 2.dp)
+            else Canvas(Modifier.size(24.dp)) {
+                for (i in 0..6) {
+                    val x = size.width * (i + 1) / 8f
+                    val h = size.height * listOf(.16f, .40f, .72f, .98f, .60f, .35f, .14f)[i] *
+                        (if (recording) .4f + state.micAmplitude else .85f)
+                    drawLine(fg, Offset(x, center.y - h / 2), Offset(x, center.y + h / 2), 1.9.dp.toPx(), StrokeCap.Round)
+                }
+            }
+            Text(label, color = fg, fontSize = if (recording) 14.sp else 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}

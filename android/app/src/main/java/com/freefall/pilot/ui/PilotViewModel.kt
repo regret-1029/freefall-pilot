@@ -51,7 +51,7 @@ data class PilotUiState(
     val windows: List<DesktopWindow> = emptyList(),
     val imeText: String = "",
     val streaming: Boolean = true,
-    val zoomed: Boolean = false,
+    val streamInterrupted: Boolean = false,
     val status: PilotStatus? = null,
     val tasks: List<TaskItem> = emptyList(),
     val screenBitmap: Bitmap? = null,
@@ -62,6 +62,7 @@ data class PilotUiState(
     val answerDrafts: Map<Int, String> = emptyMap(),
     val answerRequestIds: Map<Int, String> = emptyMap(),
     val lastStopReceipt: StopReceipt? = null,
+    val stopPending: Boolean = false,
     val isRecording: Boolean = false,
     val isTranscribing: Boolean = false,
     val micAmplitude: Float = 0f,
@@ -101,6 +102,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingRelX = AtomicInteger(0)
     private val pendingRelY = AtomicInteger(0)
     private var relFlushJob: Job? = null
+    private var voiceJob: Job? = null
+    private var attachmentJob: Job? = null
 
     init {
         // Tick countdown timers & live Dynamic-Island elapsed timer while in foreground
@@ -194,12 +197,15 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stagePreviewAttachment() {
         if (_ui.value.stagingFrame) return
-        viewModelScope.launch {
+        attachmentJob = viewModelScope.launch {
             _ui.update { it.copy(stagingFrame = true) }
             val r = api.stagePreviewFrame()
-            if (r.ok && r.data != null) {
-                _ui.update { it.copy(stagingFrame = false, stagedAttachment = r.data) }
-                showToast("已固定预览帧 #${r.data.seq}（${r.data.scopeLabel}）")
+            if (!isActive) return@launch
+            if (r.ok && r.data?.bitmap != null) {
+                _ui.update { it.copy(stagingFrame = false, stagedAttachment = r.data, draftRequestId = null) }
+            } else if (r.ok) {
+                _ui.update { it.copy(stagingFrame = false) }
+                showToast("截图无法预览，未添加到消息")
             } else {
                 _ui.update { it.copy(stagingFrame = false) }
                 showToast(r.message.ifBlank { "无法固定预览帧，请检查画面状态" })
@@ -208,7 +214,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearStagedAttachment() {
-        _ui.update { it.copy(stagedAttachment = null) }
+        attachmentJob?.cancel()
+        _ui.update { it.copy(stagedAttachment = null, stagingFrame = false, draftRequestId = null) }
     }
 
     fun toggleVoiceAutoSend() {
@@ -222,7 +229,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         val next = !_ui.value.autoSendRelay
         store.autoSendRelay = next
         _ui.update { it.copy(autoSendRelay = next) }
-        showToast(if (next) "已开启：核对窗口后自动粘贴发送（绝不误发微信）" else "已切换：仅复制到电脑剪贴板，不自动回车")
+        showToast(if (next) "核对窗口后将自动粘贴并发送" else "已切换：仅复制到电脑剪贴板，不自动回车")
     }
 
     fun dismissGuide() {
@@ -249,11 +256,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
         val next = !_ui.value.touchControlEnabled
         _ui.update { it.copy(touchControlEnabled = next) }
-        showToast(if (next) "已开启精确触控：点画面=左键，长按=右键" else "已关闭触控点击")
-    }
-
-    fun toggleZoom() {
-        _ui.update { it.copy(zoomed = !it.zoomed) }
+        showToast(if (next) "轻点画面使左键单击，长按使用右键" else "已切换到仅查看画面")
     }
 
     fun toggleStreaming() {
@@ -346,6 +349,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() {
+        cancelVoiceRecording()
+        clearStagedAttachment()
         mjpegJob?.cancel()
         mjpegJob = null
         PilotForegroundService.stop(getApplication())
@@ -353,6 +358,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 isPaired = false,
+                stopPending = false,
+                activePanel = "none",
+                inputText = "",
+                imeText = "",
                 status = null,
                 tasks = emptyList(),
                 screenBitmap = null,
@@ -388,7 +397,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 val viewportPaused = st?.brain?.viewportStatus == "paused_unavailable"
                 val keepStopReceipt = when {
                     st?.estopLocked == true -> it.lastStopReceipt
-                    it.lastStopReceipt?.stopStatus == "partial" -> it.lastStopReceipt
+                    it.lastStopReceipt?.stopStatus in listOf("partial", "unconfirmed") -> it.lastStopReceipt
                     else -> null
                 }
                 it.copy(
@@ -413,11 +422,14 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         mjpegJob = viewModelScope.launch {
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 api.streamMjpeg { bmp ->
-                    if (inForeground) {
-                        _ui.update { it.copy(screenBitmap = bmp) }
+                    if (isActive && inForeground) {
+                        _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
                     }
                 }
-                if (inForeground) delay(1500)
+                if (isActive && inForeground) {
+                    _ui.update { it.copy(streamInterrupted = true) }
+                    delay(1500)
+                }
             }
         }
     }
@@ -475,7 +487,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     when {
                         r.confirmRequired -> {
                             if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
-                            showToast("高风险命令：请在上方确认卡片二次确认")
+                            showToast("请在确认卡片中核对电脑操作")
                         }
                         r.ok -> {
                             if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
@@ -584,7 +596,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             val r = api.resumeControl()
             if (r.ok) {
                 _ui.update { it.copy(lastStopReceipt = null) }
-                showToast("已恢复控制（安全低权限，旧任务不会重放）")
+                showToast("已恢复控制，请核对电脑上的任务状态")
             } else {
                 showToast(r.message.ifBlank { "恢复控制失败" })
             }
@@ -596,7 +608,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.submitCommand(text)
             when {
-                r.confirmRequired -> showToast("高风险命令：请在上方确认卡片二次确认")
+                r.confirmRequired -> showToast("请在确认卡片中核对电脑操作")
                 r.ok -> showToast(r.data ?: "已执行")
                 else -> showToast(r.message)
             }
@@ -616,7 +628,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.switchFreefallMode(mode)
             when {
-                r.confirmRequired -> showToast("开启「会动鼠标打字」请在上方橙色卡片点击批准")
+                r.confirmRequired -> showToast("开启「会动鼠标打字」需要在确认卡片中批准")
                 r.ok -> showToast(r.data ?: "模式已切换")
                 else -> showToast(r.message)
             }
@@ -628,7 +640,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.switchCodexSandbox(sandbox)
             when {
-                r.confirmRequired -> showToast("开启「完全控制电脑」请在上方橙色卡片点击批准")
+                r.confirmRequired -> showToast("开启「完全控制电脑」需要在确认卡片中批准")
                 r.ok -> showToast(r.data ?: "模式已切换")
                 else -> showToast(r.message)
             }
@@ -666,7 +678,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // -- Sharkode Panels: Window Switcher, Watch, Virtual Trackpad, IME, File Upload --
+    // -- Desktop controls: Window Switcher, Watch, Virtual Trackpad, IME, File Upload --
 
     fun setActivePanel(panel: String) {
         val next = if (_ui.value.activePanel == panel) "none" else panel
@@ -687,7 +699,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectViewport(hwnd: Long?, title: String?) {
-        _ui.update { it.copy(stagedAttachment = null) }
+        clearStagedAttachment()
         viewModelScope.launch {
             val r = api.setViewport(hwnd = hwnd, title = title, includeHwnd = true)
             if (r.ok) {
@@ -722,11 +734,12 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         pendingRelY.addAndGet(sy)
         if (relFlushJob?.isActive == true) return
         relFlushJob = viewModelScope.launch {
-            delay(32)
-            val rx = pendingRelX.getAndSet(0)
-            val ry = pendingRelY.getAndSet(0)
-            if (rx != 0 || ry != 0) {
-                api.sendTouchInput("move_rel", dx = rx, dy = ry)
+            while (isActive && (pendingRelX.get() != 0 || pendingRelY.get() != 0)) {
+                delay(32)
+                val rx = pendingRelX.getAndSet(0)
+                val ry = pendingRelY.getAndSet(0)
+                if (_ui.value.activePanel != "trackpad" || _ui.value.status?.estopLocked == true) break
+                if (rx != 0 || ry != 0) api.sendTouchInput("move_rel", dx = rx, dy = ry)
             }
         }
     }
@@ -807,8 +820,26 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun acknowledgeStaleTask(localId: Int, resolution: String = "verified") {
+        viewModelScope.launch {
+            val r = api.acknowledgeTask(localId, resolution)
+            if (r.ok) {
+                showToast("任务 #$localId 已标记为人工核查")
+            } else {
+                showToast(r.message.ifBlank { "核查确认失败" })
+            }
+            refreshAll()
+        }
+    }
+
     fun emergencyStop() {
-        _ui.update { it.copy(replyTargetTask = null, stagedAttachment = null) }
+        if (_ui.value.stopPending) return
+        cancelVoiceRecording()
+        clearStagedAttachment()
+        relFlushJob?.cancel()
+        pendingRelX.set(0)
+        pendingRelY.set(0)
+        _ui.update { it.copy(replyTargetTask = null, stopPending = true, activePanel = "none") }
         viewModelScope.launch {
             val r = api.emergencyStop()
             val receipt = r.data ?: StopReceipt(
@@ -819,7 +850,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 elapsedMs = 0,
                 unconfirmedCount = 0,
             )
-            _ui.update { it.copy(lastStopReceipt = receipt) }
+            _ui.update { it.copy(lastStopReceipt = receipt, stopPending = false) }
             showToast(r.message.ifBlank { "尚未确认急停生效，请检查连接和电脑状态" })
             refreshAll()
         }
@@ -842,7 +873,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun stopVoiceRecordingAndTranscribe() {
         if (!_ui.value.isRecording) return
         _ui.update { it.copy(isRecording = false, micAmplitude = 0f, isTranscribing = true) }
-        viewModelScope.launch {
+        voiceJob = viewModelScope.launch {
             val wav = recorder.stopAndBuildWav()
             if (wav == null) {
                 _ui.update { it.copy(isTranscribing = false) }
@@ -850,14 +881,14 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val res = api.transcribeWav(wav)
+            if (!isActive) return@launch
             _ui.update { it.copy(isTranscribing = false) }
             if (res.ok && !res.data.isNullOrBlank()) {
                 val transcript = res.data
                 if (_ui.value.voiceAutoSend) {
-                    showToast("已识别并发送：$transcript")
                     submitInput(overrideText = transcript)
                 } else {
-                    _ui.update { it.copy(inputText = transcript) }
+                    updateInput(transcript)
                     showToast("已识别到输入框，核对后点发送")
                 }
             } else {
@@ -867,7 +898,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelVoiceRecording() {
+        voiceJob?.cancel()
         recorder.cancel()
-        _ui.update { it.copy(isRecording = false, micAmplitude = 0f) }
+        _ui.update { it.copy(isRecording = false, isTranscribing = false, micAmplitude = 0f) }
     }
 }

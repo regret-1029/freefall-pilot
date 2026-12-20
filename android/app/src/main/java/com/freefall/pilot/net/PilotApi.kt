@@ -112,6 +112,12 @@ class PilotApi(private val store: PilotStore) {
         return second
     }
 
+    /** Probe active URL and seamlessly switch to alternate LAN/Remote URL if unreachable. */
+    suspend fun probeAndFailover(): Boolean {
+        val res = getStatus()
+        return res.ok
+    }
+
     private suspend fun fetchStatusOnce(): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
         runCatching {
             client.newCall(reqBuilder("/api/v1/status").get().build()).execute().use { resp ->
@@ -247,6 +253,11 @@ class PilotApi(private val store: PilotStore) {
     suspend fun resumeControl(): ApiResult<Boolean> =
         postJson("/api/v1/resume", JSONObject()) { true }
 
+    suspend fun acknowledgeTask(localId: Int, resolution: String = "verified"): ApiResult<TaskItem> =
+        postJson("/api/v1/tasks/$localId/acknowledge", JSONObject().put("resolution", resolution)) { obj ->
+            parseTaskObject(obj.optJSONObject("task") ?: JSONObject())
+        }
+
     suspend fun submitCommand(text: String): ApiResult<String> {
         val body = JSONObject().put("text", text)
         return postJson("/api/v1/commands", body) { obj ->
@@ -370,9 +381,23 @@ class PilotApi(private val store: PilotStore) {
         }.getOrElse { ApiResult(false, 0, message = "上传失败：${it.message}") }
     }
 
-    suspend fun emergencyStop(): ApiResult<StopReceipt> = withContext(Dispatchers.IO) {
-        val base = store.baseUrl.trimEnd('/')
-        if (base.isBlank()) return@withContext ApiResult(false, 0, message = "未配对")
+    suspend fun emergencyStop(): ApiResult<StopReceipt> {
+        val primary = store.baseUrl.trimEnd('/')
+        if (primary.isBlank()) return ApiResult(false, 0, message = "未配对")
+        val first = executeEmergencyStopOnce(primary)
+        if (first.code != 0) return first
+        // Network unreachable on primary URL (e.g. switched from home Wi-Fi to 5G):
+        // automatically fail over to alternate URL so lock-screen E-Stop still reaches PC!
+        val alt = store.alternateUrl()?.trimEnd('/') ?: return first
+        val second = executeEmergencyStopOnce(alt)
+        if (second.code != 0) {
+            store.baseUrl = alt
+            return second
+        }
+        return first
+    }
+
+    private suspend fun executeEmergencyStopOnce(base: String): ApiResult<StopReceipt> = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url("$base/api/v1/stop")
             .post("{}".toRequestBody(jsonMedia))

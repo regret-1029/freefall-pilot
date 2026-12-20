@@ -28,6 +28,7 @@
     if (out === "launch_requested") return "已请求打开，请查看电脑";
     if (out === "previewed") return "已演练，未操作电脑";
     if (out === "needs_input") return "等待你回答";
+    if (out === "acknowledged") return "已人工核查";
     if (out === "completed") return "已收到回复";
     if (out === "stopped" || t.state === "stopped") return "任务已停止";
     if (out === "error" || t.state === "failed") return "执行失败";
@@ -416,6 +417,9 @@
               <span class="live-timer">#${t.local_id}</span>
             </div>
             <div class="live-body">${esc(t.text)}<br/><small style="color:#94A3B8;">${esc(t.stale_reason || "请查看屏幕后决定是否重新派发")}</small></div>
+            <div class="live-actions">
+              <button class="btn btn-primary" data-act="ack" data-tid="${t.local_id}">我已在电脑核查</button>
+            </div>
           </div>
         `);
       }
@@ -469,6 +473,18 @@
         await refreshAll();
       };
     });
+
+    stack.querySelectorAll("[data-act='ack']").forEach((btn) => {
+      btn.onclick = async () => {
+        const tid = btn.getAttribute("data-tid");
+        const r = await api(`/api/v1/tasks/${tid}/acknowledge`, {
+          method: "POST",
+          body: JSON.stringify({ resolution: "verified" }),
+        });
+        toast(r.ok ? `任务 #${tid} 已标记为人工核查` : (r.data.detail || "核查确认失败"));
+        await refreshAll();
+      };
+    });
   }
 
   function renderTasks() {
@@ -485,6 +501,7 @@
       const agTag = `<span class="pill-tag">${esc(t.agent || "freefall")}</span>`;
       const notes = (t.notes || []).slice(-3).join("\n");
       const canFollowup = t.source === "pilot" && t.session_id && t.agent === "codex" && t.state === "done";
+      const canAck = t.state === "stale_unknown";
       return `
         <div class="task-item">
           <div class="task-meta">
@@ -495,10 +512,22 @@
           ${t.reply ? `<div class="task-reply">${esc(t.reply)}</div>` : ""}
           ${t.question ? `<div class="task-notes">问：${esc(t.question)}</div>` : ""}
           ${notes ? `<div class="task-notes">${esc(notes)}</div>` : ""}
-          ${canFollowup ? `<div class="task-footer"><button class="tool-chip" data-followup="${t.local_id}">继续追问此对话</button></div>` : ""}
+          ${(canFollowup || canAck) ? `<div class="task-footer">${canFollowup ? `<button class="tool-chip" data-followup="${t.local_id}">继续追问此对话</button>` : ""}${canAck ? `<button class="tool-chip" data-ack-task="${t.local_id}">我已核查</button>` : ""}</div>` : ""}
         </div>
       `;
     }).join("");
+
+    el.querySelectorAll("[data-ack-task]").forEach((btn) => {
+      btn.onclick = async () => {
+        const tid = btn.getAttribute("data-ack-task");
+        const r = await api(`/api/v1/tasks/${tid}/acknowledge`, {
+          method: "POST",
+          body: JSON.stringify({ resolution: "verified" }),
+        });
+        toast(r.ok ? `任务 #${tid} 已标记为人工核查` : (r.data.detail || "核查确认失败"));
+        await refreshAll();
+      };
+    });
 
     el.querySelectorAll("[data-followup]").forEach((btn) => {
       btn.onclick = () => {
@@ -532,7 +561,7 @@
     [
       "task.created", "task.running", "task.needs_input", "task.completed",
       "task.relayed", "task.previewed", "task.failed",
-      "task.stopped", "task.stale", "task.external", "task.say",
+      "task.stopped", "task.stale", "task.acknowledged", "task.external", "task.say",
       "confirm.required", "confirm.resolved", "stop.result", "control.resumed", "wake.result",
       "window.ready", "viewport.updated",
       "freefall.up", "freefall.down", "brain.mode", "brain.label", "command.result",

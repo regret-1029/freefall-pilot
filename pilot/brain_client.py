@@ -589,15 +589,30 @@ class BrainSupervisor:
             snap_version = self.viewport_version
             snap_hwnd = self.viewport_hwnd
         frame = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd)
+        became_paused = False
+        paused_payload: dict[str, Any] = {}
         with self._viewport_lock:
             # Discard stale frame if viewport changed while capture was in flight!
             if snap_version != self.viewport_version:
                 return None
             if frame is None:
                 if self.viewport_hwnd is not None:
+                    prev_status = self.viewport_status
                     self.viewport_status = "paused_unavailable"
                     self.viewport_error = "目标窗口已最小化、关闭或不可见，已暂停该范围画面采集（不会自动扩大到整屏）"
                     self._latest_frame = None
+                    if prev_status != "paused_unavailable":
+                        became_paused = True
+                        paused_payload = {
+                            "hwnd": self.viewport_hwnd,
+                            "title": self.viewport_title,
+                            "scope": self.viewport_scope,
+                            "status": self.viewport_status,
+                            "error": self.viewport_error,
+                            "viewport_version": self.viewport_version,
+                        }
+                if became_paused:
+                    self.bus.publish("viewport.updated", **paused_payload)
                 return None
             # Discard out-of-order older frame if a newer frame already committed!
             if self._latest_frame is not None and seq < self._latest_frame.seq:
@@ -973,19 +988,30 @@ class BrainSupervisor:
         )
 
     async def reply_freefall_confirm(
-        self, confirm_id: str, approved: bool, *, actor: str, source_ip: str | None = None
+        self,
+        confirm_id: str,
+        approved: bool,
+        *,
+        actor: str,
+        source_ip: str | None = None,
+        expected_generation: int | None = None,
     ) -> dict[str, Any]:
         rec = self.ledger.get_confirm(confirm_id)
         if rec is None or rec["kind"] != "freefall":
             raise KeyError("confirm not found")
-        if rec["status"] != "pending":
-            raise ValueError(f"confirm already {rec['status']}")
-        if time.time() > float(rec["expires_at"]):
-            self.ledger.resolve_confirm(confirm_id, "expired", "timeout")
-            raise ValueError("confirm expired")
 
         status = "approved" if approved else "rejected"
-        resolved = self.ledger.resolve_confirm(confirm_id, status, actor)
+        # Atomic single-winner claim + generation & expiry verification BEFORE sending confirm.reply!
+        resolved = self.ledger.resolve_confirm(
+            confirm_id,
+            status,
+            actor,
+            require_unexpired=approved,
+            expected_generation=expected_generation if approved else None,
+        )
+        if resolved is None:
+            raise ValueError("确认项已被处理、已失效或已过期")
+
         self._pending_confirm_ids.discard(confirm_id)
         if self.connected and self._ws is not None:
             await self._ws_send_json("confirm.reply", confirm_id=confirm_id, approved=bool(approved))
@@ -999,7 +1025,7 @@ class BrainSupervisor:
             detail={"confirm_id": confirm_id, "cmd_id": rec.get("cmd_id")},
         )
         self.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="freefall", status=status)
-        return resolved or rec
+        return resolved
 
     async def _handle_computer_commands(self, d: dict[str, Any]) -> None:
         cmds = d.get("cmds") or []

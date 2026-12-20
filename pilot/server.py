@@ -144,6 +144,11 @@ class TaskAnswerRequest(BaseModel):
     request_id: str | None = None
 
 
+class TaskAcknowledgeRequest(BaseModel):
+    resolution: str = "verified"  # verified | stopped
+    note: str = ""
+
+
 class CodexSandboxRequest(BaseModel):
     sandbox: str
 
@@ -266,14 +271,22 @@ class PilotAppState:
             raise HTTPException(status_code=409, detail=self.brain.viewport_error or "目标画面当前不可用，已暂停附图")
         return entry
 
-    def consume_staged_frame(self, token: str | None, seq: int | None, actor: str) -> bytes:
+    def peek_staged_frame(self, token: str | None, seq: int | None, actor: str) -> bytes:
         if not token:
             raise HTTPException(status_code=400, detail="附带截图前必须先预览并确认画面帧（请点击「添加当前画面」）")
         entry = self.get_staged_frame(token, actor)
         if seq is not None and int(seq) != int(entry["seq"]):
             raise HTTPException(status_code=409, detail="截图帧序号不匹配，请重新预览后再发送")
-        self._staged_frames.pop(token, None)
         return bytes(entry["jpeg"])
+
+    def discard_staged_frame(self, token: str | None) -> None:
+        if token:
+            self._staged_frames.pop(token, None)
+
+    def consume_staged_frame(self, token: str | None, seq: int | None, actor: str) -> bytes:
+        data = self.peek_staged_frame(token, seq, actor)
+        self.discard_staged_frame(token)
+        return data
 
     def clear_staged_frames(self) -> None:
         self._staged_frames.clear()
@@ -777,11 +790,24 @@ def create_app(
     @app.post("/api/v1/tasks")
     async def create_task(req: TaskCreateRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request, allow_internal=True)
+        # Check idempotent request_id deduplication FIRST so network retries with the same
+        # attachment token return the already-accepted task instead of failing with 409!
+        if req.request_id:
+            existing = state.ledger.find_by_request_id(actor, req.request_id)
+            if existing is not None:
+                return {"ok": True, "task": existing}
+        try:
+            state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        if not req.text.strip():
+            raise HTTPException(status_code=400, detail="任务内容不能为空")
+
         # Preserve default "freefall" for internal voice-ai-launcher dispatch when agent omitted
         agent = req.agent or ("freefall" if actor == "local-launcher" else state.cfg.default_agent)
         attachment_jpeg: bytes | None = None
         if req.attach_screenshot:
-            attachment_jpeg = state.consume_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
+            attachment_jpeg = state.peek_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
         try:
             rec = await state.agents.submit(
                 agent,
@@ -797,6 +823,8 @@ def create_app(
                 source_ip=ip,
                 request_id=req.request_id,
             )
+            if req.attach_screenshot:
+                state.discard_staged_frame(req.attachment_frame_token)
             return {"ok": True, "task": rec}
         except ControlLockedError as exc:
             raise HTTPException(status_code=423, detail=str(exc)) from exc
@@ -824,9 +852,20 @@ def create_app(
     @app.post("/api/v1/tasks/{local_id}/reply")
     async def answer_task(local_id: int, req: TaskAnswerRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
+        if req.request_id:
+            existing = state.ledger.find_by_request_id(actor, req.request_id)
+            if existing is not None:
+                return {"ok": True, "new_local_id": existing["local_id"], "task": existing}
+        try:
+            state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        if not req.answer.strip():
+            raise HTTPException(status_code=400, detail="回复内容不能为空")
+
         attachment_jpeg: bytes | None = None
         if req.attach_screenshot:
-            attachment_jpeg = state.consume_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
+            attachment_jpeg = state.peek_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
         try:
             new_rec = await state.agents.reply_task(
                 local_id,
@@ -837,6 +876,8 @@ def create_app(
                 source_ip=ip,
                 request_id=req.request_id,
             )
+            if req.attach_screenshot:
+                state.discard_staged_frame(req.attachment_frame_token)
             return {"ok": True, "new_local_id": new_rec["local_id"], "task": new_rec}
         except ControlLockedError as exc:
             raise HTTPException(status_code=423, detail=str(exc)) from exc
@@ -848,6 +889,40 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/v1/tasks/{local_id}/acknowledge")
+    async def acknowledge_task(local_id: int, req: TaskAcknowledgeRequest, request: Request) -> dict[str, Any]:
+        """Allow user to mark a `stale_unknown` task as manually inspected so future E-Stops confirm cleanly."""
+        actor, ip = _require_device_or_internal(request)
+        try:
+            updated = state.ledger.acknowledge_stale_task(
+                local_id,
+                resolution=req.resolution,
+                actor=actor,
+                note=req.note,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        assert updated is not None
+        state.ledger.audit(
+            actor=actor,
+            action="task_acknowledge",
+            target=f"task #{local_id}",
+            risk="low",
+            outcome=req.resolution,
+            source_ip=ip,
+            detail={"state": updated["state"], "outcome": updated["outcome"]},
+        )
+        state.bus.publish(
+            "task.acknowledged",
+            local_id=updated["local_id"],
+            agent=updated.get("agent"),
+            state=updated["state"],
+            outcome=updated["outcome"],
+        )
+        return {"ok": True, "task": updated}
 
     @app.post("/api/v1/stop")
     async def emergency_stop(request: Request) -> JSONResponse:
@@ -916,7 +991,11 @@ def create_app(
         if kind == "freefall":
             try:
                 updated = await state.brain.reply_freefall_confirm(
-                    confirm_id, req.approved, actor=actor, source_ip=ip
+                    confirm_id,
+                    req.approved,
+                    actor=actor,
+                    source_ip=ip,
+                    expected_generation=cur_gen if req.approved else None,
                 )
                 return {"ok": True, "confirm": updated}
             except Exception as exc:

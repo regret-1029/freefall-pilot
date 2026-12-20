@@ -137,6 +137,7 @@ class AgentRouter:
         self.stop_gate = stop_gate or brain.stop_gate
         self._running_procs: dict[int, asyncio.subprocess.Process] = {}
         self._running_tasks: dict[int, asyncio.Task[Any]] = {}
+        self._spawning_tasks: set[int] = set()
         self._request_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.codex_sandbox: str = cfg.codex_sandbox if cfg.codex_sandbox in ("read-only", "workspace-write") else "workspace-write"
 
@@ -640,16 +641,24 @@ class AgentRouter:
                 self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
                 return
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                creationflags=creationflags,
-            )
+            self._spawning_tasks.add(local_id)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=creationflags,
+                )
+            finally:
+                self._spawning_tasks.discard(local_id)
             if not self.stop_gate.is_valid(generation):
                 if proc.pid:
                     _kill_pid_tree(proc.pid)
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except Exception:
+                        pass
                 self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="启动瞬间已被急停终止")
                 self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
                 return
@@ -969,17 +978,25 @@ class AgentRouter:
                 self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截，未启动 agy")
                 self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
                 return
-            proc = await asyncio.create_subprocess_exec(
-                exe, "run", "--mode", "accept-edits", wrap_antigravity_prompt(text),
-                cwd=str(workdir),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            self._spawning_tasks.add(local_id)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    exe, "run", "--mode", "accept-edits", wrap_antigravity_prompt(text),
+                    cwd=str(workdir),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            finally:
+                self._spawning_tasks.discard(local_id)
             if not self.stop_gate.is_valid(generation):
                 if proc.pid:
                     _kill_pid_tree(proc.pid)
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except Exception:
+                        pass
                 self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="启动瞬间已被急停终止")
                 self.bus.publish("task.stopped", local_id=local_id, agent="antigravity", state="stopped", outcome="stopped")
                 return
@@ -1157,11 +1174,42 @@ class AgentRouter:
                 task_receipts.append({"local_id": lid, "agent": agent_name, "status": "stale_unknown", "detail": "未能确认子进程退出"})
             self._running_procs.pop(lid, None)
 
-        # 2) Cancel background polling tasks
+        # 2) Wait cleanly for mid-spawn tasks (so newly spawned PIDs are killed & reaped, NEVER orphaned)
+        #    and cancel other background polling tasks.
+        await_spawning: list[tuple[int, asyncio.Task[Any]]] = []
+        cancelled_bg: list[asyncio.Task[Any]] = []
         for lid, task in list(self._running_tasks.items()):
-            if not task.done():
-                task.cancel()
-            self._running_tasks.pop(lid, None)
+            if lid in self._spawning_tasks and not task.done():
+                await_spawning.append((lid, task))
+            else:
+                if not task.done():
+                    task.cancel()
+                    cancelled_bg.append(task)
+                self._running_tasks.pop(lid, None)
+
+        if await_spawning:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*(t for _, t in await_spawning), return_exceptions=True),
+                    timeout=2.5,
+                )
+            except TimeoutError:
+                for lid, task in await_spawning:
+                    if not task.done():
+                        task.cancel()
+                        all_external_confirmed = False
+                        self.ledger.update_task(
+                            lid,
+                            state="stale_unknown",
+                            outcome=None,
+                            stale_reason="子进程正在启动且未能在 2.5s 内确认中止，请核查电脑",
+                        )
+            finally:
+                for lid, _ in await_spawning:
+                    self._running_tasks.pop(lid, None)
+
+        if cancelled_bg:
+            await asyncio.gather(*cancelled_bg, return_exceptions=True)
 
         # 3) Inspect any still-active OR already-stale_unknown non-freefall tasks
         for stale_t in self.ledger.list_stale_pilot_tasks():

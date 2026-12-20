@@ -1,0 +1,111 @@
+package com.freefall.pilot.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.min
+
+@Composable
+internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled: Boolean,
+    modifier: Modifier = Modifier, onWindows: () -> Unit) {
+    val brain = state.status?.brain
+    val paused = brain?.viewportStatus == "paused_unavailable"
+    val frame = state.screenBitmap
+    val shape = RoundedCornerShape(14.dp)
+    var zoom by remember(brain?.viewportHwnd, frame?.width, frame?.height) { mutableFloatStateOf(1f) }
+    var pan by remember(brain?.viewportHwnd, frame?.width, frame?.height) { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(modifier.clip(shape).background(Color(0xFF101622)), contentAlignment = Alignment.Center) {
+        if (paused || frame == null) {
+            Box(Modifier.fillMaxSize().background(Brush.radialGradient(
+                listOf(Color(0xFF223753), Color(0xFF101622)))))
+            val small = maxHeight < 150.dp
+            Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!small) Icon(if (paused) Icons.Outlined.PauseCircle else Icons.Outlined.DesktopWindows,
+                    null, Modifier.size(32.dp), tint = Color(0xFFB6D3F9))
+                Text(if (paused) "当前窗口暂停采集" else "正在等待电脑画面", color = Color.White,
+                    style = MaterialTheme.typography.titleMedium)
+                if (!small) Text(if (paused) brain?.viewportError ?: "请恢复窗口，或手动切换查看范围"
+                    else "请检查电脑端服务和网络连接", color = Color(0xFFB9C8DC),
+                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+                Row {
+                    TextButton(onClick = { vm.refreshAll(); vm.refreshSnapshot() }) {
+                        Text("刷新画面", color = Color(0xFFAACFFF))
+                    }
+                    TextButton(onClick = onWindows) { Text("切换窗口", color = Color(0xFFAACFFF)) }
+                }
+            }
+        } else {
+            val width = constraints.maxWidth.toFloat()
+            val height = constraints.maxHeight.toFloat()
+            val center = Offset(width / 2f, height / 2f)
+            val scale = min(width / frame.width, height / frame.height)
+            val fitWidth = frame.width * scale
+            val fitHeight = frame.height * scale
+            fun bounded(offset: Offset, level: Float): Offset {
+                val x = ((fitWidth * level - width) / 2f).coerceAtLeast(0f)
+                val y = ((fitHeight * level - height) / 2f).coerceAtLeast(0f)
+                return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
+            }
+            fun point(at: Offset, action: (Float, Float) -> Unit) {
+                if (!touchEnabled || state.streamInterrupted) return
+                val pos = (at - center - bounded(pan, zoom)) / zoom
+                val x = .5f + pos.x / fitWidth
+                val y = .5f + pos.y / fitHeight
+                if (x in 0f..1f && y in 0f..1f) action(x, y)
+            }
+            Box(Modifier.fillMaxSize()
+                .pointerInput(fitWidth, fitHeight, center, brain?.viewportHwnd) {
+                    detectTransformGestures { pivot, drag, change, _ ->
+                        val next = (zoom * change).coerceIn(1f, 5f)
+                        val offset = pivot - center
+                        pan = bounded((bounded(pan, zoom) - offset) * (next / zoom) + offset + drag, next)
+                        zoom = next
+                    }
+                }
+                .pointerInput(fitWidth, fitHeight, center, touchEnabled, state.streamInterrupted, brain?.viewportHwnd) {
+                    detectTapGestures(
+                        onTap = { point(it) { x, y -> vm.sendScreenTap(x, y) } },
+                        onDoubleTap = { point(it, vm::sendScreenDoubleTap) },
+                        onLongPress = { point(it) { x, y -> vm.sendScreenTap(x, y, true) } },
+                    )
+                }) {
+                Image(frame.asImageBitmap(), "电脑画面，可双指缩放", contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        val offset = bounded(pan, zoom)
+                        translationX = offset.x
+                        translationY = offset.y
+                    })
+            }
+            if (state.streamInterrupted) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)), contentAlignment = Alignment.Center) {
+                    Text("正在重连，已暂停点按", color = Color.White, fontSize = 14.sp)
+                }
+            } else if (zoom > 1.01f) {
+                TextButton(onClick = { zoom = 1f; pan = Offset.Zero },
+                    colors = ButtonDefaults.textButtonColors(containerColor = Color.Black.copy(.68f)),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                    Text("还原", fontSize = 13.sp, color = Color.White)
+                }
+            }
+        }
+    }
+}
