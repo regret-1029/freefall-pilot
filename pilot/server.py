@@ -268,7 +268,7 @@ def create_app(
     async def manifest() -> Response:
         return FileResponse(WEB_DIR / "manifest.webmanifest", media_type="application/manifest+json")
 
-    @app.get("/app.apk")
+    @app.api_route("/app.apk", methods=["GET", "HEAD"])
     async def download_apk() -> Response:
         if not APK_PATH.exists():
             raise HTTPException(status_code=404, detail="Android APK 尚未构建")
