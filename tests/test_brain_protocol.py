@@ -87,9 +87,11 @@ async def test_real_freefall_brain_handshake_task_and_20_estops(tmp_path: Path) 
         rec = await sup.reconcile_now()
         assert rec["active_diff"] == 0
 
-        # 20/20 emergency stop stress test
+        # 20/20 emergency stop stress test (explicitly resuming after each E-Stop)
         latencies_ms: list[int] = []
         for i in range(20):
+            if i > 0:
+                await sup.resume(actor=f"pytest-resume-{i}")
             if i % 4 == 0:
                 # Start an instant/planned task right before stopping
                 try:

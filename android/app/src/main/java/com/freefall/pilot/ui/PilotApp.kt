@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import com.freefall.pilot.data.AgentInfo
 import com.freefall.pilot.data.ConfirmItem
 import com.freefall.pilot.data.DesktopWindow
+import com.freefall.pilot.data.StagedAttachment
+import com.freefall.pilot.data.StopReceipt
 import com.freefall.pilot.data.TaskItem
 import com.freefall.pilot.data.WakeApp
 import com.journeyapps.barcodescanner.ScanContract
@@ -367,6 +369,18 @@ private fun SharkodeCockpitScreen(vm: PilotViewModel, state: PilotUiState) {
             },
         )
 
+        // 2b. A1/A2 E-Stop Locked & Honest Receipt Banner
+        val estopLocked = state.status?.estopLocked == true
+        val stopReceipt = state.lastStopReceipt
+        if (estopLocked || stopReceipt?.stopStatus == "partial" || stopReceipt?.stopStatus == "unconfirmed") {
+            EstopStatusBanner(
+                estopLocked = estopLocked,
+                receipt = stopReceipt,
+                onResume = vm::resumeControl,
+                onOpenHistory = { showHistorySheet = true },
+            )
+        }
+
         // 3. Pending Confirmation Card (Highest Priority — Glowing Amber)
         confirms.firstOrNull()?.let { c ->
             ConfirmGlowCard(
@@ -387,8 +401,10 @@ private fun SharkodeCockpitScreen(vm: PilotViewModel, state: PilotUiState) {
                     DynamicIslandTaskPill(
                         task = activeTask,
                         elapsedSec = state.activeSinceSec?.let { state.nowSec - it } ?: 0L,
+                        answerDraft = state.answerDrafts[activeTask.localId].orEmpty(),
+                        onAnswerDraftChange = { vm.updateAnswerDraft(activeTask.localId, it) },
                         onOpenHistory = { showHistorySheet = true },
-                        onAnswer = { ans -> vm.answerNeedsInput(activeTask.localId, ans) },
+                        onAnswer = { vm.answerNeedsInput(activeTask.localId) },
                     )
                 }
                 watching -> {
@@ -405,7 +421,7 @@ private fun SharkodeCockpitScreen(vm: PilotViewModel, state: PilotUiState) {
                         ) {
                             Icon(Icons.Rounded.Visibility, contentDescription = null, tint = PilotColors.EmeraldGlow, modifier = Modifier.size(16.dp))
                             Text(
-                                "正在关注「${state.status?.brain?.viewportTitle ?: "画面"}」· 输出完成后自动提醒",
+                                "正在关注「${state.status?.brain?.viewportTitle ?: "画面"}」· 画面暂时稳定时会提醒查看（不代表已完成）",
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -502,6 +518,8 @@ private fun SharkodeCockpitScreen(vm: PilotViewModel, state: PilotUiState) {
             onInputChange = vm::updateInput,
             onSend = { vm.submitInput() },
             onCancelReply = { vm.setReplyTarget(null) },
+            onStagePreviewFrame = vm::stagePreviewAttachment,
+            onClearStagedAttachment = vm::clearStagedAttachment,
             onToggleVoiceAutoSend = vm::toggleVoiceAutoSend,
             onStartRecord = {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -558,8 +576,8 @@ private fun SharkodeCockpitScreen(vm: PilotViewModel, state: PilotUiState) {
     if (showHistorySheet) {
         TaskHistorySheet(
             tasks = state.tasks,
-            onFollowUp = { localId ->
-                vm.setReplyTarget(localId)
+            onFollowUp = { task ->
+                vm.setReplyTarget(task)
                 showHistorySheet = false
             },
             onDismiss = { showHistorySheet = false },
@@ -754,7 +772,7 @@ private fun SharkodeDualCapsuleBar(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    viewportTitle,
+                    if (lockedWindow) "桌面区域 · $viewportTitle" else viewportTitle,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -768,13 +786,72 @@ private fun SharkodeDualCapsuleBar(
 }
 
 @Composable
+private fun EstopStatusBanner(
+    estopLocked: Boolean,
+    receipt: StopReceipt?,
+    onResume: () -> Unit,
+    onOpenHistory: () -> Unit,
+) {
+    val isPartial = receipt?.stopStatus == "partial"
+    val isUnconfirmed = receipt?.stopStatus == "unconfirmed"
+    val borderColor = if (isUnconfirmed || !estopLocked) PilotColors.Amber else PilotColors.Danger
+    val title = when {
+        estopLocked && isPartial -> "本机已停止输入 · 仍有外部任务需核查"
+        estopLocked -> "急停已生效 · 本机控制已锁定"
+        isPartial -> "部分外部任务无法确认停止，请核查"
+        else -> "尚未确认急停生效，请检查连接和电脑状态"
+    }
+    val desc = when {
+        estopLocked -> "旧任务与旧审批已失效。点击恢复控制后将保持安全低权限，不会重放旧任务。"
+        isPartial -> "本机输入已放行，请打开历史确认外部应用或会话状态。"
+        else -> "未收到服务端确认回执，建议检查网络与电脑画面。"
+    }
+    Surface(
+        color = PilotColors.LiveCard,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.3.dp, borderColor.copy(alpha = 0.85f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = borderColor, modifier = Modifier.size(16.dp))
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            }
+            Text(desc, color = Color(0xFFCBD5E1), fontSize = 11.sp, lineHeight = 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (estopLocked) {
+                    Button(
+                        onClick = onResume,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PilotColors.Emerald, contentColor = Color(0xFF052E1C)),
+                        modifier = Modifier.height(32.dp),
+                    ) { Text("恢复控制（安全模式）", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+                if (isPartial || isUnconfirmed) {
+                    OutlinedButton(
+                        onClick = onOpenHistory,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        border = BorderStroke(1.dp, Color(0xFF64748B)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        modifier = Modifier.height(32.dp),
+                    ) { Text("查看任务核查", fontSize = 11.sp) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DynamicIslandTaskPill(
     task: TaskItem,
     elapsedSec: Long,
+    answerDraft: String,
+    onAnswerDraftChange: (String) -> Unit,
     onOpenHistory: () -> Unit,
-    onAnswer: (String) -> Unit,
+    onAnswer: () -> Unit,
 ) {
-    var answerText by remember(task.localId) { mutableStateOf("") }
     val vis = agentVisual(task.agent)
     val isNeeds = task.outcome == "needs_input"
     val isStale = task.state == "stale_unknown"
@@ -800,8 +877,8 @@ private fun DynamicIslandTaskPill(
                 Icon(vis.icon, contentDescription = null, tint = glow, modifier = Modifier.size(16.dp))
                 Text(
                     when {
-                        isNeeds -> "${vis.fallbackName} · 需要你回答"
-                        isStale -> "${vis.fallbackName} · 状态待确认"
+                        isNeeds -> "${vis.fallbackName} · 等待你回答"
+                        isStale -> "${vis.fallbackName} · 状态未知，请核查"
                         else -> "${vis.fallbackName} · 执行中"
                     },
                     color = glow,
@@ -829,9 +906,9 @@ private fun DynamicIslandTaskPill(
             if (isNeeds) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = answerText,
-                        onValueChange = { answerText = it },
-                        placeholder = { Text("输入回答让 AI 继续…", color = Color(0xFF94A3B8), fontSize = 12.sp) },
+                        value = answerDraft,
+                        onValueChange = onAnswerDraftChange,
+                        placeholder = { Text("输入回答让 ${vis.fallbackName} 继续…", color = Color(0xFF94A3B8), fontSize = 12.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
@@ -842,7 +919,8 @@ private fun DynamicIslandTaskPill(
                         modifier = Modifier.weight(1f),
                     )
                     Button(
-                        onClick = { onAnswer(answerText); answerText = "" },
+                        onClick = onAnswer,
+                        enabled = answerDraft.isNotBlank(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PilotColors.Azure),
                     ) { Text("回答", fontSize = 12.sp) }
@@ -860,13 +938,17 @@ private fun HeroScreenViewport(
 ) {
     val bmp = state.screenBitmap
     val watching = state.status?.brain?.watchActive == true
+    val viewportPaused = state.status?.brain?.viewportStatus == "paused_unavailable"
+    val viewportError = state.status?.brain?.viewportError
 
     Surface(
         color = Color(0xFF0A0D14),
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
-            width = if (state.touchControlEnabled) 1.5.dp else 1.dp,
-            color = if (state.touchControlEnabled) PilotColors.Emerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
+            width = if (state.touchControlEnabled && !viewportPaused) 1.5.dp else 1.dp,
+            color = if (viewportPaused) PilotColors.Amber.copy(alpha = 0.7f)
+            else if (state.touchControlEnabled) PilotColors.Emerald.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outline,
         ),
         shadowElevation = 4.dp,
         modifier = modifier,
@@ -874,8 +956,8 @@ private fun HeroScreenViewport(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(state.touchControlEnabled, state.zoomed, bmp?.width, bmp?.height) {
-                    if (state.touchControlEnabled && bmp != null && bmp.width > 0 && bmp.height > 0) {
+                .pointerInput(state.touchControlEnabled, viewportPaused, state.zoomed, bmp?.width, bmp?.height) {
+                    if (state.touchControlEnabled && !viewportPaused && bmp != null && bmp.width > 0 && bmp.height > 0) {
                         fun mapTapToNormalized(x: Float, y: Float): Pair<Float, Float>? {
                             val boxW = size.width.toFloat().coerceAtLeast(1f)
                             val boxH = size.height.toFloat().coerceAtLeast(1f)
@@ -903,8 +985,7 @@ private fun HeroScreenViewport(
                             },
                             onDoubleTap = { offset ->
                                 mapTapToNormalized(offset.x, offset.y)?.let { (nx, ny) ->
-                                    vm.sendScreenTap(nx, ny, rightClick = false)
-                                    vm.trackpadClick(doubleClick = true)
+                                    vm.sendScreenDoubleTap(nx, ny)
                                 }
                             },
                             onLongPress = { offset ->
@@ -917,7 +998,29 @@ private fun HeroScreenViewport(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (bmp != null) {
+            if (viewportPaused) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Icon(Icons.Rounded.PauseCircle, contentDescription = null, tint = PilotColors.Amber, modifier = Modifier.size(30.dp))
+                    Text(
+                        viewportError ?: "选定窗口已最小化或关闭，已暂停采集（不会静默改为整屏）",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 18.sp,
+                    )
+                    Button(
+                        onClick = { vm.selectViewport(null, "整块电脑屏幕") },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PilotColors.Azure, contentColor = Color.White),
+                    ) {
+                        Text("切回整块电脑屏幕", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (bmp != null) {
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "电脑实时画面",
@@ -1361,58 +1464,140 @@ private fun SharkodeBottomComposer(
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancelReply: () -> Unit,
+    onStagePreviewFrame: () -> Unit,
+    onClearStagedAttachment: () -> Unit,
     onToggleVoiceAutoSend: () -> Unit,
     onStartRecord: () -> Boolean,
     onStopRecord: () -> Unit,
     onCancelRecord: () -> Unit,
 ) {
-    val vis = agentVisual(state.selectedAgent)
-    val targetLabel = state.status?.agents?.find { it.id == state.selectedAgent }?.shortName ?: vis.fallbackName
+    val replyTask = state.replyTargetTask
+    val effectiveAgentId = replyTask?.agent ?: state.selectedAgent
+    val vis = agentVisual(effectiveAgentId)
+    val targetLabel = state.status?.agents?.find { it.id == effectiveAgentId }?.shortName ?: vis.fallbackName
+    val supportsAttachment = effectiveAgentId == "codex"
+    val staged = state.stagedAttachment
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!compactMode) {
-            // Micro status + 1-tap voice mode switch
+            // Micro status + B2 staged screenshot opt-in + 1-tap voice mode switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(vis.icon, contentDescription = null, tint = vis.color, modifier = Modifier.size(13.dp))
                     Text(
-                        if (state.replyTargetId != null) "追问对话 #${state.replyTargetId}" else "发给：$targetLabel（打开网页/软件自动极速直达）",
+                        if (replyTask != null) {
+                            val sessTail = replyTask.sessionId?.takeLast(6)?.let { " · 会话…$it" }.orEmpty()
+                            "续聊：$targetLabel · #${replyTask.localId}$sessTail"
+                        } else {
+                            "发给：$targetLabel"
+                        },
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (replyTask != null) FontWeight.Bold else FontWeight.Normal,
+                        color = if (replyTask != null) vis.color else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (supportsAttachment && staged == null) {
+                        Surface(
+                            onClick = { if (!state.stagingFrame) onStagePreviewFrame() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(11.dp))
+                                Text(
+                                    if (state.stagingFrame) "截图中…" else "预览附图",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onToggleVoiceAutoSend,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (state.voiceAutoSend) PilotColors.Emerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (state.voiceAutoSend) PilotColors.Emerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                if (state.voiceAutoSend) Icons.Rounded.FlashOn else Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = if (state.voiceAutoSend) PilotColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                if (state.voiceAutoSend) "松手直发" else "先核对文字",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.voiceAutoSend) PilotColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // B2 Staged preview frame banner (exact previewed frame bound to next message)
+            if (supportsAttachment && staged != null) {
                 Surface(
-                    onClick = onToggleVoiceAutoSend,
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (state.voiceAutoSend) PilotColors.Emerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.voiceAutoSend) PilotColors.Emerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
-                    ),
+                    color = PilotColors.Azure.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, PilotColors.Azure.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            if (state.voiceAutoSend) Icons.Rounded.FlashOn else Icons.Rounded.Edit,
-                            contentDescription = null,
-                            tint = if (state.voiceAutoSend) PilotColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(11.dp),
-                        )
+                        if (staged.bitmap != null) {
+                            Image(
+                                bitmap = staged.bitmap.asImageBitmap(),
+                                contentDescription = "待发送预览图",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 28.dp)
+                                    .clip(RoundedCornerShape(6.dp)),
+                            )
+                        }
                         Text(
-                            if (state.voiceAutoSend) "松手直发" else "先核对文字",
-                            fontSize = 10.sp,
+                            "仅此条附预览帧 #${staged.seq}（${staged.scopeLabel}）→ $targetLabel",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (state.voiceAutoSend) PilotColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        IconButton(
+                            onClick = onClearStagedAttachment,
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "移除附图", modifier = Modifier.size(15.dp))
+                        }
                     }
                 }
             }
@@ -1424,7 +1609,7 @@ private fun SharkodeBottomComposer(
                     onValueChange = onInputChange,
                     placeholder = {
                         Text(
-                            if (state.replyTargetId != null) "继续追问…" else "打字指挥 $targetLabel 或输入「打开抖音」…",
+                            if (replyTask != null) "继续追问 $targetLabel（#${replyTask.localId}）…" else "打字发给 $targetLabel…",
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1433,7 +1618,7 @@ private fun SharkodeBottomComposer(
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f),
-                    trailingIcon = if (state.replyTargetId != null) {
+                    trailingIcon = if (replyTask != null) {
                         {
                             IconButton(onClick = onCancelReply) {
                                 Icon(Icons.Rounded.Close, contentDescription = "取消", modifier = Modifier.size(18.dp))
@@ -1443,7 +1628,7 @@ private fun SharkodeBottomComposer(
                 )
                 FilledIconButton(
                     onClick = onSend,
-                    enabled = state.inputText.isNotBlank(),
+                    enabled = state.inputText.isNotBlank() && !state.submitting,
                     modifier = Modifier.size(46.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = PilotColors.Pill,
@@ -1542,6 +1727,11 @@ private fun ConfirmGlowCard(
         "codex_sandbox" -> "确认开启 GPT 完全控制电脑"
         else -> "需要你确认"
     }
+    val attribution = when {
+        item.localTaskId != null -> "关联任务 #${item.localTaskId}"
+        item.kind == "freefall" -> "归属任务待核对（请核实下方动作后再决定）"
+        else -> null
+    }
 
     Surface(
         color = PilotColors.LiveCard,
@@ -1553,6 +1743,9 @@ private fun ConfirmGlowCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(title, color = PilotColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Text("剩余 ${remain}秒", color = Color(0xFF94A3B8), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            }
+            if (attribution != null) {
+                Text(attribution, color = Color(0xFFFCD34D), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
             Text(item.summary, color = Color(0xFFE2E8F0), fontSize = 13.sp, lineHeight = 18.sp)
             if (pinRequired) {
@@ -1573,13 +1766,20 @@ private fun ConfirmGlowCard(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { onResolve(true, pin.ifBlank { null }) },
+                    onClick = {
+                        val submitted = pin.ifBlank { null }
+                        pin = ""
+                        onResolve(true, submitted)
+                    },
                     modifier = Modifier.weight(1f).height(40.dp),
                     shape = RoundedCornerShape(11.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PilotColors.Emerald, contentColor = Color(0xFF052E1C)),
                 ) { Text("同意执行", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                 OutlinedButton(
-                    onClick = { onResolve(false, null) },
+                    onClick = {
+                        pin = ""
+                        onResolve(false, null)
+                    },
                     modifier = Modifier.weight(1f).height(40.dp),
                     shape = RoundedCornerShape(11.dp),
                     border = BorderStroke(1.dp, PilotColors.Danger.copy(alpha = 0.7f)),
@@ -1614,7 +1814,7 @@ private fun AgentPickerSheet(vm: PilotViewModel, state: PilotUiState, onDismiss:
         ) {
             Text("选择帮你干活的 AI 助手", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(
-                "像「打开网页版抖音」「打开微信」这类直接操作会 0.1 秒直接在你电脑真实浏览器/桌面打开；复杂任务交给选中的 AI 执行。",
+                "不同助手的实际能力与权限策略不同：仅在允许实操的模式下才会直接启动桌面软件或网页，演练和只读模式绝不触碰电脑。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 17.sp,
@@ -1633,19 +1833,32 @@ private fun AgentPickerSheet(vm: PilotViewModel, state: PilotUiState, onDismiss:
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             when (current.id) {
                                 "codex" -> {
-                                    item {
-                                        FilterChip(
-                                            selected = state.attachScreenshot,
-                                            onClick = vm::toggleAttachScreenshot,
-                                            label = { Text(if (state.attachScreenshot) "发消息带电脑截图" else "不带截图", fontSize = 12.sp) },
-                                        )
+                                    listOf(
+                                        "read-only" to "只读模式",
+                                        "workspace-write" to "工作区安全",
+                                        "danger-full-access" to "完全控制",
+                                    ).forEach { (sb, lbl) ->
+                                        item {
+                                            FilterChip(
+                                                selected = current.sandbox == sb,
+                                                onClick = { vm.switchCodexSandbox(sb) },
+                                                label = { Text(lbl, fontSize = 12.sp) },
+                                            )
+                                        }
                                     }
                                     item {
-                                        val full = current.sandbox == "danger-full-access"
                                         FilterChip(
-                                            selected = full,
-                                            onClick = { vm.switchCodexSandbox(if (full) "workspace-write" else "danger-full-access") },
-                                            label = { Text(if (full) "完全控制电脑" else "安全模式", fontSize = 12.sp) },
+                                            selected = state.stagedAttachment != null,
+                                            onClick = {
+                                                if (state.stagedAttachment != null) vm.clearStagedAttachment()
+                                                else vm.stagePreviewAttachment()
+                                            },
+                                            label = {
+                                                Text(
+                                                    if (state.stagedAttachment != null) "已附预览帧 #${state.stagedAttachment.seq}" else "预览并附图（默认不附）",
+                                                    fontSize = 12.sp,
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -1766,7 +1979,7 @@ private fun WindowPickerSheet(
                 }
             }
             Text(
-                "可以查看整块桌面，也可以像 Sharkode 一样单独锁定电脑里的某一个软件窗口。",
+                "锁定窗口采用桌面区域裁剪，若被其他窗口遮挡可能拍到遮挡内容；目标最小化或关闭后会暂停采集，绝不静默扩大为整屏。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1902,7 +2115,7 @@ private fun DesktopAppsSheet(
 @Composable
 private fun TaskHistorySheet(
     tasks: List<TaskItem>,
-    onFollowUp: (Int) -> Unit,
+    onFollowUp: (TaskItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -1923,7 +2136,7 @@ private fun TaskHistorySheet(
                 Text("还没有记录，回到主屏按住底部「按住说话」试试吧！", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 tasks.forEach { t ->
-                    TaskHistoryCard(task = t, onFollowUp = { onFollowUp(t.localId) })
+                    TaskHistoryCard(task = t, onFollowUp = { onFollowUp(t) })
                 }
             }
         }
@@ -1934,22 +2147,21 @@ private fun TaskHistorySheet(
 private fun TaskHistoryCard(task: TaskItem, onFollowUp: () -> Unit) {
     var showNotes by remember(task.localId) { mutableStateOf(false) }
     val vis = agentVisual(task.agent)
-    val badgeKey = task.outcome ?: task.state
-    val badgeColor = when (badgeKey) {
-        "completed" -> PilotColors.Emerald
-        "needs_input", "stale_unknown" -> PilotColors.Amber
-        "stopped", "failed", "error" -> PilotColors.Danger
-        else -> PilotColors.Azure
-    }
-    val badgeLabel = when (badgeKey) {
-        "completed" -> "已完成"
-        "needs_input" -> "需回答"
-        "stopped" -> "已停止"
-        "active" -> "执行中"
-        "queued" -> "排队中"
-        "stale_unknown" -> "待确认"
-        "failed", "error" -> if (task.reply?.contains("防误发已拦截") == true) "已拦截防误发" else "未完成"
-        else -> badgeKey
+    val (badgeLabel, badgeColor) = when {
+        task.state == "stale_unknown" -> "状态未知，请核查" to PilotColors.Amber
+        task.state == "stopped" || task.outcome == "stopped" -> "任务已停止" to PilotColors.Danger
+        task.state == "failed" || task.outcome == "error" ->
+            (if (task.reply?.contains("防误发") == true) "已拦截防误发" else "执行失败") to PilotColors.Danger
+        task.outcome == "copied" -> "已复制，尚未发送" to PilotColors.Amber
+        task.outcome == "sent_unconfirmed" -> "已尝试发送，待核实" to PilotColors.Azure
+        task.outcome == "launch_requested" -> "已请求打开，请看电脑" to PilotColors.Azure
+        task.outcome == "previewed" -> "已演练，未操作电脑" to PilotColors.Azure
+        task.outcome == "needs_input" -> "等待你回答" to PilotColors.Amber
+        task.outcome == "completed" -> "已收到回复" to PilotColors.Emerald
+        task.state == "active" -> "执行中" to PilotColors.Azure
+        task.state == "queued" -> "排队中" to PilotColors.Azure
+        task.state == "done" -> "已结束（待核实）" to PilotColors.Amber
+        else -> (task.outcome ?: task.state) to PilotColors.Azure
     }
     val canFollowUp = task.source == "pilot" && !task.sessionId.isNullOrBlank() &&
         task.agent == "codex" && task.state == "done"
@@ -2027,7 +2239,7 @@ private fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设置 · 掌舵 v0.4.0", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("设置 · 掌舵 v0.4.1", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),

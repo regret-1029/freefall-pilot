@@ -11,6 +11,8 @@ import com.freefall.pilot.audio.VoiceRecorder
 import com.freefall.pilot.data.DesktopWindow
 import com.freefall.pilot.data.PilotStatus
 import com.freefall.pilot.data.PilotStore
+import com.freefall.pilot.data.StagedAttachment
+import com.freefall.pilot.data.StopReceipt
 import com.freefall.pilot.data.TaskItem
 import com.freefall.pilot.net.PilotApi
 import com.freefall.pilot.service.PilotEventRelay
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PilotUiState(
@@ -36,7 +39,8 @@ data class PilotUiState(
     val darkTheme: Boolean = false,
     val selectedTab: Int = 0, // 0 = AI Takeover, 1 = System Commands
     val selectedAgent: String = "codex",
-    val attachScreenshot: Boolean = true,
+    val stagedAttachment: StagedAttachment? = null,
+    val stagingFrame: Boolean = false,
     val voiceAutoSend: Boolean = false,
     val autoSendRelay: Boolean = true,
     val guideDismissed: Boolean = false,
@@ -52,7 +56,12 @@ data class PilotUiState(
     val tasks: List<TaskItem> = emptyList(),
     val screenBitmap: Bitmap? = null,
     val inputText: String = "",
-    val replyTargetId: Int? = null,
+    val replyTargetTask: TaskItem? = null,
+    val draftRequestId: String? = null,
+    val submitting: Boolean = false,
+    val answerDrafts: Map<Int, String> = emptyMap(),
+    val answerRequestIds: Map<Int, String> = emptyMap(),
+    val lastStopReceipt: StopReceipt? = null,
     val isRecording: Boolean = false,
     val isTranscribing: Boolean = false,
     val micAmplitude: Float = 0f,
@@ -61,7 +70,9 @@ data class PilotUiState(
     val pairingError: String? = null,
     val activeSinceSec: Long? = null,
     val nowSec: Long = System.currentTimeMillis() / 1000,
-)
+) {
+    val replyTargetId: Int? get() = replyTargetTask?.localId
+}
 
 class PilotViewModel(app: Application) : AndroidViewModel(app) {
     val store = PilotStore(app)
@@ -77,7 +88,6 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             deviceName = store.deviceName,
             darkTheme = store.darkTheme,
             selectedAgent = store.selectedAgent,
-            attachScreenshot = store.attachScreenshot,
             voiceAutoSend = store.voiceAutoSend,
             autoSendRelay = store.autoSendRelay,
             guideDismissed = store.guideDismissed,
@@ -161,18 +171,44 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setTab(tab: Int) {
-        _ui.update { it.copy(selectedTab = tab, replyTargetId = if (tab == 1) null else it.replyTargetId) }
+        _ui.update {
+            it.copy(
+                selectedTab = tab,
+                replyTargetTask = if (tab == 1) null else it.replyTargetTask,
+                draftRequestId = null,
+            )
+        }
     }
 
     fun selectAgent(agentId: String) {
         store.selectedAgent = agentId
-        _ui.update { it.copy(selectedAgent = agentId, replyTargetId = null) }
+        _ui.update {
+            val effectiveAgent = it.replyTargetTask?.agent ?: agentId
+            it.copy(
+                selectedAgent = agentId,
+                stagedAttachment = if (effectiveAgent == "codex") it.stagedAttachment else null,
+                draftRequestId = null,
+            )
+        }
     }
 
-    fun toggleAttachScreenshot() {
-        val next = !_ui.value.attachScreenshot
-        store.attachScreenshot = next
-        _ui.update { it.copy(attachScreenshot = next) }
+    fun stagePreviewAttachment() {
+        if (_ui.value.stagingFrame) return
+        viewModelScope.launch {
+            _ui.update { it.copy(stagingFrame = true) }
+            val r = api.stagePreviewFrame()
+            if (r.ok && r.data != null) {
+                _ui.update { it.copy(stagingFrame = false, stagedAttachment = r.data) }
+                showToast("已固定预览帧 #${r.data.seq}（${r.data.scopeLabel}）")
+            } else {
+                _ui.update { it.copy(stagingFrame = false) }
+                showToast(r.message.ifBlank { "无法固定预览帧，请检查画面状态" })
+            }
+        }
+    }
+
+    fun clearStagedAttachment() {
+        _ui.update { it.copy(stagedAttachment = null) }
     }
 
     fun toggleVoiceAutoSend() {
@@ -238,12 +274,32 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateInput(text: String) {
-        _ui.update { it.copy(inputText = text) }
+        _ui.update { it.copy(inputText = text, draftRequestId = null) }
     }
 
-    fun setReplyTarget(localId: Int?) {
-        _ui.update { it.copy(replyTargetId = localId, selectedTab = 0) }
-        if (localId != null) showToast("接下来发送的内容将续聊任务 #$localId")
+    fun setReplyTarget(task: TaskItem?) {
+        _ui.update {
+            val effectiveAgent = task?.agent ?: it.selectedAgent
+            it.copy(
+                replyTargetTask = task,
+                selectedTab = 0,
+                draftRequestId = null,
+                stagedAttachment = if (effectiveAgent == "codex") it.stagedAttachment else null,
+            )
+        }
+        if (task != null) {
+            val agentName = _ui.value.status?.agents?.find { it.id == task.agent }?.shortName ?: task.agent
+            showToast("接下来将续聊 $agentName 任务 #${task.localId}")
+        }
+    }
+
+    fun updateAnswerDraft(localId: Int, text: String) {
+        _ui.update {
+            it.copy(
+                answerDrafts = it.answerDrafts + (localId to text),
+                answerRequestIds = it.answerRequestIds - localId,
+            )
+        }
     }
 
     // -- Pairing ------------------------------------------------------------
@@ -300,7 +356,12 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 status = null,
                 tasks = emptyList(),
                 screenBitmap = null,
-                replyTargetId = null,
+                stagedAttachment = null,
+                replyTargetTask = null,
+                draftRequestId = null,
+                answerDrafts = emptyMap(),
+                answerRequestIds = emptyMap(),
+                lastStopReceipt = null,
             )
         }
     }
@@ -324,12 +385,21 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 val tasksList = tkRes.data ?: it.tasks
                 val hasActive = tasksList.any { t -> t.source == "pilot" && (t.state == "active" || t.state == "queued") }
                 val now = System.currentTimeMillis() / 1000
+                val viewportPaused = st?.brain?.viewportStatus == "paused_unavailable"
+                val keepStopReceipt = when {
+                    st?.estopLocked == true -> it.lastStopReceipt
+                    it.lastStopReceipt?.stopStatus == "partial" -> it.lastStopReceipt
+                    else -> null
+                }
                 it.copy(
                     baseUrl = store.baseUrl,
                     selectedAgent = agent,
                     status = st,
                     deviceName = st?.deviceName ?: it.deviceName,
                     tasks = tasksList,
+                    screenBitmap = if (viewportPaused) null else it.screenBitmap,
+                    stagedAttachment = if (viewportPaused) null else it.stagedAttachment,
+                    lastStopReceipt = keepStopReceipt,
                     touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
                     activeSinceSec = if (hasActive) (it.activeSinceSec ?: now) else null,
                     nowSec = now,
@@ -363,43 +433,161 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun taskSubmitToast(task: TaskItem, fallbackAgentLabel: String): String = when {
+        task.state == "failed" || task.outcome == "error" ->
+            task.reply?.take(80) ?: "执行失败，请查看历史详情"
+        task.state == "stopped" || task.outcome == "stopped" ->
+            "任务已停止"
+        task.outcome == "copied" ->
+            "已复制到电脑剪贴板，尚未发送"
+        task.outcome == "sent_unconfirmed" ->
+            "已尝试粘贴发送给 $fallbackAgentLabel，请查看电脑核实"
+        task.outcome == "launch_requested" ->
+            "已请求电脑打开目标，请查看电脑"
+        task.outcome == "previewed" ->
+            "已生成演练预览，未操作电脑"
+        task.outcome == "needs_input" ->
+            "等待你回答：${task.question?.take(40) ?: ""}"
+        task.outcome == "completed" ->
+            "已收到 $fallbackAgentLabel 回复（#${task.localId}）"
+        task.state == "stale_unknown" ->
+            "状态未知，请查看电脑核查"
+        else ->
+            "已受理任务 #${task.localId}（$fallbackAgentLabel 处理中）"
+    }
+
     fun submitInput(overrideText: String? = null) {
-        val text = (overrideText ?: _ui.value.inputText).trim()
+        val cur = _ui.value
+        if (cur.submitting) return
+        val text = (overrideText ?: cur.inputText).trim()
         if (text.isBlank()) return
-        if (overrideText == null) _ui.update { it.copy(inputText = "") }
+        val reqId = if (overrideText == null) {
+            cur.draftRequestId ?: UUID.randomUUID().toString()
+        } else {
+            UUID.randomUUID().toString()
+        }
+        _ui.update { it.copy(submitting = true, draftRequestId = if (overrideText == null) reqId else it.draftRequestId) }
 
         viewModelScope.launch {
-            val cur = _ui.value
-            if (cur.selectedTab == 1) {
-                sendSystemCommand(text)
-                return@launch
-            }
-            val replyId = cur.replyTargetId
-            if (replyId != null) {
-                _ui.update { it.copy(replyTargetId = null) }
-                val r = api.replyTask(replyId, text, cur.attachScreenshot)
-                showToast(if (r.ok) "已续聊任务 #${r.data}" else r.message)
+            try {
+                if (cur.selectedTab == 1) {
+                    val r = api.submitCommand(text)
+                    when {
+                        r.confirmRequired -> {
+                            if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
+                            showToast("高风险命令：请在上方确认卡片二次确认")
+                        }
+                        r.ok -> {
+                            if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
+                            showToast(r.data ?: "已执行")
+                        }
+                        else -> showToast(r.message.ifBlank { "命令未执行，输入已保留" })
+                    }
+                    refreshAll()
+                    return@launch
+                }
+                val replyTask = cur.replyTargetTask
+                if (replyTask != null) {
+                    val att = if (replyTask.agent == "codex") cur.stagedAttachment else null
+                    val r = api.replyTask(replyTask.localId, text, att, reqId)
+                    if (r.ok && r.data != null) {
+                        val parentLabel = cur.status?.agents?.find { it.id == replyTask.agent }?.shortName ?: replyTask.agent
+                        _ui.update {
+                            it.copy(
+                                inputText = if (overrideText == null) "" else it.inputText,
+                                replyTargetTask = null,
+                                stagedAttachment = null,
+                                draftRequestId = null,
+                            )
+                        }
+                        showToast(taskSubmitToast(r.data, parentLabel))
+                    } else {
+                        if (r.code == 409 || r.code == 410) {
+                            _ui.update { it.copy(stagedAttachment = null) }
+                        }
+                        if (overrideText != null && cur.inputText.isBlank()) {
+                            _ui.update { it.copy(inputText = text, draftRequestId = reqId) }
+                        }
+                        showToast(
+                            if (r.code == 0) "网络中断，结果未确认；草稿已保留，已刷新核对，重试不会重复派发"
+                            else r.message.ifBlank { "续聊未受理，草稿已保留" },
+                        )
+                    }
+                    refreshAll()
+                    return@launch
+                }
+                val att = if (cur.selectedAgent == "codex") cur.stagedAttachment else null
+                val r = api.submitTask(
+                    agent = cur.selectedAgent,
+                    text = text,
+                    stagedAttachment = att,
+                    autoSend = cur.autoSendRelay,
+                    requestId = reqId,
+                )
+                val label = cur.status?.agents?.find { it.id == cur.selectedAgent }?.shortName ?: cur.selectedAgent
+                if (r.ok && r.data != null) {
+                    _ui.update {
+                        it.copy(
+                            inputText = if (overrideText == null) "" else it.inputText,
+                            stagedAttachment = null,
+                            draftRequestId = null,
+                        )
+                    }
+                    showToast(taskSubmitToast(r.data, label))
+                } else {
+                    if (r.code == 409 || r.code == 410) {
+                        _ui.update { it.copy(stagedAttachment = null) }
+                    }
+                    if (overrideText != null && cur.inputText.isBlank()) {
+                        _ui.update { it.copy(inputText = text, draftRequestId = reqId) }
+                    }
+                    showToast(
+                        if (r.code == 0) "网络中断，结果未确认；草稿已保留，已刷新核对，重试不会重复派发"
+                        else r.message.ifBlank { "发送失败，草稿已保留" },
+                    )
+                }
                 refreshAll()
-                return@launch
+            } finally {
+                _ui.update { it.copy(submitting = false) }
             }
-            val r = api.submitTask(
-                agent = cur.selectedAgent,
-                text = text,
-                attachScreenshot = cur.selectedAgent == "codex" && cur.attachScreenshot,
-                autoSend = cur.autoSendRelay,
-            )
-            val label = cur.status?.agents?.find { it.id == cur.selectedAgent }?.shortName ?: cur.selectedAgent
-            showToast(if (r.ok) "已发给 $label 处理" else r.message)
+        }
+    }
+
+    fun answerNeedsInput(localId: Int) {
+        val cur = _ui.value
+        val cleaned = (cur.answerDrafts[localId] ?: "").trim()
+        if (cleaned.isBlank()) return
+        val reqId = cur.answerRequestIds[localId] ?: UUID.randomUUID().toString()
+        _ui.update { it.copy(answerRequestIds = it.answerRequestIds + (localId to reqId)) }
+        viewModelScope.launch {
+            val r = api.replyTask(localId, cleaned, null, reqId)
+            if (r.ok && r.data != null) {
+                _ui.update {
+                    it.copy(
+                        answerDrafts = it.answerDrafts - localId,
+                        answerRequestIds = it.answerRequestIds - localId,
+                    )
+                }
+                showToast("已受理回答，新任务 #${r.data.localId}")
+            } else {
+                showToast(
+                    if (r.code == 0) "网络中断，回答草稿已保留；刷新核对后重试不会重复派发"
+                    else r.message.ifBlank { "回答未受理，草稿已保留" },
+                )
+            }
             refreshAll()
         }
     }
 
-    fun answerNeedsInput(localId: Int, answer: String) {
-        val cleaned = answer.trim()
-        if (cleaned.isBlank()) return
+    fun resumeControl() {
         viewModelScope.launch {
-            val r = api.replyTask(localId, cleaned, _ui.value.attachScreenshot)
-            showToast(if (r.ok) "已作为新任务 #${r.data} 继续" else r.message)
+            val r = api.resumeControl()
+            if (r.ok) {
+                _ui.update { it.copy(lastStopReceipt = null) }
+                showToast("已恢复控制（安全低权限，旧任务不会重放）")
+            } else {
+                showToast(r.message.ifBlank { "恢复控制失败" })
+            }
             refreshAll()
         }
     }
@@ -452,21 +640,29 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (!_ui.value.touchControlEnabled) return
         viewModelScope.launch {
             val r = api.sendTouchInput(if (rightClick) "right_click" else "click", nx = nx, ny = ny)
-            if (!r.ok && r.code == 403) showToast(r.message)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
+        }
+    }
+
+    fun sendScreenDoubleTap(nx: Float, ny: Float) {
+        if (!_ui.value.touchControlEnabled) return
+        viewModelScope.launch {
+            val r = api.sendTouchInput("double", nx = nx, ny = ny)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
     }
 
     fun sendQuickKeys(keys: List<String>) {
         viewModelScope.launch {
             val r = api.sendTouchInput("press", keys = keys)
-            if (!r.ok && r.code == 403) showToast(r.message)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
     }
 
     fun sendScroll(dy: Int) {
         viewModelScope.launch {
             val r = api.sendTouchInput("scroll_here", dy = dy)
-            if (!r.ok && r.code == 403) showToast(r.message)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
     }
 
@@ -491,10 +687,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectViewport(hwnd: Long?, title: String?) {
+        _ui.update { it.copy(stagedAttachment = null) }
         viewModelScope.launch {
             val r = api.setViewport(hwnd = hwnd, title = title, includeHwnd = true)
             if (r.ok) {
-                showToast(if (hwnd == null) "已切回整块电脑屏幕" else "已锁定窗口：${r.data}")
+                showToast(if (hwnd == null) "已切回整块电脑屏幕" else "已锁定桌面区域：${r.data}")
                 refreshAll()
                 refreshSnapshot()
             } else {
@@ -508,7 +705,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.setViewport(hwnd = null, includeHwnd = false, watch = next)
             if (r.ok) {
-                showToast(if (next) "已关注此画面：回复输出完成后会自动通知你" else "已取消窗口关注")
+                showToast(if (next) "已关注此画面：画面暂时稳定时会提醒你查看（不代表任务已完成）" else "已取消画面关注")
                 refreshAll()
             } else {
                 showToast(r.message)
@@ -542,7 +739,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 else -> "click_here"
             }
             val r = api.sendTouchInput(act)
-            if (!r.ok && r.code == 403) showToast(r.message)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
     }
 
@@ -551,7 +748,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(trackpadDragging = next) }
         viewModelScope.launch {
             val r = api.sendTouchInput(if (next) "mouse_down_here" else "mouse_up_here")
-            if (!r.ok && r.code == 403) {
+            if (!r.ok && (r.code == 403 || r.code == 423)) {
                 _ui.update { it.copy(trackpadDragging = false) }
                 showToast(r.message)
             }
@@ -561,13 +758,13 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun sendImeTextToPc(pressEnter: Boolean = false) {
         val txt = _ui.value.imeText
         if (txt.isEmpty()) return
-        _ui.update { it.copy(imeText = "") }
         viewModelScope.launch {
             val r = api.sendTouchInput("paste_text", text = txt)
             if (!r.ok) {
                 showToast(r.message)
                 return@launch
             }
+            _ui.update { if (it.imeText == txt) it.copy(imeText = "") else it }
             if (pressEnter) {
                 delay(60)
                 api.sendTouchInput("press", keys = listOf("return"))
@@ -611,10 +808,19 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun emergencyStop() {
-        _ui.update { it.copy(replyTargetId = null) }
+        _ui.update { it.copy(replyTargetTask = null, stagedAttachment = null) }
         viewModelScope.launch {
             val r = api.emergencyStop()
-            showToast(r.message)
+            val receipt = r.data ?: StopReceipt(
+                ok = false,
+                localBlocked = false,
+                stopStatus = "unconfirmed",
+                via = "error",
+                elapsedMs = 0,
+                unconfirmedCount = 0,
+            )
+            _ui.update { it.copy(lastStopReceipt = receipt) }
+            showToast(r.message.ifBlank { "尚未确认急停生效，请检查连接和电脑状态" })
             refreshAll()
         }
     }

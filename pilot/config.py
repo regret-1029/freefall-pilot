@@ -107,11 +107,10 @@ class PilotConfig(BaseModel):
 
     # Multi-brain takeover settings
     default_agent: str = "codex"
-    agent_workdir: str = r"d:\UserData\Documents\GitHub赚钱"
+    agent_workdir: str = ""  # Must be explicitly configured by user before Codex tasks run
     codex_bin: str = ""
-    claude_bin: str = ""
     agy_bin: str = ""
-    codex_sandbox: str = "workspace-write"  # workspace-write | danger-full-access (requires 409 confirm)
+    codex_sandbox: str = "workspace-write"  # read-only | workspace-write | danger-full-access (requires 409 confirm)
 
     # Power management
     keep_awake_on_active: bool = True

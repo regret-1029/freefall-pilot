@@ -458,13 +458,28 @@ def capture_screen_jpeg(
     display_index: int = 1,
     target_hwnd: int | None = None,
     draw_cursor: bool = True,
-) -> CapturedFrame:
-    """Capture primary monitor or a specific top-level window with live virtual cursor."""
+) -> CapturedFrame | None:
+    """Capture primary monitor or a specific top-level window region with live virtual cursor.
+
+    When `target_hwnd` is specified and the window is closed, minimized, invisible, or cannot be
+    located cleanly, returns `None` instead of silently expanding capture to the full desktop.
+    """
     ensure_dpi_aware()
     ts = time.monotonic()
     left, top, sw, sh = 0, 0, 1920, 1080
     used_hwnd: int | None = None
     img: Image.Image
+
+    if target_hwnd is not None:
+        if sys.platform != "win32":
+            return None
+        user32 = ctypes.windll.user32
+        if (
+            not user32.IsWindow(wintypes.HWND(target_hwnd))
+            or not user32.IsWindowVisible(wintypes.HWND(target_hwnd))
+            or user32.IsIconic(wintypes.HWND(target_hwnd))
+        ):
+            return None
 
     try:
         import mss
@@ -473,25 +488,27 @@ def capture_screen_jpeg(
             idx = display_index if display_index < len(sct.monitors) else 0
             mon = sct.monitors[idx]
             grab_box = dict(mon)
-            if target_hwnd and sys.platform == "win32":
-                user32 = ctypes.windll.user32
-                if user32.IsWindow(wintypes.HWND(target_hwnd)) and not user32.IsIconic(wintypes.HWND(target_hwnd)):
-                    rect = _get_window_rect(target_hwnd)
-                    if rect:
-                        vmon = sct.monitors[0]
-                        vl, vt = int(vmon["left"]), int(vmon["top"])
-                        vr, vb = vl + int(vmon["width"]), vt + int(vmon["height"])
-                        rl = max(vl, rect[0])
-                        rt = max(vt, rect[1])
-                        rr = min(vr, rect[2])
-                        rb = min(vb, rect[3])
-                        if rr - rl >= 120 and rb - rt >= 80:
-                            grab_box = {"left": rl, "top": rt, "width": rr - rl, "height": rb - rt}
-                            used_hwnd = target_hwnd
+            if target_hwnd is not None:
+                rect = _get_window_rect(target_hwnd)
+                if not rect:
+                    return None
+                vmon = sct.monitors[0]
+                vl, vt = int(vmon["left"]), int(vmon["top"])
+                vr, vb = vl + int(vmon["width"]), vt + int(vmon["height"])
+                rl = max(vl, rect[0])
+                rt = max(vt, rect[1])
+                rr = min(vr, rect[2])
+                rb = min(vb, rect[3])
+                if rr - rl < 120 or rb - rt < 80:
+                    return None
+                grab_box = {"left": rl, "top": rt, "width": rr - rl, "height": rb - rt}
+                used_hwnd = target_hwnd
             left, top, sw, sh = int(grab_box["left"]), int(grab_box["top"]), int(grab_box["width"]), int(grab_box["height"])
             raw = sct.grab(grab_box)
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
     except Exception:
+        if target_hwnd is not None:
+            return None
         from PIL import ImageGrab
 
         img = ImageGrab.grab().convert("RGB")
@@ -849,18 +866,15 @@ class WinInputInjector:
             self._send(events)
 
     def release_all(self) -> list[str]:
-        """Release every held key and mouse button immediately."""
+        """Release every held key and mouse button immediately IN PLACE (never moves cursor)."""
         released: list[str] = []
         with self._lock:
             btn = self.held.mouse_button
-            pos = self.held.mouse_down_pos
             keys = list(reversed(self.held.keys))
             self.held.mouse_button = None
             self.held.mouse_down_pos = None
             self.held.keys.clear()
         if btn:
-            if pos:
-                self.move(pos[0], pos[1])
             flag = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}[btn]
             with self._lock:
                 self._send([self._mouse(flag)])

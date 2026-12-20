@@ -1,5 +1,7 @@
 package com.freefall.pilot.data
 
+import android.graphics.Bitmap
+
 data class WakeApp(
     val appId: String,
     val name: String,
@@ -32,6 +34,7 @@ data class AgentInfo(
 data class ConfirmItem(
     val confirmId: String,
     val kind: String, // freefall | command | mode | codex_sandbox
+    val localTaskId: Int? = null,
     val summary: String,
     val status: String,
     val expiresAt: Double,
@@ -65,16 +68,36 @@ data class BrainStatus(
     val frameSeq: Int,
     val viewportHwnd: Long? = null,
     val viewportTitle: String = "整块电脑屏幕",
+    val viewportScope: String = "full_screen",
+    val viewportStatus: String = "ok",
+    val viewportError: String? = null,
     val watchActive: Boolean = false,
 )
 
 data class PilotStatus(
     val deviceName: String,
     val pinConfigured: Boolean,
+    val estopLocked: Boolean = false,
     val publicTunnelMode: Boolean,
     val highRiskBlocked: Boolean,
     val brain: BrainStatus,
     val agents: List<AgentInfo>,
     val wakeApps: List<WakeApp>,
     val pendingConfirms: List<ConfirmItem>,
+)
+
+data class StagedAttachment(
+    val token: String,
+    val seq: Int,
+    val scopeLabel: String,
+    val bitmap: Bitmap?,
+)
+
+data class StopReceipt(
+    val ok: Boolean,
+    val localBlocked: Boolean,
+    val stopStatus: String, // confirmed | partial | unconfirmed
+    val via: String,
+    val elapsedMs: Int,
+    val unconfirmedCount: Int,
 )

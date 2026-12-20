@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "freefall-pilot"
-version = "0.1.0"
+version = "0.4.1"
 description = "Mobile mission-control cockpit for the Freefall desktop agent on Windows"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
@@ -29,8 +29,14 @@ dev = [
 [project.scripts]
 freefall-pilot = "pilot.cli:main"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 include = ["pilot*"]
+
+[tool.setuptools.package-data]
+pilot = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

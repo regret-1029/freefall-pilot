@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
+import os
 import secrets
 import time
 import urllib.parse
@@ -20,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import __version__
 from .agents import AgentRouter
 from .asr import OfflineSenseVoiceWorker
 from .brain_client import BrainSupervisor, EventBus
@@ -29,6 +32,7 @@ from .ledger import Ledger
 from .notifier import Notifier
 from .power import PowerKeepAwake
 from .security import AuthRateLimiter, classify_command, constant_time_eq, hash_pin, verify_pin
+from .stop_gate import ControlLockedError, StopGate
 from .tunnel import TunnelManager
 from .wake import WakeManager, set_clipboard_text
 from .win_input import (
@@ -42,6 +46,56 @@ logger = logging.getLogger("pilot.server")
 WEB_DIR = Path(__file__).parent / "web"
 APK_PATH = Path(__file__).resolve().parent.parent / "dist" / "freefall-pilot.apk"
 COOKIE_NAME = "pilot_session"
+
+
+def _resolve_apk_path(data_dir: Path | None = None) -> Path | None:
+    env_p = os.environ.get("PILOT_APK_PATH", "").strip()
+    candidates: list[Path] = []
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.append(APK_PATH)
+    if data_dir is not None:
+        candidates.append(data_dir / "freefall-pilot.apk")
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def _apk_metadata(apk_path: Path | None) -> dict[str, Any]:
+    if apk_path is None or not apk_path.exists():
+        return {
+            "apk_available": False,
+            "apk_size_mb": 0,
+            "apk_sha256": "",
+            "apk_version": "",
+            "apk_version_code": None,
+            "apk_build_type": "",
+            "apk_build_label": "",
+        }
+    raw = apk_path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    meta: dict[str, Any] = {}
+    sidecar = apk_path.with_name(apk_path.name + ".json")
+    if sidecar.exists():
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    build_type = str(meta.get("build_type") or "debug").lower()
+    if build_type == "release":
+        build_label = str(meta.get("build_label") or "正式签名发布包 (release)")
+    else:
+        build_label = str(meta.get("build_label") or "debug 内测包（调试签名，非正式发布签名）")
+    return {
+        "apk_available": True,
+        "apk_size_mb": round(len(raw) / (1024 * 1024), 2),
+        "apk_sha256": sha,
+        "apk_version": str(meta.get("version_name") or __version__),
+        "apk_version_code": meta.get("version_code"),
+        "apk_build_type": build_type,
+        "apk_build_label": build_label,
+    }
 
 
 class PairRequest(BaseModel):
@@ -74,14 +128,20 @@ class TaskCreateRequest(BaseModel):
     mode: str | None = None
     provider: str | None = None
     attach_screenshot: bool = False
+    attachment_frame_token: str | None = None
+    attachment_frame_seq: int | None = None
     auto_send: bool = True
     parent_local_id: int | None = None
     resume_session_id: str | None = None
+    request_id: str | None = None
 
 
 class TaskAnswerRequest(BaseModel):
     answer: str
     attach_screenshot: bool = False
+    attachment_frame_token: str | None = None
+    attachment_frame_seq: int | None = None
+    request_id: str | None = None
 
 
 class CodexSandboxRequest(BaseModel):
@@ -128,8 +188,12 @@ class PilotAppState:
         self.asr = OfflineSenseVoiceWorker(Path(cfg.launcher_dir))
         self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
         self.rate_limiter = AuthRateLimiter()
-        self.executor = CommandExecutor(open_app_callback=self.launcher.launch_indexed_app_sync)
-        self.wake = WakeManager(Path(cfg.launcher_dir), injector=self.executor.injector)
+        self.stop_gate = StopGate()
+        self.executor = CommandExecutor(
+            killswitch=self.stop_gate.killswitch,
+            open_app_callback=self.launcher.launch_indexed_app_sync,
+        )
+        self.wake = WakeManager(Path(cfg.launcher_dir), injector=self.executor.injector, stop_gate=self.stop_gate)
         self.brain = BrainSupervisor(
             cfg,
             self.ledger,
@@ -139,6 +203,7 @@ class PilotAppState:
             notify_callback=self.notifier.send,
             capture_fn=capture_fn,
             spawn_brain=spawn_brain,
+            stop_gate=self.stop_gate,
         )
         self.agents = AgentRouter(
             cfg,
@@ -148,12 +213,70 @@ class PilotAppState:
             self.wake,
             self.power,
             notify_callback=self.notifier.send,
+            stop_gate=self.stop_gate,
         )
         # Background-refreshed caches so /api/v1/status responds in <20ms instead of blocking 4s
         self._cached_launcher: dict[str, Any] = {"online": False, "url": cfg.launcher_url}
         self._cached_wake_apps: list[dict[str, Any]] = []
         self._cached_tunnel: dict[str, Any] = {}
         self._status_cache_task: asyncio.Task[Any] | None = None
+        # B2: Per-device staged previewed screenshot cache (never silently attaches unseen frames!)
+        self._staged_frames: dict[str, dict[str, Any]] = {}
+
+    def stage_preview_frame(self, actor: str, frame: Any) -> dict[str, Any]:
+        now = time.time()
+        # Evict expired or oldest entries
+        for k in [k for k, v in self._staged_frames.items() if v["expires_at"] < now]:
+            self._staged_frames.pop(k, None)
+        while len(self._staged_frames) >= 20:
+            oldest = next(iter(self._staged_frames))
+            self._staged_frames.pop(oldest, None)
+        token = "frm_" + secrets.token_urlsafe(16)
+        scope = self.brain.viewport_scope
+        scope_label = "整块电脑屏幕" if scope == "full_screen" else f"桌面区域（{self.brain.viewport_title}，遮挡时可能含其他窗口）"
+        entry = {
+            "token": token,
+            "seq": int(frame.seq),
+            "jpeg": bytes(frame.jpeg),
+            "actor": actor,
+            "viewport_hwnd": self.brain.viewport_hwnd,
+            "viewport_title": self.brain.viewport_title,
+            "viewport_scope": scope,
+            "scope_label": scope_label,
+            "viewport_version": self.brain.viewport_version,
+            "created_at": now,
+            "expires_at": now + 120.0,
+        }
+        self._staged_frames[token] = entry
+        return entry
+
+    def get_staged_frame(self, token: str, actor: str) -> dict[str, Any]:
+        entry = self._staged_frames.get(token)
+        if entry is None:
+            raise HTTPException(status_code=409, detail="预览截图已失效或服务已重启，请重新选图")
+        if time.time() > float(entry["expires_at"]):
+            self._staged_frames.pop(token, None)
+            raise HTTPException(status_code=409, detail="预览截图已过期，请重新选图")
+        if entry["actor"] != actor:
+            raise HTTPException(status_code=403, detail="不能使用其他设备预览的截图")
+        if entry["viewport_version"] != self.brain.viewport_version:
+            self._staged_frames.pop(token, None)
+            raise HTTPException(status_code=409, detail="画面范围已切换，请重新预览截图后再发送")
+        if self.brain.viewport_status != "ok":
+            raise HTTPException(status_code=409, detail=self.brain.viewport_error or "目标画面当前不可用，已暂停附图")
+        return entry
+
+    def consume_staged_frame(self, token: str | None, seq: int | None, actor: str) -> bytes:
+        if not token:
+            raise HTTPException(status_code=400, detail="附带截图前必须先预览并确认画面帧（请点击「添加当前画面」）")
+        entry = self.get_staged_frame(token, actor)
+        if seq is not None and int(seq) != int(entry["seq"]):
+            raise HTTPException(status_code=409, detail="截图帧序号不匹配，请重新预览后再发送")
+        self._staged_frames.pop(token, None)
+        return bytes(entry["jpeg"])
+
+    def clear_staged_frames(self) -> None:
+        self._staged_frames.clear()
 
     async def refresh_caches_once(self) -> None:
         launcher_stat, wake_list, tunnel_info = await asyncio.gather(
@@ -244,7 +367,7 @@ def create_app(
             await state.brain.stop()
             state.ledger.close()
 
-    app = FastAPI(title="freefall-pilot", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="freefall-pilot", version=__version__, lifespan=lifespan)
     app.state.pilot = state
 
     # -- Auth Helpers -------------------------------------------------------
@@ -323,10 +446,11 @@ def create_app(
 
     @app.api_route("/app.apk", methods=["GET", "HEAD"])
     async def download_apk() -> Response:
-        if not APK_PATH.exists():
-            raise HTTPException(status_code=404, detail="Android APK 尚未构建")
+        apk_file = _resolve_apk_path(state.cfg.resolved_data_dir())
+        if apk_file is None:
+            raise HTTPException(status_code=404, detail="Android APK 尚未提供；请直接使用手机浏览器扫码打开网页版驾驶舱")
         return FileResponse(
-            APK_PATH,
+            apk_file,
             media_type="application/vnd.android.package-archive",
             filename="freefall-pilot.apk",
         )
@@ -416,15 +540,27 @@ def create_app(
     async def local_info(request: Request) -> dict[str, Any]:
         if not _is_loopback_request(request):
             raise HTTPException(status_code=403, detail="loopback-only")
+        apk_file = _resolve_apk_path(state.cfg.resolved_data_dir())
+        apk_meta = _apk_metadata(apk_file)
+        wd_raw = (state.cfg.agent_workdir or "").strip()
+        wd_valid = bool(wd_raw) and Path(wd_raw).exists() and Path(wd_raw).is_dir()
+        warnings: list[str] = []
+        if not wd_valid:
+            warnings.append("尚未配置有效的工作目录（agent_workdir）：Codex 任务会拒绝执行；请运行 freefall-pilot set-workdir <你的目录>。")
+        if not state.cfg.freefall_python().exists():
+            warnings.append("未检测到 Freefall Brain：视觉控屏模式不可用，其他助手与手动遥控不受影响。")
         return {
+            "version": __version__,
             "device_name": state.cfg.device_name,
             "port": state.cfg.port,
+            "agent_workdir": wd_raw,
+            "agent_workdir_valid": wd_valid,
+            "warnings": warnings,
             "brain": state.brain.status_snapshot(),
             "tunnel": state.tunnel.info(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
-            "apk_available": APK_PATH.exists(),
-            "apk_size_mb": round(APK_PATH.stat().st_size / (1024 * 1024), 2) if APK_PATH.exists() else 0,
+            **apk_meta,
             "devices": state.ledger.list_devices(),
         }
 
@@ -452,6 +588,7 @@ def create_app(
         public_tunnel = state.is_public_tunnel(request)
         return {
             "ok": True,
+            "version": __version__,
             "actor": actor,
             "device_name": state.cfg.device_name,
             "brain": state.brain.status_snapshot(),
@@ -459,6 +596,8 @@ def create_app(
             "tunnel": state._cached_tunnel or state.tunnel.info(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
+            "estop_locked": state.stop_gate.is_stopped,
+            "generation": state.stop_gate.generation,
             "public_tunnel_mode": public_tunnel,
             "high_risk_blocked": public_tunnel and state.cfg.disable_high_risk_on_public_tunnel,
             "https": _is_https_request(request),
@@ -514,6 +653,10 @@ def create_app(
             return JSONResponse({"ok": True, "sandbox": sb})
         if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
             raise HTTPException(status_code=403, detail="公网穿透模式下默认禁止开启 Codex 全权限模式")
+        try:
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
         cid = "csb_" + uuid.uuid4().hex[:12]
         rec = state.ledger.create_confirm(
             cid,
@@ -521,6 +664,7 @@ def create_app(
             summary="开启 GPT/Codex 全权限操控模式（danger-full-access：允许修改工作区外文件与系统操作）",
             countdown_s=60,
             detail={"sandbox": "danger-full-access"},
+            generation=gen,
         )
         state.bus.publish("confirm.required", confirm_id=cid, kind="codex_sandbox", summary=rec["summary"], countdown_s=60, expires_at=rec["expires_at"])
         return JSONResponse(
@@ -557,6 +701,10 @@ def create_app(
         if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
             state.ledger.audit(actor=actor, action="mode_drive", target="drive", risk="high", outcome="blocked_public_tunnel", source_ip=ip)
             raise HTTPException(status_code=403, detail="公网穿透模式下默认禁止开启 drive 操控模式")
+        try:
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
 
         cid = "mode_" + uuid.uuid4().hex[:12]
         rec = state.ledger.create_confirm(
@@ -565,6 +713,7 @@ def create_app(
             summary="切换 Freefall 至 Drive 实操模式（允许真实点击/键盘注入，安全门仍保持开启）",
             countdown_s=60,
             detail={"target_mode": "drive"},
+            generation=gen,
         )
         state.bus.publish(
             "confirm.required",
@@ -587,11 +736,45 @@ def create_app(
             },
         )
 
+    @app.post("/api/v1/attachments/frame")
+    async def stage_attachment_frame(request: Request) -> dict[str, Any]:
+        """B2: Capture & stage a static previewed frame bound to actor + current viewport scope."""
+        actor, _ = _require_device_or_internal(request)
+        if state.brain.viewport_status != "ok":
+            raise HTTPException(status_code=409, detail=state.brain.viewport_error or "当前选定窗口不可用，已暂停截图")
+        frame = await state.brain.push_single_frame()
+        if frame is None:
+            raise HTTPException(status_code=409, detail=state.brain.viewport_error or "无法获取当前范围画面（未扩大到整屏）")
+        entry = state.stage_preview_frame(actor, frame)
+        return {
+            "ok": True,
+            "frame_token": entry["token"],
+            "frame_seq": entry["seq"],
+            "viewport_title": entry["viewport_title"],
+            "viewport_scope": entry["viewport_scope"],
+            "scope_label": entry["scope_label"],
+            "expires_at": entry["expires_at"],
+            "preview_url": f"/api/v1/attachments/frame/{entry['token']}.jpg",
+        }
+
+    @app.get("/api/v1/attachments/frame/{token}.jpg")
+    async def get_attachment_preview_jpg(token: str, request: Request) -> Response:
+        actor, _ = _require_device_or_internal(request)
+        entry = state.get_staged_frame(token, actor)
+        return Response(
+            content=entry["jpeg"],
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store", "X-Frame-Seq": str(entry["seq"])},
+        )
+
     @app.post("/api/v1/tasks")
     async def create_task(req: TaskCreateRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request, allow_internal=True)
         # Preserve default "freefall" for internal voice-ai-launcher dispatch when agent omitted
         agent = req.agent or ("freefall" if actor == "local-launcher" else state.cfg.default_agent)
+        attachment_jpeg: bytes | None = None
+        if req.attach_screenshot:
+            attachment_jpeg = state.consume_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
         try:
             rec = await state.agents.submit(
                 agent,
@@ -599,13 +782,17 @@ def create_app(
                 mode=req.mode,
                 provider=req.provider,
                 attach_screenshot=req.attach_screenshot,
+                attachment_jpeg=attachment_jpeg,
                 auto_send=req.auto_send,
                 parent_local_id=req.parent_local_id,
                 resume_session_id=req.resume_session_id,
                 actor=actor,
                 source_ip=ip,
+                request_id=req.request_id,
             )
             return {"ok": True, "task": rec}
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
@@ -630,15 +817,24 @@ def create_app(
     @app.post("/api/v1/tasks/{local_id}/reply")
     async def answer_task(local_id: int, req: TaskAnswerRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
+        attachment_jpeg: bytes | None = None
+        if req.attach_screenshot:
+            attachment_jpeg = state.consume_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
         try:
             new_rec = await state.agents.reply_task(
                 local_id,
                 req.answer,
                 attach_screenshot=req.attach_screenshot,
+                attachment_jpeg=attachment_jpeg,
                 actor=actor,
                 source_ip=ip,
+                request_id=req.request_id,
             )
             return {"ok": True, "new_local_id": new_rec["local_id"], "task": new_rec}
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -650,6 +846,18 @@ def create_app(
     async def emergency_stop(request: Request) -> dict[str, Any]:
         actor, ip = _require_stop_auth(request)
         return await state.agents.emergency_stop_all(actor=actor, source_ip=ip)
+
+    @app.post("/api/v1/resume")
+    async def resume_control(request: Request) -> dict[str, Any]:
+        """Explicitly unlock Emergency Stop lock (requires paired device/admin; NEVER X-Stop-Token)."""
+        actor, ip = _require_device_or_internal(request)
+        if state.agents.codex_sandbox == "danger-full-access":
+            state.agents.codex_sandbox = "workspace-write"
+        res = await state.brain.resume(actor=actor, source_ip=ip)
+        res["codex_sandbox"] = state.agents.codex_sandbox
+        state.ledger.audit(actor=actor, action="resume_control", target="pilot", risk="medium", outcome="ok", source_ip=ip, detail=res)
+        state.bus.publish("control.resumed", **res)
+        return res
 
     @app.post("/api/v1/reconcile")
     async def reconcile(request: Request) -> dict[str, Any]:
@@ -683,11 +891,17 @@ def create_app(
             state.ledger.resolve_confirm(confirm_id, "expired", "timeout")
             raise HTTPException(status_code=410, detail="确认已超时过期")
 
-        # Rejecting is always instant (no PIN needed); approving verifies PIN if configured.
+        kind = rec["kind"]
+        cur_gen: int | None = None
         if req.approved:
+            try:
+                cur_gen = state.stop_gate.snapshot()
+            except ControlLockedError as exc:
+                raise HTTPException(status_code=423, detail=str(exc)) from exc
+            if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel and kind in ("mode", "codex_sandbox", "command"):
+                raise HTTPException(status_code=403, detail="公网穿透模式下禁止批准高风险操作")
             _verify_pin_if_configured(req.pin, ip)
 
-        kind = rec["kind"]
         if kind == "freefall":
             try:
                 updated = await state.brain.reply_freefall_confirm(
@@ -697,37 +911,52 @@ def create_app(
             except Exception as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+        # Atomic single-winner claim BEFORE any side effect (prevents dual-approval race & stale generation!)
+        target_status = "approved" if req.approved else "rejected"
+        claimed = state.ledger.resolve_confirm(
+            confirm_id,
+            target_status,
+            actor,
+            require_unexpired=req.approved,
+            expected_generation=cur_gen if req.approved else None,
+        )
+        if claimed is None:
+            raise HTTPException(status_code=409, detail="确认项已被处理、已失效或已过期")
+
         if kind == "mode":
             if not req.approved:
-                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
                 state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="mode", status="rejected")
-                return {"ok": True, "confirm": updated}
+                return {"ok": True, "confirm": claimed}
             target_mode = str((rec.get("detail") or {}).get("target_mode") or "drive")
-            res = await state.brain.set_mode(target_mode, actor=actor, source_ip=ip)
-            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
+            try:
+                res = await state.brain.set_mode(target_mode, actor=actor, source_ip=ip)
+            except ControlLockedError as exc:
+                raise HTTPException(status_code=423, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="mode", status="approved")
-            return {"ok": True, "confirm": updated, **res}
+            return {"ok": True, "confirm": claimed, **res}
 
         if kind == "codex_sandbox":
             if not req.approved:
-                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
                 state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="codex_sandbox", status="rejected")
-                return {"ok": True, "confirm": updated}
+                return {"ok": True, "confirm": claimed}
+            if cur_gen is not None and not state.stop_gate.is_valid(cur_gen):
+                raise HTTPException(status_code=423, detail="批准期间触发了急停，权限未提升")
             target_sb = str((rec.get("detail") or {}).get("sandbox") or "danger-full-access")
             state.agents.codex_sandbox = target_sb
-            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
             state.ledger.audit(actor=actor, action="codex_sandbox", target=target_sb, risk="high", outcome="approved", source_ip=ip)
             state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="codex_sandbox", status="approved")
-            return {"ok": True, "confirm": updated, "sandbox": target_sb}
+            return {"ok": True, "confirm": claimed, "sandbox": target_sb}
 
         if kind == "command":
             if not req.approved:
-                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
                 state.ledger.audit(actor=actor, action="command_confirm", target=rec["summary"], risk="high", outcome="rejected", source_ip=ip)
                 state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="command", status="rejected")
-                return {"ok": True, "confirm": updated}
+                return {"ok": True, "confirm": claimed}
+            if cur_gen is not None and not state.stop_gate.is_valid(cur_gen):
+                raise HTTPException(status_code=423, detail="批准期间触发了急停，命令已取消")
             cmd_text = str((rec.get("detail") or {}).get("text") or "")
-            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
             result = await state.launcher.execute_command(cmd_text, confirm=True)
             state.ledger.audit(
                 actor=actor,
@@ -740,7 +969,7 @@ def create_app(
             )
             state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="command", status="approved")
             state.bus.publish("command.result", text=cmd_text, risk="high", result=result)
-            return {"ok": True, "confirm": updated, "result": result}
+            return {"ok": True, "confirm": claimed, "result": result}
 
         raise HTTPException(status_code=400, detail=f"unknown confirm kind: {kind}")
 
@@ -749,6 +978,10 @@ def create_app(
     @app.post("/api/v1/commands")
     async def run_system_command(req: CommandRequest, request: Request) -> JSONResponse:
         actor, ip = _require_device_or_internal(request)
+        try:
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
         text = req.text.strip()
         risk = classify_command(text)
 
@@ -767,6 +1000,7 @@ def create_app(
                 summary=f"高风险系统命令（{risk.rule}）：{text}",
                 countdown_s=60,
                 detail={"text": text, "rule": risk.rule},
+                generation=gen,
             )
             state.bus.publish(
                 "confirm.required",
@@ -826,6 +1060,7 @@ def create_app(
             "watch_active": state.brain.watch_active,
         }
         if "hwnd" in req.model_fields_set:
+            state.clear_staged_frames()
             vp = await asyncio.to_thread(state.brain.set_viewport, req.hwnd, req.title, focus=req.focus)
             res.update(vp)
             await state.brain.push_single_frame()
@@ -839,6 +1074,10 @@ def create_app(
     @app.post("/api/v1/upload")
     async def upload_file_to_pc(request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
+        try:
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
         auto_paste = request.headers.get("x-auto-paste", "true").strip().lower() in ("1", "true", "yes")
         if auto_paste and state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
             auto_paste = False
@@ -858,12 +1097,16 @@ def create_app(
         dest = upload_dir / f"{stamp}_{safe_name}"
         await asyncio.to_thread(dest.write_bytes, raw)
 
-        copied = await asyncio.to_thread(set_clipboard_files, [dest])
+        copied = False
         pasted = False
-        if copied and auto_paste:
+        if state.stop_gate.is_valid(gen):
+            copied = await asyncio.to_thread(set_clipboard_files, [dest])
+        if copied and auto_paste and state.stop_gate.is_valid(gen):
             await asyncio.sleep(0.08)
-            await asyncio.to_thread(state.executor.injector.press_combo, ["ctrl", "v"])
-            pasted = True
+            ok_paste, _ = await asyncio.to_thread(
+                state.stop_gate.run_if_valid, gen, state.executor.injector.press_combo, ["ctrl", "v"]
+            )
+            pasted = ok_paste
 
         state.power.touch()
         state.ledger.audit(
@@ -876,15 +1119,23 @@ def create_app(
             detail={"path": str(dest), "copied": copied, "pasted": pasted},
         )
         msg = (
-            f"已传到电脑并自动粘贴：{safe_name}"
+            f"已传到电脑并尝试粘贴：{safe_name}"
             if pasted
-            else f"已保存到电脑「下载/PilotUploads」并复制：{safe_name}"
+            else (
+                f"急停已拦截自动粘贴，文件已保存到「下载/PilotUploads」：{safe_name}"
+                if auto_paste and not state.stop_gate.is_valid(gen)
+                else f"已保存到电脑「下载/PilotUploads」并复制：{safe_name}"
+            )
         )
         return {"ok": True, "filename": safe_name, "path": str(dest), "copied": copied, "pasted": pasted, "message": msg}
 
     @app.post("/api/v1/input")
     async def manual_touch_input(req: TouchInputRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
+        try:
+            gen = state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
         if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
             state.ledger.audit(actor=actor, action="manual_input_blocked", target=req.action, risk="high", outcome="blocked_public_tunnel", source_ip=ip)
             raise HTTPException(status_code=403, detail="公网穿透模式下默认禁用直接键鼠注入（防止绕过安全门）")
@@ -896,6 +1147,9 @@ def create_app(
         else:
             left, top, sw, sh = get_primary_display_geometry()
 
+        if act in ("click", "double", "right_click", "move") and state.brain.viewport_status == "paused_unavailable":
+            raise HTTPException(status_code=409, detail=state.brain.viewport_error or "选定窗口已不可用，已暂停点屏")
+
         def _xy() -> tuple[float, float]:
             if req.nx is None or req.ny is None:
                 raise HTTPException(status_code=400, detail="nx and ny required")
@@ -903,57 +1157,62 @@ def create_app(
             ny = min(1.0, max(0.0, float(req.ny)))
             return left + nx * max(1, sw - 1), top + ny * max(1, sh - 1)
 
+        async def _commit(fn: Any, *args: Any) -> None:
+            ok_run, _ = await asyncio.to_thread(state.stop_gate.run_if_valid, gen, fn, *args)
+            if not ok_run:
+                raise HTTPException(status_code=423, detail="操作已被急停拦截")
+
         if act == "click":
             x, y = _xy()
-            await asyncio.to_thread(inj.click, x, y, "left", 1)
+            await _commit(inj.click, x, y, "left", 1)
         elif act == "double":
             x, y = _xy()
-            await asyncio.to_thread(inj.click, x, y, "left", 2)
+            await _commit(inj.click, x, y, "left", 2)
         elif act == "right_click":
             x, y = _xy()
-            await asyncio.to_thread(inj.click, x, y, "right", 1)
+            await _commit(inj.click, x, y, "right", 1)
         elif act == "move":
             x, y = _xy()
-            await asyncio.to_thread(inj.move, x, y)
+            await _commit(inj.move, x, y)
         elif act == "move_rel":
-            await asyncio.to_thread(inj.move_rel, int(req.dx), int(req.dy))
+            await _commit(inj.move_rel, int(req.dx), int(req.dy))
         elif act == "click_here":
             btn = req.button if req.button in ("left", "right", "middle") else "left"
-            await asyncio.to_thread(inj.click_here, btn, 1)
+            await _commit(inj.click_here, btn, 1)
         elif act == "double_here":
-            await asyncio.to_thread(inj.click_here, "left", 2)
+            await _commit(inj.click_here, "left", 2)
         elif act == "right_click_here":
-            await asyncio.to_thread(inj.click_here, "right", 1)
+            await _commit(inj.click_here, "right", 1)
         elif act == "mouse_down_here":
             btn = req.button if req.button in ("left", "right", "middle") else "left"
-            await asyncio.to_thread(inj.mouse_down_here, btn)
+            await _commit(inj.mouse_down_here, btn)
         elif act == "mouse_up_here":
             btn = req.button if req.button in ("left", "right", "middle") else "left"
-            await asyncio.to_thread(inj.mouse_up_here, btn)
+            await _commit(inj.mouse_up_here, btn)
         elif act == "scroll_here":
-            await asyncio.to_thread(inj.scroll_here, int(req.dx), int(req.dy))
+            await _commit(inj.scroll_here, int(req.dx), int(req.dy))
         elif act == "scroll":
             x, y = _xy() if (req.nx is not None and req.ny is not None) else (left + sw / 2, top + sh / 2)
-            await asyncio.to_thread(inj.scroll, x, y, int(req.dx), int(req.dy))
+            await _commit(inj.scroll, x, y, int(req.dx), int(req.dy))
         elif act == "press":
             if not req.keys:
                 raise HTTPException(status_code=400, detail="keys required")
-            await asyncio.to_thread(inj.press_combo, [k.lower() for k in req.keys])
+            await _commit(inj.press_combo, [k.lower() for k in req.keys])
         elif act == "type":
             if not req.text or len(req.text) > 500:
                 raise HTTPException(status_code=400, detail="text must be 1..500 chars")
             for ch in req.text:
-                await asyncio.to_thread(inj.type_unicode_char, ch)
+                await _commit(inj.type_unicode_char, ch)
         elif act == "paste_text":
             if not req.text or len(req.text) > 2000:
                 raise HTTPException(status_code=400, detail="text must be 1..2000 chars")
             ok_cp = await asyncio.to_thread(set_clipboard_text, req.text)
             if ok_cp:
                 await asyncio.sleep(0.05)
-                await asyncio.to_thread(inj.press_combo, ["ctrl", "v"])
+                await _commit(inj.press_combo, ["ctrl", "v"])
             else:
                 for ch in req.text[:500]:
-                    await asyncio.to_thread(inj.type_unicode_char, ch)
+                    await _commit(inj.type_unicode_char, ch)
         else:
             raise HTTPException(status_code=400, detail=f"unsupported input action: {act}")
 
@@ -990,13 +1249,20 @@ def create_app(
     async def screen_jpg(request: Request) -> Response:
         _require_device_or_internal(request, allow_internal=True)
         state.power.touch()
+        if state.brain.viewport_status != "ok":
+            raise HTTPException(status_code=409, detail=state.brain.viewport_error or "选定窗口不可用，已暂停画面")
         frame = state.brain.latest_frame or await state.brain.push_single_frame()
         if frame is None:
-            raise HTTPException(status_code=503, detail="No screen frame available")
+            status_code = 409 if state.brain.viewport_status != "ok" else 503
+            raise HTTPException(status_code=status_code, detail=state.brain.viewport_error or "No screen frame available")
         return Response(
             content=frame.jpeg,
             media_type="image/jpeg",
-            headers={"Cache-Control": "no-store", "X-Frame-Seq": str(frame.seq)},
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Seq": str(frame.seq),
+                "X-Viewport-Scope": state.brain.viewport_scope,
+            },
         )
 
     @app.get("/api/v1/screen.mjpeg")

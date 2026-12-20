@@ -18,21 +18,31 @@
 <body>
   <div class="grid">
     <div class="card">
-      <h1 style="margin:0 0 6px;">掌舵 · 本机配对中心</h1>
+      <h1 style="margin:0 0 6px;">掌舵 · 本机配对中心 <span id="verBadge" style="font-size:13px;font-weight:600;color:var(--muted);"></span></h1>
       <p style="margin:0;color:var(--muted);font-size:13px;">仅限本机 <code>127.0.0.1</code> 访问。扫码生成 5 分钟一次性邀请码，配对后凭证写入 HttpOnly Cookie，URL 不留令牌。</p>
       <div class="row" id="statusBar" style="font-size:13px;">加载中…</div>
+      <div id="warnBox" style="display:none;margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);font-size:12px;line-height:1.6;"></div>
     </div>
 
     <div class="card" id="apkCard" style="display:none;">
-      <h2 style="margin:0 0 12px;font-size:16px;">0. 安装一加 / Android 原生 App（支持局域网语音 + 锁屏实况通知）</h2>
+      <h2 style="margin:0 0 12px;font-size:16px;">0. 安装 Android 原生 App（支持局域网语音 + 锁屏通知）</h2>
       <div class="qr-box">
         <img id="apkQrImg" alt="APK 下载二维码" />
         <div style="flex:1;min-width:220px;">
-          <div style="font-size:13px;color:var(--muted);margin-bottom:6px;">手机浏览器扫码直接下载安装 APK（安装后用 App 内扫一扫扫下方配对码）：</div>
+          <div id="apkBuildBadge" style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;margin-bottom:8px;"></div>
+          <div style="font-size:13px;color:var(--muted);margin-bottom:6px;">手机浏览器扫码下载安装 APK（安装后用 App 内扫一扫扫下方配对码）：</div>
           <div id="apkUrl" style="word-break:break-all;font-family:monospace;font-size:12px;margin-bottom:8px;"></div>
-          <div id="apkSize" style="font-size:12px;color:var(--muted);"></div>
+          <div id="apkSize" style="font-size:12px;color:var(--muted);margin-bottom:4px;"></div>
+          <div id="apkSha" style="font-size:11px;font-family:monospace;color:var(--muted);word-break:break-all;"></div>
         </div>
       </div>
+    </div>
+
+    <div class="card" id="webFallbackCard" style="display:none;">
+      <h2 style="margin:0 0 8px;font-size:16px;">0. 未提供 Android APK？直接使用手机浏览器 Web 驾驶舱</h2>
+      <p style="margin:0;color:var(--muted);font-size:13px;line-height:1.6;">
+        当前环境未检测到本地 <code>freefall-pilot.apk</code>。你无需安装 App：直接用手机自带浏览器 / Chrome / Edge 扫描下方「1. 手机扫码配对」二维码，即可使用网页版驾驶舱（如需局域网内浏览器麦克风，建议开启下方 Cloudflare HTTPS 穿透；或按 README 从源码自行构建 Android APK 并放到 <code>dist/freefall-pilot.apk</code>）。
+      </p>
     </div>
 
     <div class="card">
@@ -75,11 +85,19 @@
     async function loadInfo() {
       const r = await fetch("/api/v1/local-info");
       const d = await r.json();
+      $("verBadge").textContent = d.version ? `v${d.version}` : "";
       $("statusBar").innerHTML = `
         <span>设备：<b>${d.device_name}</b></span>
         <span>· Brain：<b>${d.brain.connected ? "已连 (" + d.brain.mode + ")" : "未连接"}</b></span>
         <span>· 模型：<code>${d.brain.provider || "-"}</code></span>
+        <span>· 工作目录：<code>${d.agent_workdir_valid ? d.agent_workdir : "未配置"}</code></span>
       `;
+      if (d.warnings && d.warnings.length) {
+        $("warnBox").style.display = "block";
+        $("warnBox").innerHTML = d.warnings.map((w) => `<div>⚠ ${w}</div>`).join("");
+      } else {
+        $("warnBox").style.display = "none";
+      }
       const t = d.tunnel;
       const lan = (t.lan_ips || []).map((ip) => `http://${ip}:${d.port}/`).join(" / ");
       const ts = t.tailscale?.connected ? `Tailscale: https://${t.tailscale.dns_name}` : "Tailscale 未连接";
@@ -91,9 +109,19 @@
         const base = t.url || ((t.lan_ips && t.lan_ips.length) ? `http://${t.lan_ips[0]}:${d.port}` : `http://127.0.0.1:${d.port}`);
         const apkLink = `${base}/app.apk`;
         $("apkCard").style.display = "block";
+        $("webFallbackCard").style.display = "none";
+        const isRelease = d.apk_build_type === "release";
+        const badge = $("apkBuildBadge");
+        badge.textContent = `v${d.apk_version || d.version || "?"} · ${d.apk_build_label || "debug 内测包"}`;
+        badge.style.background = isRelease ? "rgba(16,185,129,0.16)" : "rgba(245,158,11,0.18)";
+        badge.style.color = isRelease ? "#047857" : "#b45309";
         $("apkUrl").textContent = apkLink;
         $("apkSize").textContent = `安装包大小：${d.apk_size_mb} MB`;
+        $("apkSha").textContent = d.apk_sha256 ? `SHA-256：${d.apk_sha256}` : "";
         $("apkQrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(apkLink)}&t=${Date.now()}`;
+      } else {
+        $("apkCard").style.display = "none";
+        $("webFallbackCard").style.display = "block";
       }
 
       const list = d.devices || [];

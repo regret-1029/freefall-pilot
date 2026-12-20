@@ -78,7 +78,12 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         dsh_res = client.post("/api/v1/tasks", json={"agent": "dsh", "text": "写一段总结", "auto_send": True})
         assert dsh_res.status_code == 200
         assert dsh_res.json()["task"]["state"] == "done"
-        pilot.wake.relay_instruction.assert_called_once_with("dsh", "写一段总结", auto_send=True)
+        assert dsh_res.json()["task"]["outcome"] == "sent_unconfirmed"
+        pilot.wake.relay_instruction.assert_called_once()
+        call_args, call_kwargs = pilot.wake.relay_instruction.call_args
+        assert call_args == ("dsh", "写一段总结")
+        assert call_kwargs["auto_send"] is True
+        assert isinstance(call_kwargs["generation"], int)
 
         # Codex sandbox upgrade requires 409 + PIN; blocked on public tunnel
         pilot.cfg.public_tunnel_mode = True
@@ -109,7 +114,7 @@ def test_relay_instruction_hard_foreground_safety_gate(tmp_path: Path) -> None:
         patch("pilot.wake.get_foreground_window_info", return_value=(1234, "豆包 - 微信", "weixin.exe")),
         patch("pilot.wake.set_clipboard_text", return_value=True),
         patch("pilot.wake.time.sleep", return_value=None),
-        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 5.0]),
+        patch("pilot.wake._monotonic", side_effect=[0.0, 0.1, 5.0]),
     ):
         res = wm.relay_instruction("doubao", "帮我写周报", auto_send=True)
         assert res["ok"] is False
@@ -125,7 +130,7 @@ def test_relay_instruction_hard_foreground_safety_gate(tmp_path: Path) -> None:
         patch("pilot.wake.get_foreground_window_info", return_value=(2222, "DeepSeek - Google Chrome", "chrome.exe")),
         patch("pilot.wake.set_clipboard_text", return_value=True),
         patch("pilot.wake.time.sleep", return_value=None),
-        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 5.0]),
+        patch("pilot.wake._monotonic", side_effect=[0.0, 0.1, 5.0]),
     ):
         res2 = wm.relay_instruction("dsh", "帮我查资料", auto_send=True)
         assert res2["ok"] is False
@@ -138,7 +143,7 @@ def test_relay_instruction_hard_foreground_safety_gate(tmp_path: Path) -> None:
         patch("pilot.wake.get_foreground_window_info", return_value=(3333, "豆包", "doubao.exe")),
         patch("pilot.wake.set_clipboard_text", return_value=True),
         patch("pilot.wake.time.sleep", return_value=None),
-        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 0.2]),
+        patch("pilot.wake._monotonic", side_effect=[0.0, 0.1, 0.2]),
     ):
         res3 = wm.relay_instruction("doubao", "你好豆包", auto_send=True)
         assert res3["ok"] is True
@@ -158,7 +163,7 @@ async def test_live_codex_cli_roundtrip_and_resume(tmp_path: Path) -> None:
 
     cfg = PilotConfig(
         data_dir=str(tmp_path),
-        agent_workdir=r"d:\UserData\Documents\GitHub赚钱\freefall-pilot",
+        agent_workdir=str(Path(__file__).resolve().parent.parent),
         codex_sandbox="read-only",
         keep_awake_on_active=False,
     )

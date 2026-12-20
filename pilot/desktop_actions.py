@@ -120,17 +120,17 @@ def _open_url_in_real_browser(url: str) -> None:
         subprocess.Popen(["xdg-open", url], close_fds=True)
 
 
-def _launch_indexed_app(target_name: str, launcher_dir: Path | None) -> tuple[bool, str]:
+def _find_indexed_app(target_name: str, launcher_dir: Path | None) -> tuple[str, str, str] | None:
     if launcher_dir is None:
-        return False, ""
+        return None
     idx_path = launcher_dir / "indexed_apps.json"
     if not idx_path.exists():
-        return False, ""
+        return None
     try:
         raw = json.loads(idx_path.read_text(encoding="utf-8-sig"))
         apps = raw if isinstance(raw, list) else raw.get("apps", [])
     except Exception:
-        return False, ""
+        return None
     low = target_name.lower()
     for entry in apps:
         name = str(entry.get("name") or "").strip()
@@ -138,36 +138,23 @@ def _launch_indexed_app(target_name: str, launcher_dir: Path | None) -> tuple[bo
         if name.lower() == low or low in aliases:
             lt = str(entry.get("launch_type") or entry.get("kind") or "exe")
             tgt = str(entry.get("target") or "")
-            if not tgt:
-                continue
-            if sys.platform == "win32":
-                if lt == "startapp":
-                    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{tgt}"], close_fds=True)
-                elif lt == "exe" and Path(tgt).exists():
-                    subprocess.Popen([tgt], close_fds=True)
-                else:
-                    os.startfile(tgt)  # type: ignore[attr-defined]
-            return True, name
-    return False, ""
+            if tgt:
+                return name, lt, tgt
+    return None
 
 
-def try_instant_desktop_action(
+def detect_instant_desktop_action(
     text: str,
     *,
     launcher_dir: Path | None = None,
-    execute: bool = True,
 ) -> dict[str, Any] | None:
-    """Detect unambiguous single-intent real-desktop open/search commands and run them in <0.1s.
-
-    Returns None when the prompt should be handled by the selected AI brain.
-    """
+    """Pure intent detection with ZERO OS side effects. Returns an action plan or None."""
     cleaned = text.strip()
     if not cleaned or len(cleaned) > 48:
         return None
     if _COMPLEX_RE.search(cleaned):
         return None
 
-    # 1) Direct site search: "在抖音搜美食" / "百度搜天气"
     ms = _SEARCH_SITE_RE.match(cleaned)
     if ms:
         site_key = ms.group(1).lower()
@@ -176,16 +163,13 @@ def try_instant_desktop_action(
         if tpl and query:
             label, url_tpl = tpl
             url = url_tpl.format(q=urllib.parse.quote(query))
-            if execute:
-                _open_url_in_real_browser(url)
             return {
                 "kind": "browser_search",
                 "title": label,
                 "url": url,
-                "reply": f"已直接在你电脑默认浏览器打开「{label}：{query}」",
+                "reply": f"已请求电脑默认浏览器打开「{label}：{query}」，请查看电脑确认",
             }
 
-    # 2) Direct open command: "打开网页版抖音" / "打开B站" / "打开 https://..." / "打开微信"
     mo = _OPEN_PREFIX_RE.match(cleaned)
     if not mo:
         return None
@@ -193,55 +177,96 @@ def try_instant_desktop_action(
     if not target:
         return None
 
-    # 2a) Explicit URL
     if _URL_RE.match(target):
         url = target if target.lower().startswith(("http://", "https://")) else f"https://{target}"
-        if execute:
-            _open_url_in_real_browser(url)
         return {
             "kind": "browser_url",
             "title": url,
             "url": url,
-            "reply": f"已直接在你电脑默认浏览器打开 {url}",
+            "reply": f"已请求电脑默认浏览器打开 {url}，请查看电脑确认",
         }
 
-    # 2b) Well-known website aliases ("网页版抖音", "抖音", "B站", "知乎", ...)
     t_norm = target.replace(" ", "").lower()
-    # Also strip leading "电脑"/"桌面"/"浏览器" noise
-    for noise in ("电脑上的", "电脑里的", "电脑版", "电脑", "网页", "网站"):
-        if t_norm != noise and t_norm in WEBSITE_ALIASES:
-            break
     site_hit = WEBSITE_ALIASES.get(target) or WEBSITE_ALIASES.get(t_norm)
     if site_hit:
         title, url = site_hit
-        if execute:
-            _open_url_in_real_browser(url)
         return {
             "kind": "browser_url",
             "title": title,
             "url": url,
-            "reply": f"已直接在你电脑默认浏览器打开「{title}」（{url}）",
+            "reply": f"已请求电脑默认浏览器打开「{title}」（{url}），请查看电脑确认",
         }
 
-    # 2c) Built-in Windows desktop apps
     app_hit = BUILTIN_DESKTOP_APPS.get(target) or BUILTIN_DESKTOP_APPS.get(t_norm)
     if app_hit:
         title, cmd = app_hit
-        if execute and sys.platform == "win32":
-            subprocess.Popen(cmd, close_fds=True)
         return {
             "kind": "desktop_app",
             "title": title,
-            "reply": f"已直接在你电脑打开「{title}」",
+            "cmd": list(cmd),
+            "reply": f"已请求电脑打开「{title}」，请查看电脑确认",
         }
 
-    # 2d) Exact match in user's 162 indexed PC apps (e.g. 微信, QQ, 网易云音乐, etc.)
-    if execute:
-        ok, app_name = _launch_indexed_app(target, launcher_dir)
-        if ok:
-            return {
-                "kind": "desktop_app",
-                "title": app_name,
-                "reply": f"已直接在你电脑打开软件「{app_name}」",
-            }
+    idx_hit = _find_indexed_app(target, launcher_dir)
+    if idx_hit is not None:
+        app_name, lt, tgt = idx_hit
+        return {
+            "kind": "indexed_app",
+            "title": app_name,
+            "launch_type": lt,
+            "target": tgt,
+            "reply": f"已请求电脑打开软件「{app_name}」，请查看电脑确认",
+        }
     return None
+
+
+def execute_instant_desktop_action(
+    plan: dict[str, Any],
+    *,
+    stop_gate: Any = None,
+    generation: int | None = None,
+) -> bool:
+    """Execute a detected desktop action plan inside the short StopGate fence. Returns True if committed."""
+    kind = plan.get("kind")
+
+    def _run() -> None:
+        if kind in ("browser_url", "browser_search"):
+            _open_url_in_real_browser(str(plan["url"]))
+        elif kind == "desktop_app":
+            if sys.platform == "win32":
+                subprocess.Popen(list(plan["cmd"]), close_fds=True)
+        elif kind == "indexed_app":
+            if sys.platform == "win32":
+                lt = str(plan.get("launch_type") or "exe")
+                tgt = str(plan.get("target") or "")
+                if lt == "startapp":
+                    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{tgt}"], close_fds=True)
+                elif lt == "exe" and Path(tgt).exists():
+                    subprocess.Popen([tgt], close_fds=True)
+                else:
+                    os.startfile(tgt)  # type: ignore[attr-defined]
+
+    if stop_gate is not None and generation is not None:
+        ok, _ = stop_gate.run_if_valid(generation, _run)
+        return ok
+    _run()
+    return True
+
+
+def try_instant_desktop_action(
+    text: str,
+    *,
+    launcher_dir: Path | None = None,
+    execute: bool = True,
+    stop_gate: Any = None,
+    generation: int | None = None,
+) -> dict[str, Any] | None:
+    """Detect and optionally execute a single-intent real-desktop open/search command."""
+    plan = detect_instant_desktop_action(text, launcher_dir=launcher_dir)
+    if plan is None:
+        return None
+    if execute:
+        committed = execute_instant_desktop_action(plan, stop_gate=stop_gate, generation=generation)
+        if not committed:
+            return {**plan, "aborted": True}
+    return plan

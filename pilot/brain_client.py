@@ -34,6 +34,7 @@ from websockets.exceptions import ConnectionClosed
 from .config import PilotConfig
 from .ledger import Ledger, utc_now_iso
 from .power import PowerKeepAwake
+from .stop_gate import ControlLockedError, StopGate
 from .win_input import (
     CapturedFrame,
     CommandExecutor,
@@ -110,12 +111,14 @@ class BrainSupervisor:
         notify_callback: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None,
         capture_fn: Callable[[int], CapturedFrame] | None = None,
         spawn_brain: bool = True,
+        stop_gate: StopGate | None = None,
     ) -> None:
         self.cfg = cfg
         self.ledger = ledger
         self.bus = bus
         self.power = power or PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
-        self.killswitch = KillSwitch()
+        self.stop_gate = stop_gate or StopGate()
+        self.killswitch = self.stop_gate.killswitch
         self.executor = executor or CommandExecutor(killswitch=self.killswitch)
         self.executor.killswitch = self.killswitch
         self.notify_callback = notify_callback
@@ -151,6 +154,10 @@ class BrainSupervisor:
         # Sharkode-style viewport targeting, adaptive FPS & "Watch Window" change detector
         self.viewport_hwnd: int | None = None
         self.viewport_title: str = "整块电脑屏幕"
+        self.viewport_scope: str = "full_screen"  # full_screen | desktop_region
+        self.viewport_status: str = "ok"  # ok | paused_unavailable
+        self.viewport_error: str | None = None
+        self.viewport_version: int = 1
         self.active_mjpeg_viewers: int = 0
         self.watch_active: bool = False
         self._watch_prev_thumb: bytes | None = None
@@ -158,7 +165,7 @@ class BrainSupervisor:
         self._watch_last_motion_ts: float = 0.0
         self._watch_last_check_ts: float = 0.0
 
-    def _default_capture(self, seq: int) -> CapturedFrame:
+    def _default_capture(self, seq: int) -> CapturedFrame | None:
         return capture_screen_jpeg(
             seq,
             max_edge=self.cfg.capture_max_edge,
@@ -168,24 +175,55 @@ class BrainSupervisor:
         )
 
     def set_viewport(self, hwnd: int | None, title: str | None = None, *, focus: bool = True) -> dict[str, Any]:
+        self.viewport_version += 1
         if not hwnd:
             self.viewport_hwnd = None
             self.viewport_title = "整块电脑屏幕"
+            self.viewport_scope = "full_screen"
+            self.viewport_status = "ok"
+            self.viewport_error = None
             self._watch_prev_thumb = None
-            return {"hwnd": None, "title": self.viewport_title}
+            return {
+                "hwnd": None,
+                "title": self.viewport_title,
+                "scope": self.viewport_scope,
+                "status": self.viewport_status,
+                "viewport_version": self.viewport_version,
+            }
         real_title = title or f"窗口 #{hwnd}"
         if focus:
             ok, focused_title = focus_window_by_hwnd(int(hwnd))
             if focused_title:
                 real_title = focused_title
             elif not ok:
-                self.viewport_hwnd = None
-                self.viewport_title = "整块电脑屏幕"
-                return {"hwnd": None, "title": self.viewport_title, "fallback": True}
+                # Never silently expand to full screen when user picked a specific window!
+                self.viewport_hwnd = int(hwnd)
+                self.viewport_title = real_title[:48]
+                self.viewport_scope = "desktop_region"
+                self.viewport_status = "paused_unavailable"
+                self.viewport_error = "目标窗口已关闭或无法恢复，已暂停采集（未扩大到整屏）"
+                self._latest_frame = None
+                return {
+                    "hwnd": self.viewport_hwnd,
+                    "title": self.viewport_title,
+                    "scope": self.viewport_scope,
+                    "status": self.viewport_status,
+                    "error": self.viewport_error,
+                    "viewport_version": self.viewport_version,
+                }
         self.viewport_hwnd = int(hwnd)
         self.viewport_title = real_title[:48]
+        self.viewport_scope = "desktop_region"
+        self.viewport_status = "ok"
+        self.viewport_error = None
         self._watch_prev_thumb = None
-        return {"hwnd": self.viewport_hwnd, "title": self.viewport_title}
+        return {
+            "hwnd": self.viewport_hwnd,
+            "title": self.viewport_title,
+            "scope": self.viewport_scope,
+            "status": self.viewport_status,
+            "viewport_version": self.viewport_version,
+        }
 
     def set_watch(self, enabled: bool) -> dict[str, Any]:
         self.watch_active = bool(enabled)
@@ -195,14 +233,14 @@ class BrainSupervisor:
         self._watch_last_check_ts = 0.0
         return {"watch_active": self.watch_active, "title": self.viewport_title}
 
-    def _tick_window_watch(self, frame: CapturedFrame) -> tuple[bool, str]:
+    def _tick_window_watch(self, frame: CapturedFrame, *, now: float | None = None) -> tuple[bool, str]:
         """Lightweight 32x20 luma diff: fires once when watched window stops updating after motion."""
         if not self.watch_active:
             return False, ""
-        now = time.monotonic()
-        if now - self._watch_last_check_ts < 1.0:
+        cur_t = time.monotonic() if now is None else float(now)
+        if cur_t - self._watch_last_check_ts < 1.0:
             return False, ""
-        self._watch_last_check_ts = now
+        self._watch_last_check_ts = cur_t
         try:
             im = Image.open(io.BytesIO(frame.jpeg)).convert("L").resize((32, 20), Image.Resampling.BILINEAR)
             cur = im.tobytes()
@@ -215,9 +253,9 @@ class BrainSupervisor:
         mean_diff = sum(abs(a - b) for a, b in zip(cur, prev)) / float(len(cur))
         if mean_diff > 2.8:
             self._watch_saw_motion = True
-            self._watch_last_motion_ts = now
+            self._watch_last_motion_ts = cur_t
             return False, ""
-        if self._watch_saw_motion and (now - self._watch_last_motion_ts) >= 4.0:
+        if self._watch_saw_motion and (cur_t - self._watch_last_motion_ts) >= 4.0:
             self.watch_active = False
             self._watch_saw_motion = False
             self._watch_prev_thumb = None
@@ -249,6 +287,10 @@ class BrainSupervisor:
             "pending_confirms": len(self.ledger.list_pending_confirms()),
             "viewport_hwnd": self.viewport_hwnd,
             "viewport_title": self.viewport_title,
+            "viewport_scope": self.viewport_scope,
+            "viewport_status": self.viewport_status,
+            "viewport_error": self.viewport_error,
+            "viewport_version": self.viewport_version,
             "watch_active": self.watch_active,
         }
 
@@ -493,7 +535,7 @@ class BrainSupervisor:
         self.decider = str(data.get("decider") or self.decider or "")
         self.connected = True
         self.last_error = None
-        self.killswitch.reset()
+        # NEVER auto-reset StopGate / KillSwitch on reconnect — explicit user resume required!
         self._connected_event.set()
         self.bus.publish(
             "freefall.up",
@@ -508,6 +550,14 @@ class BrainSupervisor:
         self._frame_seq += 1
         seq = self._frame_seq
         frame = await asyncio.to_thread(self._capture_fn, seq)
+        if frame is None:
+            if self.viewport_hwnd is not None:
+                self.viewport_status = "paused_unavailable"
+                self.viewport_error = "目标窗口已最小化、关闭或不可见，已暂停该范围画面采集（不会自动扩大到整屏）"
+                self._latest_frame = None
+            return None
+        self.viewport_status = "ok"
+        self.viewport_error = None
         self._latest_frame = frame
         self._frames_by_seq[seq] = frame
         self._frame_order.append(seq)
@@ -523,9 +573,9 @@ class BrainSupervisor:
         if self.watch_active:
             ready, title = self._tick_window_watch(frame)
             if ready:
-                msg = f"「{title}」内容已更新完成，点开查看最新画面"
+                msg = f"「{title}」画面暂时稳定，点开查看（不代表任务已完成）"
                 self.bus.publish("window.ready", title=title, message=msg)
-                await self._emit_notify(f"{title} · 本轮更新已完成", msg, {"kind": "window_ready"})
+                await self._emit_notify(f"{title} · 画面暂时稳定", msg, {"kind": "window_ready"})
         return frame
 
     async def _frame_loop(self) -> None:
@@ -707,12 +757,18 @@ class BrainSupervisor:
 
             if outcome == "needs_input":
                 question = self.last_said or (b_notes[-1] if b_notes else "Freefall 需要你补充信息")
+            elif b_state == "done" and outcome == "completed" and rec.get("mode") in ("dry-run", "guide"):
+                # C1: dry-run / guide never mutated the PC — report `previewed`, not `completed`
+                outcome = "previewed"
             self.power.release(f"task-{rec['local_id']}")
         elif b_state == "active":
             self.power.acquire(f"task-{rec['local_id']}")
 
         prev_state = rec["state"]
         prev_outcome = rec.get("outcome")
+        # Late completion/running events MUST NEVER overwrite a task already stopped or marked stale_unknown
+        if prev_state in ("stopped", "stale_unknown") and b_state != prev_state:
+            return
         updated = self.ledger.update_task(
             rec["local_id"],
             state=b_state,
@@ -752,11 +808,34 @@ class BrainSupervisor:
                         question or updated["text"],
                         {"local_id": updated["local_id"], "kind": "needs_input"},
                     )
+            elif outcome == "previewed":
+                self.bus.publish(
+                    "task.previewed",
+                    local_id=updated["local_id"],
+                    freefall_id=ff_id,
+                    agent="freefall",
+                    state="done",
+                    outcome="previewed",
+                    source=updated["source"],
+                    parent_local_id=updated.get("parent_local_id"),
+                    text=updated["text"],
+                    notes=updated["notes"],
+                    frame_seq=self._frame_seq,
+                )
+                if updated["source"] == "pilot":
+                    await self._emit_notify(
+                        "Freefall · 已演练（未操作电脑）",
+                        updated["text"][:120],
+                        {"local_id": updated["local_id"], "kind": "previewed"},
+                    )
             else:
                 self.bus.publish(
                     "task.completed",
                     local_id=updated["local_id"],
                     freefall_id=ff_id,
+                    agent="freefall",
+                    state="done",
+                    outcome=outcome or "completed",
                     source=updated["source"],
                     parent_local_id=updated.get("parent_local_id"),
                     text=updated["text"],
@@ -766,7 +845,7 @@ class BrainSupervisor:
                 if updated["source"] == "pilot":
                     summary = (updated["notes"][-1] if updated["notes"] else updated["text"])[:140]
                     await self._emit_notify(
-                        "Freefall · 本轮已完成",
+                        "Freefall · 已收到回复",
                         summary,
                         {"local_id": updated["local_id"], "kind": "completed"},
                     )
@@ -795,8 +874,21 @@ class BrainSupervisor:
         cmd_id = str(d.get("cmd_id") or "")
         summary = str(d.get("summary") or "Freefall 请求执行敏感操作")
         countdown_s = int(d.get("countdown_s") or 60)
-        active = self.ledger.list_active_pilot_tasks()
-        local_task_id = active[-1]["local_id"] if active else self._last_dispatched_local_id
+        # C1: Match confirm ONLY to Freefall tasks (never grab another agent's task!)
+        ff_task_id = d.get("task_id")
+        local_task_id: int | None = None
+        if ff_task_id is not None:
+            matched = self.ledger.find_by_freefall_id(int(ff_task_id))
+            if matched and matched.get("agent") == "freefall":
+                local_task_id = matched["local_id"]
+        if local_task_id is None:
+            active_ff = self.ledger.list_active_pilot_tasks(agent="freefall")
+            if len(active_ff) == 1:
+                local_task_id = active_ff[0]["local_id"]
+            elif not active_ff and self._last_dispatched_local_id is not None:
+                cand = self.ledger.get_task(self._last_dispatched_local_id)
+                if cand and cand.get("agent") == "freefall" and cand.get("state") in ("queued", "active"):
+                    local_task_id = cand["local_id"]
 
         self._pending_confirm_ids.add(confirm_id)
         rec = self.ledger.create_confirm(
@@ -806,7 +898,13 @@ class BrainSupervisor:
             countdown_s=countdown_s,
             local_task_id=local_task_id,
             cmd_id=cmd_id,
-            detail={"frame_seq": self._frame_seq, "mode": self.mode},
+            detail={
+                "frame_seq": self._frame_seq,
+                "mode": self.mode,
+                "agent": "freefall",
+                "task_unverified": local_task_id is None,
+            },
+            generation=self.stop_gate.generation,
         )
         self.bus.publish(
             "confirm.required",
@@ -888,6 +986,7 @@ class BrainSupervisor:
     # -- Public Operations --------------------------------------------------
 
     async def set_mode(self, mode: str, *, actor: str, source_ip: str | None = None) -> dict[str, Any]:
+        gen = self.stop_gate.snapshot()
         if mode not in ("dry-run", "guide", "drive"):
             raise ValueError("mode must be dry-run, guide, or drive")
         if mode == "drive" and not self.cfg.allow_drive_mode:
@@ -896,9 +995,32 @@ class BrainSupervisor:
             raise RuntimeError("Freefall brain is not connected")
 
         want_consent = mode == "drive"
-        await self._ws_send_json("client.state", held=[], drive_consent=want_consent)
+        try:
+            await self._ws_send_json("client.state", held=[], drive_consent=want_consent)
+            await asyncio.wait_for(self.control_call("set_mode", mode=mode), timeout=10.0)
+        except Exception:
+            # Fail-closed rollback if mode switch fails or times out
+            self.drive_consent = False
+            self.mode = "dry-run"
+            if self.connected and self._ws is not None:
+                try:
+                    await self._ws_send_json("client.state", held=[], drive_consent=False)
+                except Exception:
+                    pass
+            raise
+
+        if not self.stop_gate.is_valid(gen):
+            # Emergency stop raced with mode switch — drop back to safe dry-run immediately
+            self.drive_consent = False
+            self.mode = "dry-run"
+            if self.connected and self._ws is not None:
+                try:
+                    await self._ws_send_json("client.state", held=[], drive_consent=False)
+                except Exception:
+                    pass
+            raise ControlLockedError("切换模式期间触发了急停，已自动回退到安全模式")
+
         self.drive_consent = want_consent
-        await self.control_call("set_mode", mode=mode)
         self.mode = mode
         self.ledger.audit(
             actor=actor,
@@ -911,6 +1033,18 @@ class BrainSupervisor:
         self.bus.publish("brain.mode", mode=self.mode, drive_consent=self.drive_consent)
         return {"mode": self.mode, "drive_consent": self.drive_consent}
 
+    async def resume(self, *, actor: str = "mobile", source_ip: str | None = None) -> dict[str, Any]:
+        """Explicitly unlock StopGate while keeping low permissions (dry-run)."""
+        self.drive_consent = False
+        self.mode = "dry-run"
+        gen = self.stop_gate.resume()
+        if self.connected and self._ws is not None:
+            try:
+                await self._ws_send_json("client.state", held=[], drive_consent=False)
+            except Exception:
+                pass
+        return {"ok": True, "estop_locked": False, "generation": gen, "mode": self.mode}
+
     async def submit_task(
         self,
         text: str,
@@ -920,7 +1054,9 @@ class BrainSupervisor:
         parent_local_id: int | None = None,
         actor: str = "mobile",
         source_ip: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
+        gen = self.stop_gate.snapshot()
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Task text cannot be empty")
@@ -933,9 +1069,10 @@ class BrainSupervisor:
         if use_mode not in ("dry-run", "guide", "drive"):
             raise ValueError(f"Unsupported mode: {use_mode}")
 
-        self.killswitch.reset()
         self.last_said = ""
         await self.push_single_frame()
+        if not self.stop_gate.is_valid(gen):
+            raise ControlLockedError("派发前触发了急停，已取消任务")
 
         rec = self.ledger.create_task(
             cleaned,
@@ -944,6 +1081,8 @@ class BrainSupervisor:
             source="pilot",
             parent_local_id=parent_local_id,
             state="queued",
+            actor=actor,
+            request_id=request_id,
         )
         self._last_dispatched_local_id = rec["local_id"]
         self.power.acquire(f"task-{rec['local_id']}")
@@ -952,13 +1091,30 @@ class BrainSupervisor:
             call_args: dict[str, Any] = {"text": cleaned, "mode": use_mode}
             if provider:
                 call_args["provider"] = provider
+            if not self.stop_gate.is_valid(gen):
+                raise ControlLockedError("派发前触发了急停，已取消任务")
             info = await self.control_call("run_task", **call_args)
             ff_id = int(info["task_id"]) if isinstance(info, dict) and info.get("task_id") is not None else None
+            if not self.stop_gate.is_valid(gen):
+                # E-Stop arrived while run_task was in flight: mark stale_unknown and try to stop
+                rec = self.ledger.update_task(
+                    rec["local_id"],
+                    freefall_id=ff_id,
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="任务派发期间触发了急停，外部执行状态需核查",
+                ) or rec
+                self.power.release(f"task-{rec['local_id']}")
+                return rec
             rec = self.ledger.update_task(
                 rec["local_id"],
                 freefall_id=ff_id,
                 state=str(info.get("state") or "active") if isinstance(info, dict) else "active",
             ) or rec
+        except ControlLockedError:
+            self.power.release(f"task-{rec['local_id']}")
+            self.ledger.update_task(rec["local_id"], state="stopped", outcome="stopped", reply="派发前已被急停拦截")
+            raise
         except Exception as exc:
             self.power.release(f"task-{rec['local_id']}")
             self.ledger.update_task(rec["local_id"], state="failed", outcome="error", notes=[str(exc)])
@@ -999,6 +1155,7 @@ class BrainSupervisor:
         *,
         actor: str = "mobile",
         source_ip: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         orig = self.ledger.get_task(local_id)
         if orig is None:
@@ -1009,7 +1166,11 @@ class BrainSupervisor:
         if not cleaned_ans:
             raise ValueError("Answer cannot be empty")
 
-        self.ledger.update_task(local_id, answer=cleaned_ans)
+        if request_id:
+            existing = self.ledger.find_by_request_id(actor, request_id)
+            if existing is not None:
+                return existing
+
         notes_text = "\n".join(orig.get("notes") or [])
         followup = (
             f"继续之前的任务：{orig['text']}\n"
@@ -1019,13 +1180,16 @@ class BrainSupervisor:
         if notes_text:
             followup += f"\n此前记录：{notes_text[:400]}"
 
+        # C2: Submit child task FIRST; ONLY record `answer` on parent after child is accepted!
         new_rec = await self.submit_task(
             followup,
             mode=orig["mode"] if orig["mode"] == self.mode else self.mode,
             parent_local_id=local_id,
             actor=actor,
             source_ip=source_ip,
+            request_id=request_id,
         )
+        self.ledger.update_task(local_id, answer=cleaned_ans)
         self.ledger.audit(
             actor=actor,
             action="task_answer",
@@ -1036,19 +1200,23 @@ class BrainSupervisor:
         )
         return new_rec
 
-    async def emergency_stop(self, *, actor: str = "mobile", source_ip: str | None = None) -> dict[str, Any]:
-        """Multi-layer emergency stop:
-        1) Instant local KillSwitch + release all held keys/mouse buttons (<1ms)
-        2) Reject all pending confirm.request items so nothing unblocks accidentally
-        3) Send WS computer.input.nack + control stop()
-        4) Verify stopped within 2.0s; otherwise kill freefall-brain process tree
-        """
+    async def emergency_stop(
+        self,
+        *,
+        actor: str = "mobile",
+        source_ip: str | None = None,
+        publish_event: bool = True,
+        already_tripped: bool = False,
+    ) -> dict[str, Any]:
+        """Multi-layer emergency stop with honest separation between local blocking and external confirmation."""
         t0 = time.monotonic()
-        self.killswitch.trip()
+        if not already_tripped:
+            self.stop_gate.trip()
         released = self.executor.release_all()
+        local_block_ms = int((time.monotonic() - t0) * 1000)
         via = "local_killswitch"
 
-        # Cancel all pending freefall confirms safely with approved=False
+        # Cancel pending freefall confirms safely with approved=False
         for cid in list(self._pending_confirm_ids):
             self._pending_confirm_ids.discard(cid)
             self.ledger.resolve_confirm(cid, "cancelled", f"estop:{actor}")
@@ -1059,7 +1227,10 @@ class BrainSupervisor:
                     pass
             self.bus.publish("confirm.resolved", confirm_id=cid, kind="freefall", status="cancelled")
 
-        # Layer 1: WS nack + control stop
+        active_freefall = self.ledger.list_active_pilot_tasks(agent="freefall")
+        need_external_confirm = bool(active_freefall) or self.connected
+
+        t_ext0 = time.monotonic()
         stop_confirmed = False
         if self.connected and self._ws is not None:
             try:
@@ -1074,7 +1245,7 @@ class BrainSupervisor:
             except Exception:
                 pass
 
-        # Verify no active task remains in brain within 2s; otherwise kill process tree
+        # Verify no active task remains in brain within 2s; otherwise kill managed process tree
         if stop_confirmed and self.connected:
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
@@ -1091,17 +1262,42 @@ class BrainSupervisor:
                 stop_confirmed = False
 
         if not stop_confirmed and self.spawn_brain and self._proc is not None and self._proc.poll() is None:
-            self._terminate_brain_process()
+            killed = self._terminate_brain_process()
             await self._close_ws()
-            via = "kill_tree"
+            if killed:
+                stop_confirmed = True
+                via = "kill_tree"
 
-        # Update any still-active ledger tasks to stopped
-        for active in self.ledger.list_active_pilot_tasks():
-            self.ledger.update_task(active["local_id"], state="stopped", outcome="stopped")
+        confirm_ms = int((time.monotonic() - t_ext0) * 1000)
+
+        brain_confirmed = (not need_external_confirm) or stop_confirmed
+        task_receipts: list[dict[str, Any]] = []
+        for active in active_freefall:
             self.power.release(f"task-{active['local_id']}")
+            if brain_confirmed:
+                self.ledger.update_task(active["local_id"], state="stopped", outcome="stopped")
+                task_receipts.append({
+                    "local_id": active["local_id"],
+                    "agent": "freefall",
+                    "status": "stopped",
+                    "detail": "Freefall 已确认停止",
+                })
+            else:
+                self.ledger.update_task(
+                    active["local_id"],
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="本机已拦截输入，但未能确认 Freefall 外部状态，请查看电脑核实",
+                )
+                task_receipts.append({
+                    "local_id": active["local_id"],
+                    "agent": "freefall",
+                    "status": "stale_unknown",
+                    "detail": "未能确认 Freefall 外部执行已停止",
+                })
 
         # Drop drive consent back to dry-run on emergency stop for safety
-        if self.drive_consent:
+        if self.drive_consent or self.mode == "drive":
             self.drive_consent = False
             self.mode = "dry-run"
             if self.connected and self._ws is not None:
@@ -1110,18 +1306,35 @@ class BrainSupervisor:
                 except Exception:
                     pass
 
+        stop_status = "confirmed" if brain_confirmed else "partial"
+        if not brain_confirmed and via == "local_killswitch":
+            via = "local_only_unconfirmed"
         elapsed_ms = int((time.monotonic() - t0) * 1000)
-        result = {"ok": True, "via": via, "elapsed_ms": elapsed_ms, "released": released, "mode": self.mode}
-        self.ledger.audit(
-            actor=actor,
-            action="emergency_stop",
-            target="freefall",
-            risk="high",
-            outcome=via,
-            source_ip=source_ip,
-            detail=result,
-        )
-        self.bus.publish("stop.result", **result)
+        result = {
+            "ok": stop_status == "confirmed",
+            "local_blocked": True,
+            "stop_status": stop_status,
+            "brain_stop_confirmed": brain_confirmed,
+            "estop_locked": self.stop_gate.is_stopped,
+            "via": via,
+            "local_block_ms": local_block_ms,
+            "confirm_ms": confirm_ms,
+            "elapsed_ms": elapsed_ms,
+            "released": released,
+            "mode": self.mode,
+            "tasks": task_receipts,
+        }
+        if publish_event:
+            self.ledger.audit(
+                actor=actor,
+                action="emergency_stop",
+                target="freefall",
+                risk="high",
+                outcome=f"{stop_status}:{via}",
+                source_ip=source_ip,
+                detail=result,
+            )
+            self.bus.publish("stop.result", **result)
         return result
 
     async def _emit_notify(self, title: str, message: str, meta: dict[str, Any]) -> None:

@@ -1,0 +1,117 @@
+"""Tests for D1/D2: version unity, portable defaults, CLI onboarding, APK provenance & Web fallback."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from pilot import __version__
+from pilot.cli import main as cli_main
+from pilot.config import PilotConfig, load_or_create_config
+from pilot.server import create_app
+from pilot.win_input import CapturedFrame
+
+
+def _dummy_frame(seq: int) -> CapturedFrame:
+    im = Image.new("RGB", (160, 100), color=(20, 30, 40))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=70)
+    return CapturedFrame(seq, time.monotonic(), buf.getvalue(), 160, 100, 1, 0, 0, 1600, 1000)
+
+
+def test_d1_d2_version_unity_and_no_personal_paths() -> None:
+    repo = Path(__file__).resolve().parent.parent
+    pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
+    m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+    assert m_py and m_py.group(1) == __version__ == "0.4.1"
+    assert 'pilot = ["web/*"]' in pyproject
+
+    gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert f'versionName = "{__version__}"' in gradle
+    m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
+    assert m_vc and int(m_vc.group(1)) >= 6
+
+    # Default config & example config must not leak author-specific paths
+    assert PilotConfig().agent_workdir == ""
+    cfg_example = json.loads((repo / "config.example.json").read_text(encoding="utf-8"))
+    assert cfg_example.get("agent_workdir") == ""
+
+    for rel in ("pilot/config.py", "pilot/wake.py", "config.example.json", "scripts/install_autostart.ps1", "README.md"):
+        text = (repo / rel).read_text(encoding="utf-8")
+        assert "25897" not in text, f"Personal username leaked in {rel}"
+        assert "GitHub赚钱" not in text, f"Personal repo path leaked in {rel}"
+        assert r"D:\Ollama" not in text, f"Personal Ollama drive path leaked in {rel}"
+
+
+def test_d1_cli_set_workdir_and_info_warnings(tmp_path: Path, capsys) -> None:
+    cfg_file = tmp_path / "config.json"
+    work_dir = tmp_path / "workspace"
+    work_dir.mkdir()
+
+    # Before set-workdir: info reports agent_workdir_valid=False and actionable warning
+    rc = cli_main(["--config", str(cfg_file), "info"])
+    assert rc == 0
+    info1 = json.loads(capsys.readouterr().out)
+    assert info1["version"] == __version__
+    assert info1["agent_workdir_valid"] is False
+    assert any("agent_workdir" in w for w in info1["warnings"])
+
+    # After set-workdir: warning clears
+    rc2 = cli_main(["--config", str(cfg_file), "set-workdir", str(work_dir)])
+    assert rc2 == 0
+    capsys.readouterr()
+    rc3 = cli_main(["--config", str(cfg_file), "info"])
+    assert rc3 == 0
+    info2 = json.loads(capsys.readouterr().out)
+    assert info2["agent_workdir_valid"] is True
+    assert Path(info2["agent_workdir"]).resolve() == work_dir.resolve()
+    assert not any("agent_workdir" in w for w in info2["warnings"])
+
+
+def test_d2_apk_provenance_get_head_and_web_fallback(tmp_path: Path, monkeypatch) -> None:
+    cfg, cfg_path = load_or_create_config(tmp_path / "config.json")
+    cfg.data_dir = str(tmp_path)
+    cfg.brain_port = 19991
+    cfg.keep_awake_on_active = False
+
+    # Case 1: No APK present -> /pair shows Web fallback, /app.apk GET & HEAD return 404
+    monkeypatch.setattr("pilot.server.APK_PATH", tmp_path / "missing.apk")
+    monkeypatch.delenv("PILOT_APK_PATH", raising=False)
+    app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_dummy_frame)
+    assert app.version == __version__
+    with TestClient(app) as client:
+        info = client.get("/api/v1/local-info").json()
+        assert info["version"] == __version__
+        assert info["apk_available"] is False
+        assert info["agent_workdir_valid"] is False
+        assert client.get("/app.apk").status_code == 404
+        assert client.head("/app.apk").status_code == 404
+        pair_html = client.get("/pair")
+        assert pair_html.status_code == 200
+        assert "webFallbackCard" in pair_html.text
+
+        # Case 2: Debug APK present -> GET/HEAD return 200 with exact length & debug provenance
+        fake_apk = tmp_path / "freefall-pilot.apk"
+        payload = b"PK\x03\x04FAKE_DEBUG_APK_PAYLOAD" * 64
+        fake_apk.write_bytes(payload)
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        monkeypatch.setattr("pilot.server.APK_PATH", fake_apk)
+
+        info2 = client.get("/api/v1/local-info").json()
+        assert info2["apk_available"] is True
+        assert info2["apk_sha256"] == expected_sha
+        assert info2["apk_build_type"] == "debug"
+        assert "内测" in info2["apk_build_label"]
+
+        h = client.head("/app.apk")
+        g = client.get("/app.apk")
+        assert h.status_code == 200 and g.status_code == 200
+        assert int(h.headers["content-length"]) == len(payload)
+        assert g.content == payload

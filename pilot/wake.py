@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .stop_gate import StopGate
 from .win_input import WinInputInjector
 
 logger = logging.getLogger("pilot.wake")
@@ -101,12 +102,16 @@ DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
         name="Ollama 本地模型",
         short_label="本地模型",
         launch_type="exe",
-        target=r"D:\Ollama\ollama app.exe",
+        target="",
         process_names=("ollama.exe", "ollama app.exe"),
         title_keywords=("ollama",),
         index_names=("ollama",),
     ),
 ]
+
+
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 def _running_process_names() -> set[str]:
@@ -282,9 +287,15 @@ def focus_window_by_keywords(title_keywords: tuple[str, ...]) -> tuple[bool, str
 class WakeManager:
     """Cold-boot launcher and window relay for installed desktop AI apps."""
 
-    def __init__(self, launcher_dir: Path, injector: WinInputInjector | None = None) -> None:
+    def __init__(
+        self,
+        launcher_dir: Path,
+        injector: WinInputInjector | None = None,
+        stop_gate: StopGate | None = None,
+    ) -> None:
         self.launcher_dir = launcher_dir
         self.injector = injector or WinInputInjector()
+        self.stop_gate = stop_gate
         self.specs: dict[str, WakeAppSpec] = {s.app_id: s for s in DEFAULT_WAKE_APPS}
         self._indexed_cache: list[dict[str, Any]] | None = None
 
@@ -302,8 +313,27 @@ class WakeManager:
             return []
 
     def _resolve_target(self, spec: WakeAppSpec) -> tuple[str, str]:
-        if spec.launch_type == "exe" and Path(spec.target).exists():
+        if spec.launch_type == "exe" and spec.target and Path(spec.target).exists():
             return "exe", spec.target
+        if spec.app_id == "ollama":
+            import shutil
+
+            candidates: list[Path] = []
+            which_ollama = shutil.which("ollama")
+            if which_ollama:
+                p = Path(which_ollama)
+                candidates.append(p.with_name("ollama app.exe"))
+                candidates.append(p)
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            if local_app:
+                candidates.append(Path(local_app) / "Programs" / "Ollama" / "ollama app.exe")
+                candidates.append(Path(local_app) / "Programs" / "Ollama" / "ollama.exe")
+            prog_files = os.environ.get("ProgramFiles", "")
+            if prog_files:
+                candidates.append(Path(prog_files) / "Ollama" / "ollama app.exe")
+            for cand in candidates:
+                if cand.exists():
+                    return "exe", str(cand)
         # Fallback to indexed_apps.json
         for entry in self._load_indexed_apps():
             name = str(entry.get("name") or "").lower()
@@ -319,7 +349,7 @@ class WakeManager:
         out: list[dict[str, Any]] = []
         for spec in self.specs.values():
             lt, tgt = self._resolve_target(spec)
-            installed = (lt == "startapp" and bool(tgt)) or (lt == "exe" and Path(tgt).exists())
+            installed = (lt == "startapp" and bool(tgt)) or (lt == "exe" and bool(tgt) and Path(tgt).exists())
             running = any(p in running_procs for p in spec.process_names)
             out.append({
                 "app_id": spec.app_id,
@@ -357,9 +387,17 @@ class WakeManager:
         except Exception as exc:
             return {"ok": False, "app_id": app_id, "name": spec.name, "message": str(exc)}
 
-    def relay_instruction(self, app_id: str, text: str, *, auto_send: bool = True) -> dict[str, Any]:
+    def relay_instruction(
+        self,
+        app_id: str,
+        text: str,
+        *,
+        auto_send: bool = True,
+        generation: int | None = None,
+    ) -> dict[str, Any]:
         """Wake/focus target AI desktop app, copy instruction to clipboard, and ONLY paste+send
-        when GetForegroundWindow() strictly verifies the target app is genuinely in front.
+        when GetForegroundWindow() strictly verifies the target app is genuinely in front AND
+        the StopGate operation generation has not been invalidated by an Emergency Stop.
         """
         spec = self.specs.get(app_id)
         if spec is None:
@@ -368,78 +406,247 @@ class WakeManager:
         if not cleaned:
             raise ValueError("instruction cannot be empty")
 
-        wake_res = self.wake(app_id)
-        if not wake_res.get("ok"):
-            return wake_res
+        gate = self.stop_gate
+        gen = generation if generation is not None else (gate.generation if gate else 0)
 
-        # Wait up to 4.5s for window to appear and genuinely become the foreground window
-        verified = False
-        fg_title = ""
-        fg_proc = ""
-        deadline = time.monotonic() + (4.5 if wake_res.get("action") == "launched" else 1.5)
-        while time.monotonic() < deadline:
-            focus_window_by_keywords(spec.title_keywords)
-            time.sleep(0.2)
-            _, fg_title, fg_proc = get_foreground_window_info()
-            if _matches_spec(spec, fg_title, fg_proc):
-                verified = True
-                break
+        def _still_allowed() -> bool:
+            return gate is None or gate.is_valid(gen)
 
-        copied = set_clipboard_text(cleaned)
-        if not auto_send:
+        def _commit_combo(keys: list[str]) -> bool:
+            if gate is None:
+                self.injector.press_combo(keys)
+                return True
+            ok_run, _ = gate.run_if_valid(gen, self.injector.press_combo, keys)
+            return ok_run
+
+        lock_ctx = gate.relay_lock if gate is not None else None
+        if lock_ctx is not None:
+            lock_ctx.acquire()
+        try:
+            if not _still_allowed():
+                return {
+                    "ok": False,
+                    "aborted": True,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "foreground_verified": False,
+                    "clipboard_copied": False,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": "急停已生效，未启动窗口或复制文本",
+                }
+
+            wake_res = self.wake(app_id)
+            if not wake_res.get("ok"):
+                return wake_res
+
+            # Wait up to 4.5s for window to appear and genuinely become the foreground window
+            verified = False
+            fg_title = ""
+            fg_proc = ""
+            deadline = _monotonic() + (4.5 if wake_res.get("action") == "launched" else 1.5)
+            while _monotonic() < deadline:
+                if not _still_allowed():
+                    return {
+                        "ok": False,
+                        "aborted": True,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": False,
+                        "clipboard_copied": False,
+                        "pasted": False,
+                        "pasted_and_sent": False,
+                        "message": "急停已拦截，已停止等待目标窗口并取消粘贴发送",
+                    }
+                focus_window_by_keywords(spec.title_keywords)
+                time.sleep(0.2)
+                if not _still_allowed():
+                    return {
+                        "ok": False,
+                        "aborted": True,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": False,
+                        "clipboard_copied": False,
+                        "pasted": False,
+                        "pasted_and_sent": False,
+                        "message": "急停已拦截，未执行复制或粘贴",
+                    }
+                _, fg_title, fg_proc = get_foreground_window_info()
+                if _matches_spec(spec, fg_title, fg_proc):
+                    verified = True
+                    break
+
+            if not _still_allowed():
+                return {
+                    "ok": False,
+                    "aborted": True,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "wake_action": wake_res.get("action"),
+                    "foreground_verified": verified,
+                    "clipboard_copied": False,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": "急停已拦截，未复制或发送指令",
+                }
+
+            copied = set_clipboard_text(cleaned)
+            if not _still_allowed():
+                return {
+                    "ok": False,
+                    "aborted": True,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "wake_action": wake_res.get("action"),
+                    "foreground_verified": verified,
+                    "clipboard_copied": copied,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": "急停已拦截粘贴与回车（文字已写入剪贴板，未粘贴也未发送）",
+                }
+
+            if not copied:
+                return {
+                    "ok": False,
+                    "aborted": False,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "wake_action": wake_res.get("action"),
+                    "foreground_verified": verified,
+                    "clipboard_copied": False,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": f"写入 Windows 剪贴板失败，未向 {spec.name} 发送任何内容",
+                }
+
+            if not auto_send:
+                return {
+                    "ok": True,
+                    "aborted": False,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "wake_action": wake_res.get("action"),
+                    "foreground_verified": verified,
+                    "clipboard_copied": True,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": f"已复制到剪贴板，尚未发送（目标：{spec.name}）",
+                }
+
+            # HARD SAFETY GATE: never paste/enter if foreground window is NOT verified as target AI app!
+            if not verified:
+                cur_label = fg_title or fg_proc or "其他窗口"
+                return {
+                    "ok": False,
+                    "aborted": False,
+                    "app_id": app_id,
+                    "name": spec.name,
+                    "wake_action": wake_res.get("action"),
+                    "foreground_verified": False,
+                    "clipboard_copied": copied,
+                    "pasted": False,
+                    "pasted_and_sent": False,
+                    "message": f"防误发已拦截：未能把 {spec.name} 切到最前面（当前前台仍是「{cur_label[:24]}」）。文字已复制到剪贴板，点屏幕切到窗口后粘贴即可。",
+                }
+
+            pasted = False
+            sent = False
+            if sys.platform == "win32":
+                # Freshly launched Electron/desktop apps need an extra moment for the input box to mount
+                time.sleep(1.0 if wake_res.get("action") == "launched" else 0.15)
+                if not _still_allowed():
+                    return {
+                        "ok": False,
+                        "aborted": True,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": verified,
+                        "clipboard_copied": True,
+                        "pasted": False,
+                        "pasted_and_sent": False,
+                        "message": "急停已拦截粘贴与回车（未发送）",
+                    }
+                _, fg_title1, fg_proc1 = get_foreground_window_info()
+                if not _matches_spec(spec, fg_title1, fg_proc1):
+                    return {
+                        "ok": False,
+                        "aborted": False,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": False,
+                        "clipboard_copied": True,
+                        "pasted": False,
+                        "pasted_and_sent": False,
+                        "message": f"粘贴前前台窗口已切换为「{(fg_title1 or fg_proc1)[:24]}」，已拦截粘贴与回车",
+                    }
+                if not _commit_combo(["ctrl", "v"]):
+                    return {
+                        "ok": False,
+                        "aborted": True,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": verified,
+                        "clipboard_copied": True,
+                        "pasted": False,
+                        "pasted_and_sent": False,
+                        "message": "急停已拦截粘贴与回车（未发送）",
+                    }
+                pasted = True
+                time.sleep(0.18)
+                if not _still_allowed():
+                    return {
+                        "ok": False,
+                        "aborted": True,
+                        "app_id": app_id,
+                        "name": spec.name,
+                        "wake_action": wake_res.get("action"),
+                        "foreground_verified": verified,
+                        "clipboard_copied": True,
+                        "pasted": True,
+                        "pasted_and_sent": False,
+                        "message": "急停已拦截回车（注意：文字可能已粘贴到目标输入框，未自动发送）",
+                    }
+                # Re-verify foreground right before pressing Enter!
+                _, fg_title2, fg_proc2 = get_foreground_window_info()
+                if _matches_spec(spec, fg_title2, fg_proc2):
+                    if _commit_combo(["return"]):
+                        sent = True
+                    else:
+                        return {
+                            "ok": False,
+                            "aborted": True,
+                            "app_id": app_id,
+                            "name": spec.name,
+                            "wake_action": wake_res.get("action"),
+                            "foreground_verified": verified,
+                            "clipboard_copied": True,
+                            "pasted": True,
+                            "pasted_and_sent": False,
+                            "message": "急停已拦截回车（注意：文字可能已粘贴到目标输入框，未自动发送）",
+                        }
+
             return {
-                "ok": True,
+                "ok": sent,
+                "aborted": False,
                 "app_id": app_id,
                 "name": spec.name,
                 "wake_action": wake_res.get("action"),
                 "foreground_verified": verified,
                 "clipboard_copied": copied,
-                "pasted_and_sent": False,
-                "message": f"已打开 {spec.name}，指令已写入剪贴板（安全模式：未自动回车）",
+                "pasted": pasted,
+                "pasted_and_sent": sent,
+                "message": (
+                    f"已尝试向「{spec.name}」发送指令，请查看电脑画面核实"
+                    if sent
+                    else "粘贴后前台窗口变化，为防误发已取消回车（文字可能已粘贴）"
+                ),
             }
-
-        # HARD SAFETY GATE: never paste/enter if foreground window is NOT verified as target AI app!
-        if not verified:
-            cur_label = fg_title or fg_proc or "其他窗口"
-            return {
-                "ok": False,
-                "app_id": app_id,
-                "name": spec.name,
-                "wake_action": wake_res.get("action"),
-                "foreground_verified": False,
-                "clipboard_copied": copied,
-                "pasted_and_sent": False,
-                "message": f"防误发已拦截：未能把 {spec.name} 切到最前面（当前前台仍是「{cur_label[:24]}」）。文字已复制到剪贴板，点屏幕切到窗口后粘贴即可。",
-            }
-
-        sent = False
-        if copied and sys.platform == "win32":
-            # Freshly launched Electron/desktop apps need an extra moment for the input box to mount
-            if wake_res.get("action") == "launched":
-                time.sleep(1.0)
-            else:
-                time.sleep(0.15)
-            _, fg_title1, fg_proc1 = get_foreground_window_info()
-            if _matches_spec(spec, fg_title1, fg_proc1):
-                self.injector.press_combo(["ctrl", "v"])
-                time.sleep(0.18)
-                # Re-verify foreground right before pressing Enter!
-                _, fg_title2, fg_proc2 = get_foreground_window_info()
-                if _matches_spec(spec, fg_title2, fg_proc2):
-                    self.injector.press_combo(["return"])
-                    sent = True
-
-        return {
-            "ok": sent,
-            "app_id": app_id,
-            "name": spec.name,
-            "wake_action": wake_res.get("action"),
-            "foreground_verified": verified,
-            "clipboard_copied": copied,
-            "pasted_and_sent": sent,
-            "message": (
-                f"已核对前台为「{spec.name}」并发送指令，请在上方实时画面查看回复"
-                if sent
-                else f"粘贴后前台窗口变化，为防误发已取消回车（文字仍在剪贴板）"
-            ),
-        }
+        finally:
+            if lock_ctx is not None:
+                lock_ctx.release()

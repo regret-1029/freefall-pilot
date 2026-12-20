@@ -92,6 +92,10 @@ def test_full_api_security_and_workflows(tmp_path: Path) -> None:
         assert anon.post("/api/v1/tasks", json={"text": "x"}, headers={"X-Stop-Token": stop_tok}).status_code == 401
         sr = anon.post("/api/v1/stop", headers={"X-Stop-Token": stop_tok})
         assert sr.status_code == 200 and sr.json()["ok"] is True
+        # Stop-only token cannot resume; paired client must explicitly resume after E-Stop
+        assert anon.post("/api/v1/resume", headers={"X-Stop-Token": stop_tok}).status_code == 401
+        assert client.post("/api/v1/commands", json={"text": "音量加"}).status_code == 423
+        assert client.post("/api/v1/resume").status_code == 200
 
         # 7) Deny-list command is hard-blocked (403)
         assert client.post("/api/v1/commands", json={"text": "format C:"}).status_code == 403
@@ -161,7 +165,7 @@ def test_voice_launcher_remote_freefall_blocks_unattended_terminal(monkeypatch) 
     """Verifies updated voice-ai-launcher refuses remote popup when pilot is unreachable."""
     import sys
 
-    mod_path = Path(r"C:\Users\25897\.voice-ai-launcher\app_indexer.py")
+    mod_path = Path.home() / ".voice-ai-launcher" / "app_indexer.py"
     if not mod_path.exists():
         pytest.skip("voice-ai-launcher not installed")
     spec = importlib.util.spec_from_file_location("vl_app_indexer", mod_path)
@@ -179,7 +183,7 @@ def test_voice_launcher_remote_freefall_blocks_unattended_terminal(monkeypatch) 
 
 def test_voice_launcher_remote_server_hardening() -> None:
     """Verifies voice-ai-launcher remote_server.py compiles and exposes new hardening features."""
-    src = Path(r"C:\Users\25897\.voice-ai-launcher\remote_server.py")
+    src = Path.home() / ".voice-ai-launcher" / "remote_server.py"
     if not src.exists():
         pytest.skip("voice-ai-launcher not installed")
     text = src.read_text(encoding="utf-8")

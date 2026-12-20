@@ -55,9 +55,12 @@ class PilotStore(context: Context) {
         get() = prefs.getString("selected_agent", "codex") ?: "codex"
         set(value) = prefs.edit().putString("selected_agent", value).apply()
 
+    // B2: Screenshots are NEVER sticky/default-on; every attachment requires explicit per-message preview.
     var attachScreenshot: Boolean
-        get() = prefs.getBoolean("attach_screenshot", true)
-        set(value) = prefs.edit().putBoolean("attach_screenshot", value).apply()
+        get() = false
+        set(_) {
+            prefs.edit().remove("attach_screenshot").apply()
+        }
 
     var voiceAutoSend: Boolean
         get() = prefs.getBoolean("voice_auto_send", false)

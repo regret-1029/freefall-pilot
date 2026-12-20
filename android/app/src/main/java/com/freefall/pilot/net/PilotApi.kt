@@ -131,6 +131,9 @@ class PilotApi(private val store: PilotStore) {
                     frameSeq = b.optInt("frame_seq", 0),
                     viewportHwnd = vpHwnd,
                     viewportTitle = b.optString("viewport_title", "整块电脑屏幕").ifBlank { "整块电脑屏幕" },
+                    viewportScope = b.optString("viewport_scope", "full_screen"),
+                    viewportStatus = b.optString("viewport_status", "ok"),
+                    viewportError = b.optString("viewport_error").takeIf { it.isNotBlank() && it != "null" },
                     watchActive = b.optBoolean("watch_active", false),
                 )
                 val agents = parseAgents(obj.optJSONArray("agents"))
@@ -144,6 +147,7 @@ class PilotApi(private val store: PilotStore) {
                     PilotStatus(
                         deviceName = pcName,
                         pinConfigured = obj.optBoolean("pin_configured"),
+                        estopLocked = obj.optBoolean("estop_locked", false),
                         publicTunnelMode = obj.optBoolean("public_tunnel_mode"),
                         highRiskBlocked = obj.optBoolean("high_risk_blocked"),
                         brain = brain,
@@ -174,30 +178,74 @@ class PilotApi(private val store: PilotStore) {
         if (act == "focused") "已置顶 $name" else "正在唤醒 $name"
     }
 
+    suspend fun stagePreviewFrame(): ApiResult<StagedAttachment> = withContext(Dispatchers.IO) {
+        val staged = postJson("/api/v1/attachments/frame", JSONObject()) { obj ->
+            Triple(
+                obj.optString("frame_token"),
+                obj.optInt("frame_seq", 0),
+                obj.optString("scope_label", "当前画面"),
+            )
+        }
+        if (!staged.ok || staged.data == null) {
+            return@withContext ApiResult(false, staged.code, message = staged.message.ifBlank { "无法预览当前画面" })
+        }
+        val (token, seq, scopeLabel) = staged.data
+        val bmp = runCatching {
+            client.newCall(reqBuilder("/api/v1/attachments/frame/$token.jpg").get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else resp.body?.bytes()?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            }
+        }.getOrNull()
+        ApiResult(true, staged.code, StagedAttachment(token, seq, scopeLabel, bmp), message = "已固定预览帧 #$seq")
+    }
+
     suspend fun submitTask(
         agent: String,
         text: String,
-        attachScreenshot: Boolean,
+        stagedAttachment: StagedAttachment?,
         autoSend: Boolean,
-    ): ApiResult<Int> {
+        requestId: String?,
+    ): ApiResult<TaskItem> {
         val body = JSONObject()
             .put("agent", agent)
             .put("text", text)
-            .put("attach_screenshot", attachScreenshot)
+            .put("attach_screenshot", stagedAttachment != null)
             .put("auto_send", autoSend)
+        if (stagedAttachment != null) {
+            body.put("attachment_frame_token", stagedAttachment.token)
+            body.put("attachment_frame_seq", stagedAttachment.seq)
+        }
+        if (!requestId.isNullOrBlank()) {
+            body.put("request_id", requestId)
+        }
         return postJson("/api/v1/tasks", body) { obj ->
-            obj.optJSONObject("task")?.optInt("local_id") ?: 0
+            parseTaskObject(obj.optJSONObject("task") ?: JSONObject())
         }
     }
 
-    suspend fun replyTask(localId: Int, answer: String, attachScreenshot: Boolean): ApiResult<Int> {
+    suspend fun replyTask(
+        localId: Int,
+        answer: String,
+        stagedAttachment: StagedAttachment?,
+        requestId: String?,
+    ): ApiResult<TaskItem> {
         val body = JSONObject()
             .put("answer", answer)
-            .put("attach_screenshot", attachScreenshot)
+            .put("attach_screenshot", stagedAttachment != null)
+        if (stagedAttachment != null) {
+            body.put("attachment_frame_token", stagedAttachment.token)
+            body.put("attachment_frame_seq", stagedAttachment.seq)
+        }
+        if (!requestId.isNullOrBlank()) {
+            body.put("request_id", requestId)
+        }
         return postJson("/api/v1/tasks/$localId/reply", body) { obj ->
-            obj.optInt("new_local_id", 0)
+            parseTaskObject(obj.optJSONObject("task") ?: JSONObject())
         }
     }
+
+    suspend fun resumeControl(): ApiResult<Boolean> =
+        postJson("/api/v1/resume", JSONObject()) { true }
 
     suspend fun submitCommand(text: String): ApiResult<String> {
         val body = JSONObject().put("text", text)
@@ -226,7 +274,11 @@ class PilotApi(private val store: PilotStore) {
 
     suspend fun switchCodexSandbox(sandbox: String): ApiResult<String> =
         postJson("/api/v1/codex/sandbox", JSONObject().put("sandbox", sandbox)) {
-            if (sandbox == "danger-full-access") "已开启 GPT 完全控制电脑模式" else "GPT 已切回安全模式"
+            when (sandbox) {
+                "read-only" -> "GPT 已切至只读模式（仅查不改）"
+                "danger-full-access" -> "已开启 GPT 完全控制电脑模式"
+                else -> "GPT 已切回工作区安全模式"
+            }
         }
 
     suspend fun sendTouchInput(
@@ -318,7 +370,7 @@ class PilotApi(private val store: PilotStore) {
         }.getOrElse { ApiResult(false, 0, message = "上传失败：${it.message}") }
     }
 
-    suspend fun emergencyStop(): ApiResult<String> = withContext(Dispatchers.IO) {
+    suspend fun emergencyStop(): ApiResult<StopReceipt> = withContext(Dispatchers.IO) {
         val base = store.baseUrl.trimEnd('/')
         if (base.isBlank()) return@withContext ApiResult(false, 0, message = "未配对")
         val builder = Request.Builder()
@@ -332,14 +384,43 @@ class PilotApi(private val store: PilotStore) {
         runCatching {
             client.newCall(builder.build()).execute().use { resp ->
                 val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
-                if (!resp.isSuccessful) {
-                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "急停失败")
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(
+                        false,
+                        resp.code,
+                        message = obj?.optString("detail") ?: "尚未确认急停生效，请检查连接和电脑状态",
+                    )
                 }
-                val via = obj?.optString("via", "ok") ?: "ok"
-                val ms = obj?.optInt("elapsed_ms", 0) ?: 0
-                ApiResult(true, resp.code, data = "$via (${ms}ms)", message = "已紧急刹停全部操作（耗时 ${ms} 毫秒）")
+                val via = obj.optString("via", "ok")
+                val ms = obj.optInt("elapsed_ms", 0)
+                val localBlocked = obj.optBoolean("local_blocked", true)
+                val stopStatus = obj.optString("stop_status", if (obj.optBoolean("ok")) "confirmed" else "partial")
+                val tasksArr = obj.optJSONArray("tasks")
+                var unconfirmedCount = 0
+                if (tasksArr != null) {
+                    for (i in 0 until tasksArr.length()) {
+                        val st = tasksArr.optJSONObject(i)?.optString("status").orEmpty()
+                        if (st == "stale_unknown" || st == "unconfirmed_external") unconfirmedCount++
+                    }
+                }
+                val receipt = StopReceipt(
+                    ok = obj.optBoolean("ok", stopStatus == "confirmed"),
+                    localBlocked = localBlocked,
+                    stopStatus = stopStatus,
+                    via = via,
+                    elapsedMs = ms,
+                    unconfirmedCount = unconfirmedCount,
+                )
+                val msg = when (stopStatus) {
+                    "confirmed" -> "已确认急停生效（${ms}ms），点击「恢复控制」可重新操作"
+                    "partial" -> "本机已停止输入，但仍有外部任务需核查（请点右上历史查看）"
+                    else -> "尚未确认急停生效，请检查连接和电脑状态"
+                }
+                ApiResult(receipt.ok, resp.code, data = receipt, message = msg)
             }
-        }.getOrElse { ApiResult(false, 0, message = "急停请求失败：${it.message}") }
+        }.getOrElse {
+            ApiResult(false, 0, message = "急停请求超时或失败，请检查连接和电脑状态：${it.message}")
+        }
     }
 
     suspend fun transcribeWav(wavBytes: ByteArray): ApiResult<String> = withContext(Dispatchers.IO) {
@@ -517,6 +598,7 @@ class PilotApi(private val store: PilotStore) {
             ConfirmItem(
                 confirmId = o.optString("confirm_id"),
                 kind = o.optString("kind"),
+                localTaskId = if (o.isNull("local_task_id")) null else o.optInt("local_task_id"),
                 summary = o.optString("summary"),
                 status = o.optString("status"),
                 expiresAt = o.optDouble("expires_at"),
@@ -525,29 +607,30 @@ class PilotApi(private val store: PilotStore) {
         }
     }
 
+    private fun parseTaskObject(o: JSONObject): TaskItem {
+        val notesArr = o.optJSONArray("notes")
+        val notes = if (notesArr != null) (0 until notesArr.length()).map { notesArr.optString(it) } else emptyList()
+        return TaskItem(
+            localId = o.optInt("local_id"),
+            agent = o.optString("agent", "freefall"),
+            sessionId = o.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
+            source = o.optString("source", "pilot"),
+            parentLocalId = if (o.isNull("parent_local_id")) null else o.optInt("parent_local_id"),
+            text = o.optString("text"),
+            mode = o.optString("mode"),
+            state = o.optString("state"),
+            outcome = o.optString("outcome").takeIf { it.isNotBlank() && it != "null" },
+            question = o.optString("question").takeIf { it.isNotBlank() && it != "null" },
+            reply = o.optString("reply").takeIf { it.isNotBlank() && it != "null" },
+            notes = notes,
+            answer = o.optString("answer").takeIf { it.isNotBlank() && it != "null" },
+            staleReason = o.optString("stale_reason").takeIf { it.isNotBlank() && it != "null" },
+            createdTs = o.optString("created_ts", ""),
+        )
+    }
+
     private fun parseTasks(arr: JSONArray?): List<TaskItem> {
         if (arr == null) return emptyList()
-        return (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            val notesArr = o.optJSONArray("notes")
-            val notes = if (notesArr != null) (0 until notesArr.length()).map { notesArr.optString(it) } else emptyList()
-            TaskItem(
-                localId = o.optInt("local_id"),
-                agent = o.optString("agent", "freefall"),
-                sessionId = o.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
-                source = o.optString("source", "pilot"),
-                parentLocalId = if (o.isNull("parent_local_id")) null else o.optInt("parent_local_id"),
-                text = o.optString("text"),
-                mode = o.optString("mode"),
-                state = o.optString("state"),
-                outcome = o.optString("outcome").takeIf { it.isNotBlank() && it != "null" },
-                question = o.optString("question").takeIf { it.isNotBlank() && it != "null" },
-                reply = o.optString("reply").takeIf { it.isNotBlank() && it != "null" },
-                notes = notes,
-                answer = o.optString("answer").takeIf { it.isNotBlank() && it != "null" },
-                staleReason = o.optString("stale_reason").takeIf { it.isNotBlank() && it != "null" },
-                createdTs = o.optString("created_ts", ""),
-            )
-        }
+        return (0 until arr.length()).map { i -> parseTaskObject(arr.getJSONObject(i)) }
     }
 }

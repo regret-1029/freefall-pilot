@@ -19,9 +19,14 @@ import httpx
 
 from .brain_client import BrainSupervisor, EventBus
 from .config import PilotConfig
-from .desktop_actions import try_instant_desktop_action, wrap_antigravity_prompt
+from .desktop_actions import (
+    detect_instant_desktop_action,
+    execute_instant_desktop_action,
+    wrap_antigravity_prompt,
+)
 from .ledger import Ledger
 from .power import PowerKeepAwake
+from .stop_gate import ControlLockedError, StopGate
 from .wake import WakeManager
 
 logger = logging.getLogger("pilot.agents")
@@ -120,6 +125,7 @@ class AgentRouter:
         wake: WakeManager,
         power: PowerKeepAwake,
         notify_callback: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None,
+        stop_gate: StopGate | None = None,
     ) -> None:
         self.cfg = cfg
         self.ledger = ledger
@@ -128,6 +134,7 @@ class AgentRouter:
         self.wake = wake
         self.power = power
         self.notify_callback = notify_callback
+        self.stop_gate = stop_gate or brain.stop_gate
         self._running_procs: dict[int, asyncio.subprocess.Process] = {}
         self._running_tasks: dict[int, asyncio.Task[Any]] = {}
         self.codex_sandbox: str = cfg.codex_sandbox if cfg.codex_sandbox in ("read-only", "workspace-write") else "workspace-write"
@@ -236,52 +243,29 @@ class AgentRouter:
         mode: str | None = None,
         provider: str | None = None,
         attach_screenshot: bool = False,
+        attachment_jpeg: bytes | None = None,
         auto_send: bool = True,
         parent_local_id: int | None = None,
         resume_session_id: str | None = None,
+        parent_mode: str | None = None,
         actor: str = "mobile",
         source_ip: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("任务内容不能为空")
 
+        if request_id:
+            existing = self.ledger.find_by_request_id(actor, request_id)
+            if existing is not None:
+                return existing
+
+        gen = self.stop_gate.snapshot()
         aid = (agent or self.cfg.default_agent or "codex").strip().lower()
 
-        # Instant 0.1s real-Windows-desktop fast-path for unambiguous open-website / open-app / search
-        if parent_local_id is None and resume_session_id is None and aid in ("antigravity", "codex", "freefall"):
-            fast = await asyncio.to_thread(
-                try_instant_desktop_action,
-                cleaned,
-                launcher_dir=Path(self.cfg.launcher_dir),
-                execute=True,
-            )
-            if fast is not None:
-                rec = self.ledger.create_task(
-                    cleaned,
-                    agent=aid,
-                    mode="极速直达",
-                    provider=f"desktop:{fast['kind']}",
-                    state="done",
-                )
-                rec = self.ledger.update_task(
-                    rec["local_id"],
-                    outcome="completed",
-                    reply=fast["reply"],
-                ) or rec
-                self.ledger.audit(
-                    actor=actor,
-                    action="instant_desktop",
-                    target=cleaned,
-                    risk="low",
-                    outcome="ok",
-                    source_ip=source_ip,
-                    detail=fast,
-                )
-                self.bus.publish("task.completed", local_id=rec["local_id"], agent=aid, reply=fast["reply"])
-                await self._notify("已直接在电脑打开", fast["reply"], {"local_id": rec["local_id"], "kind": "completed"})
-                return rec
-
+        # B1: Evaluate effective permissions FIRST — NEVER allow fast-path desktop execution
+        # during Freefall dry-run/guide or Codex read-only/workspace-write!
         if aid == "freefall":
             return await self.brain.submit_task(
                 cleaned,
@@ -290,16 +274,80 @@ class AgentRouter:
                 parent_local_id=parent_local_id,
                 actor=actor,
                 source_ip=source_ip,
+                request_id=request_id,
             )
+
         if aid == "codex":
             return await self._submit_codex(
                 cleaned,
                 attach_screenshot=attach_screenshot,
+                attachment_jpeg=attachment_jpeg,
                 parent_local_id=parent_local_id,
                 resume_session_id=resume_session_id,
+                parent_mode=parent_mode,
                 actor=actor,
                 source_ip=source_ip,
+                generation=gen,
+                request_id=request_id,
             )
+
+        # Fast-path desktop open ONLY allowed for Antigravity (explicit desktop-control agent)
+        if parent_local_id is None and resume_session_id is None and aid == "antigravity":
+            plan = await asyncio.to_thread(
+                detect_instant_desktop_action,
+                cleaned,
+                launcher_dir=Path(self.cfg.launcher_dir),
+            )
+            if plan is not None:
+                rec = self.ledger.create_task(
+                    cleaned,
+                    agent=aid,
+                    mode="极速直达",
+                    provider=f"desktop:{plan['kind']}",
+                    state="active",
+                    actor=actor,
+                    request_id=request_id,
+                )
+                committed = await asyncio.to_thread(
+                    execute_instant_desktop_action,
+                    plan,
+                    stop_gate=self.stop_gate,
+                    generation=gen,
+                )
+                if not committed:
+                    rec = self.ledger.update_task(
+                        rec["local_id"],
+                        state="stopped",
+                        outcome="stopped",
+                        reply="急停已拦截，未启动浏览器或软件",
+                    ) or rec
+                    self.bus.publish("task.stopped", local_id=rec["local_id"], agent=aid, state="stopped", outcome="stopped")
+                    return rec
+                rec = self.ledger.update_task(
+                    rec["local_id"],
+                    state="done",
+                    outcome="launch_requested",
+                    reply=plan["reply"],
+                ) or rec
+                self.ledger.audit(
+                    actor=actor,
+                    action="instant_desktop",
+                    target=cleaned,
+                    risk="low",
+                    outcome="launch_requested",
+                    source_ip=source_ip,
+                    detail={"kind": plan["kind"], "title": plan["title"]},
+                )
+                self.bus.publish(
+                    "task.relayed",
+                    local_id=rec["local_id"],
+                    agent=aid,
+                    state="done",
+                    outcome="launch_requested",
+                    reply=plan["reply"],
+                )
+                return rec
+
         if aid == "antigravity":
             return await self._submit_antigravity(
                 cleaned,
@@ -307,6 +355,8 @@ class AgentRouter:
                 parent_local_id=parent_local_id,
                 actor=actor,
                 source_ip=source_ip,
+                generation=gen,
+                request_id=request_id,
             )
         if aid in ("dsh", "workbuddy", "doubao"):
             return await self._submit_gui_relay(
@@ -315,6 +365,8 @@ class AgentRouter:
                 auto_send=auto_send,
                 actor=actor,
                 source_ip=source_ip,
+                generation=gen,
+                request_id=request_id,
             )
         raise ValueError(f"不支持的智能体：{aid}")
 
@@ -324,8 +376,10 @@ class AgentRouter:
         reply_text: str,
         *,
         attach_screenshot: bool = False,
+        attachment_jpeg: bytes | None = None,
         actor: str = "mobile",
         source_ip: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         orig = self.ledger.get_task(local_id)
         if orig is None:
@@ -334,20 +388,36 @@ class AgentRouter:
         if not cleaned:
             raise ValueError("回复内容不能为空")
 
+        if request_id:
+            existing = self.ledger.find_by_request_id(actor, request_id)
+            if existing is not None:
+                return existing
+
         aid = orig.get("agent") or "freefall"
         if aid == "freefall":
-            return await self.brain.answer_task(local_id, cleaned, actor=actor, source_ip=source_ip)
+            return await self.brain.answer_task(
+                local_id,
+                cleaned,
+                actor=actor,
+                source_ip=source_ip,
+                request_id=request_id,
+            )
 
-        self.ledger.update_task(local_id, answer=cleaned)
-        return await self.submit(
+        # C2: Submit child task FIRST; ONLY record `answer` on parent after child is accepted!
+        new_rec = await self.submit(
             aid,
             cleaned,
             attach_screenshot=attach_screenshot,
+            attachment_jpeg=attachment_jpeg,
             parent_local_id=local_id,
             resume_session_id=orig.get("session_id"),
+            parent_mode=orig.get("mode"),
             actor=actor,
             source_ip=source_ip,
+            request_id=request_id,
         )
+        self.ledger.update_task(local_id, answer=cleaned)
+        return new_rec
 
     # -- Codex Adapter ------------------------------------------------------
 
@@ -356,81 +426,119 @@ class AgentRouter:
         text: str,
         *,
         attach_screenshot: bool,
+        attachment_jpeg: bytes | None,
         parent_local_id: int | None,
         resume_session_id: str | None,
+        parent_mode: str | None,
         actor: str,
         source_ip: str | None,
+        generation: int,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         exe = discover_codex_bin(self.cfg.codex_bin)
         if exe is None:
             raise RuntimeError("未找到本机 codex.exe，请先安装并登录 ChatGPT / Codex")
 
-        rec = self.ledger.create_task(
-            text,
-            agent="codex",
-            session_id=resume_session_id,
-            mode=self.codex_sandbox,
-            provider="chatgpt:codex-cli",
-            parent_local_id=parent_local_id,
-            state="active",
-        )
-        local_id = rec["local_id"]
-        self.power.acquire(f"codex-{local_id}")
-        self.ledger.audit(
-            actor=actor,
-            action="agent_submit",
-            target=text,
-            risk="medium" if self.codex_sandbox == "danger-full-access" else "low",
-            outcome="started",
-            source_ip=source_ip,
-            detail={"agent": "codex", "local_id": local_id, "resume": bool(resume_session_id), "screenshot": attach_screenshot},
-        )
-        self.bus.publish(
-            "task.created",
-            local_id=local_id,
-            agent="codex",
-            source="pilot",
-            parent_local_id=parent_local_id,
-            text=text,
-            mode=self.codex_sandbox,
-        )
+        # Snapshot sandbox mode at submission time so later global changes never escalate this task
+        sandbox = self.codex_sandbox
+        if sandbox not in ("read-only", "workspace-write", "danger-full-access"):
+            sandbox = "workspace-write"
 
-        # Optionally write latest screen frame to a temp file for `codex exec -i`
+        # B1: Refuse silent fallback to Path.home() when agent_workdir is missing or invalid!
+        wd_raw = (self.cfg.agent_workdir or "").strip()
+        if not wd_raw:
+            raise ValueError("未配置项目工作目录（agent_workdir），请先在配置中指定有效目录")
+        workdir = Path(wd_raw)
+        if not workdir.exists() or not workdir.is_dir():
+            raise ValueError(f"工作目录不存在：{workdir}，请先在配置中重新指定有效目录")
+
+        # B1: Verify resume never silently weakens sandbox isolation
+        if resume_session_id:
+            pm = (parent_mode or "").strip().lower()
+            if sandbox == "read-only" and pm != "read-only":
+                raise PermissionError("当前为只读模式，禁止续聊非只读历史会话，请新建只读对话")
+            if sandbox == "workspace-write" and pm == "danger-full-access":
+                raise PermissionError("原会话为全权限模式，当前安全模式禁止直接续聊，请新建安全模式对话")
+
+        # B2: Explicit previewed screenshot ONLY (never silently grab latest_frame!)
         img_tmp: Path | None = None
         if attach_screenshot:
-            frame = self.brain.latest_frame or await self.brain.push_single_frame()
-            if frame is not None:
-                fd, p = tempfile.mkstemp(prefix="pilot_screen_", suffix=".jpg")
-                os.close(fd)
-                img_tmp = Path(p)
-                img_tmp.write_bytes(frame.jpeg)
+            if not attachment_jpeg:
+                raise ValueError("附带截图前请先在界面预览并确认要发送的画面帧")
+            fd, p = tempfile.mkstemp(prefix="pilot_screen_", suffix=".jpg")
+            os.close(fd)
+            img_tmp = Path(p)
+            img_tmp.write_bytes(attachment_jpeg)
 
-        workdir = Path(self.cfg.agent_workdir)
-        if not workdir.exists():
-            workdir = Path.home()
+        try:
+            if not self.stop_gate.is_valid(generation):
+                raise ControlLockedError("急停已拦截 Codex 启动")
 
-        if resume_session_id:
-            cmd = [str(exe), "exec", "resume", resume_session_id, "--json", "--skip-git-repo-check"]
-            if self.codex_sandbox == "danger-full-access":
-                cmd.extend(["-c", 'approval_policy="never"'])
+            if resume_session_id:
+                cmd = [str(exe), "exec", "resume", resume_session_id, "--json", "--skip-git-repo-check"]
+                if sandbox == "read-only":
+                    cmd.extend(["-c", 'sandbox_mode="read-only"'])
+                elif sandbox == "danger-full-access":
+                    cmd.extend(["-c", 'approval_policy="never"'])
+                else:
+                    cmd.extend(["-c", 'sandbox_mode="workspace-write"', "-c", 'approvals_reviewer="auto_review"'])
+                if img_tmp is not None:
+                    cmd.extend(["-i", str(img_tmp)])
+                cmd.append(text)
             else:
-                cmd.extend(["-c", 'approvals_reviewer="auto_review"'])
-            if img_tmp is not None:
-                cmd.extend(["-i", str(img_tmp)])
-            cmd.append(text)
-        else:
-            cmd = [str(exe), "exec", "--json", "--skip-git-repo-check", "-C", str(workdir)]
-            if self.codex_sandbox == "danger-full-access":
-                cmd.extend(["-s", "danger-full-access", "-c", 'approval_policy="never"'])
-            else:
-                cmd.append("--approve-for-me")
-            if img_tmp is not None:
-                cmd.extend(["-i", str(img_tmp)])
-            cmd.append(text)
+                cmd = [str(exe), "exec", "--json", "--skip-git-repo-check", "-C", str(workdir)]
+                if sandbox == "read-only":
+                    # NEVER pass --approve-for-me in read-only (codex-cli maps --approve-for-me to workspace-write!)
+                    cmd.extend(["-s", "read-only"])
+                elif sandbox == "danger-full-access":
+                    cmd.extend(["-s", "danger-full-access", "-c", 'approval_policy="never"'])
+                else:
+                    cmd.extend(["-s", "workspace-write", "--approve-for-me"])
+                if img_tmp is not None:
+                    cmd.extend(["-i", str(img_tmp)])
+                cmd.append(text)
 
-        task = asyncio.create_task(self._run_codex_proc(local_id, cmd, img_tmp), name=f"codex-{local_id}")
-        self._running_tasks[local_id] = task
-        return rec
+            rec = self.ledger.create_task(
+                text,
+                agent="codex",
+                session_id=resume_session_id,
+                mode=sandbox,
+                provider="chatgpt:codex-cli",
+                parent_local_id=parent_local_id,
+                state="active",
+                actor=actor,
+                request_id=request_id,
+            )
+            local_id = rec["local_id"]
+            self.power.acquire(f"codex-{local_id}")
+            self.ledger.audit(
+                actor=actor,
+                action="agent_submit",
+                target=text,
+                risk="medium" if sandbox == "danger-full-access" else "low",
+                outcome="started",
+                source_ip=source_ip,
+                detail={"agent": "codex", "local_id": local_id, "sandbox": sandbox, "resume": bool(resume_session_id), "screenshot": bool(img_tmp)},
+            )
+            self.bus.publish(
+                "task.created",
+                local_id=local_id,
+                agent="codex",
+                source="pilot",
+                parent_local_id=parent_local_id,
+                text=text,
+                mode=sandbox,
+            )
+            task = asyncio.create_task(self._run_codex_proc(local_id, cmd, img_tmp), name=f"codex-{local_id}")
+            self._running_tasks[local_id] = task
+            img_tmp = None  # ownership transferred to _run_codex_proc finally block
+            return rec
+        finally:
+            if img_tmp is not None:
+                try:
+                    img_tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     async def _run_codex_proc(self, local_id: int, cmd: list[str], img_tmp: Path | None) -> None:
         final_messages: list[str] = []
@@ -488,7 +596,7 @@ class AgentRouter:
             if proc.stderr:
                 stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
             cur = self.ledger.get_task(local_id)
-            if cur and cur["state"] == "stopped":
+            if cur and cur["state"] in ("stopped", "stale_unknown"):
                 return
 
             reply_text = "\n\n".join(final_messages).strip()
@@ -498,11 +606,18 @@ class AgentRouter:
                     session_id=thread_id,
                     state="done",
                     outcome="completed",
-                    reply=reply_text or "(已完成，无文本回复)",
+                    reply=reply_text or "(已收到空回复)",
                     notes=notes[-12:],
                 )
-                self.bus.publish("task.completed", local_id=local_id, agent="codex", reply=reply_text[:400])
-                await self._notify("GPT / Codex · 本轮已完成", (reply_text or "任务完成")[:140], {"local_id": local_id, "kind": "completed"})
+                self.bus.publish(
+                    "task.completed",
+                    local_id=local_id,
+                    agent="codex",
+                    state="done",
+                    outcome="completed",
+                    reply=reply_text[:400],
+                )
+                await self._notify("GPT / Codex · 已收到回复", (reply_text or "点开查看回复")[:140], {"local_id": local_id, "kind": "completed"})
             else:
                 json_errs = [n.removeprefix("error: ").strip() for n in notes if n.startswith("error: ")]
                 err_note = json_errs[-1] if json_errs else (stderr_txt[-300:] if stderr_txt else f"codex exited with code {rc}")
@@ -516,8 +631,16 @@ class AgentRouter:
                     reply=reply_text or err_note,
                     notes=notes[-12:],
                 )
-                self.bus.publish("task.stopped", local_id=local_id, agent="codex", error=err_note)
-                await self._notify("GPT / Codex · 执行失败", err_note[:140], {"local_id": local_id, "kind": "stopped"})
+                self.bus.publish(
+                    "task.failed",
+                    local_id=local_id,
+                    agent="codex",
+                    state="failed",
+                    outcome="error",
+                    error=err_note,
+                    reply=reply_text or err_note,
+                )
+                await self._notify("GPT / Codex · 执行失败", err_note[:140], {"local_id": local_id, "kind": "failed"})
         except asyncio.CancelledError:
             self.ledger.update_task(local_id, state="stopped", outcome="stopped")
             raise
@@ -544,6 +667,8 @@ class AgentRouter:
         parent_local_id: int | None,
         actor: str,
         source_ip: str | None,
+        generation: int,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         mode, info = self._antigravity_transport()
         if mode == "conversation_api":
@@ -610,7 +735,15 @@ class AgentRouter:
             return rec
 
         # Fallback: foreground-verified safe window dispatch (never misfires into WeChat)
-        return await self._submit_gui_relay("antigravity", text, auto_send=auto_send, actor=actor, source_ip=source_ip)
+        return await self._submit_gui_relay(
+            "antigravity",
+            text,
+            auto_send=auto_send,
+            actor=actor,
+            source_ip=source_ip,
+            generation=generation,
+            request_id=request_id,
+        )
 
     @staticmethod
     def _read_antigravity_reply(cid: str) -> str:
@@ -672,6 +805,9 @@ class AgentRouter:
                         seen_running = True
                     # Wait until it actually ran OR at least 8s passed before accepting IDLE
                     if ("IDLE" in run_state or "DONE" in run_state) and (seen_running or time.monotonic() - started_t > 8.0):
+                        cur = self.ledger.get_task(local_id)
+                        if cur and cur["state"] in ("stopped", "stale_unknown"):
+                            return
                         reply_txt = self._read_antigravity_reply(cid) or summary or "Antigravity 本轮已处理完成，请在电脑画面查看"
                         self.ledger.update_task(
                             local_id,
@@ -679,11 +815,19 @@ class AgentRouter:
                             outcome="completed",
                             reply=reply_txt,
                         )
-                        self.bus.publish("task.completed", local_id=local_id, agent="antigravity", reply=reply_txt[:400])
-                        await self._notify("Antigravity · 已完成", reply_txt[:140], {"local_id": local_id, "kind": "completed"})
+                        self.bus.publish("task.completed", local_id=local_id, agent="antigravity", state="done", outcome="completed", reply=reply_txt[:400])
+                        await self._notify("Antigravity · 已收到回复", reply_txt[:140], {"local_id": local_id, "kind": "completed"})
                         return
         except asyncio.CancelledError:
-            self.ledger.update_task(local_id, state="stopped", outcome="stopped")
+            # Cancelling local polling NEVER proves remote Antigravity conversation stopped!
+            cur = self.ledger.get_task(local_id)
+            if cur and cur["state"] in ("active", "queued"):
+                self.ledger.update_task(
+                    local_id,
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="已停止本机轮询，但 Antigravity 远端会话无法自动撤回，请查看电脑核实",
+                )
             raise
         except Exception as exc:
             self.ledger.append_note(local_id, f"状态查询中断：{exc}")
@@ -691,7 +835,7 @@ class AgentRouter:
             self._running_tasks.pop(local_id, None)
 
     async def _run_agy_cli(self, local_id: int, exe: str, text: str) -> None:
-        workdir = Path(self.cfg.agent_workdir) if Path(self.cfg.agent_workdir).exists() else Path.home()
+        workdir = Path(self.cfg.agent_workdir) if (self.cfg.agent_workdir and Path(self.cfg.agent_workdir).exists()) else Path.cwd()
         try:
             proc = await asyncio.create_subprocess_exec(
                 exe, "run", "--mode", "accept-edits", wrap_antigravity_prompt(text),
@@ -703,6 +847,9 @@ class AgentRouter:
             )
             self._running_procs[local_id] = proc
             out_bytes, _ = await proc.communicate()
+            cur = self.ledger.get_task(local_id)
+            if cur and cur["state"] in ("stopped", "stale_unknown"):
+                return
             out = out_bytes.decode("utf-8", errors="replace").strip()
             rc = proc.returncode or 0
             self.ledger.update_task(
@@ -711,7 +858,13 @@ class AgentRouter:
                 outcome="completed" if rc == 0 else "error",
                 reply=out[-1500:] if out else f"agy exited {rc}",
             )
-            self.bus.publish("task.completed" if rc == 0 else "task.stopped", local_id=local_id, agent="antigravity")
+            self.bus.publish(
+                "task.completed" if rc == 0 else "task.failed",
+                local_id=local_id,
+                agent="antigravity",
+                state="done" if rc == 0 else "failed",
+                outcome="completed" if rc == 0 else "error",
+            )
         finally:
             self._running_procs.pop(local_id, None)
             self._running_tasks.pop(local_id, None)
@@ -726,20 +879,65 @@ class AgentRouter:
         auto_send: bool,
         actor: str,
         source_ip: str | None,
+        generation: int,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
-        res = await asyncio.to_thread(self.wake.relay_instruction, app_id, text, auto_send=auto_send)
-        ok = bool(res.get("ok"))
+        # Register task BEFORE spawning worker thread so E-Stop sees it immediately
         rec = self.ledger.create_task(
             text,
             agent=app_id,
             mode="核验窗口自动发送" if auto_send else "仅复制到剪贴板",
             provider=f"gui:{app_id}",
-            state="done" if ok else "failed",
+            state="active",
+            actor=actor,
+            request_id=request_id,
         )
+        local_id = rec["local_id"]
+        res = await asyncio.to_thread(
+            self.wake.relay_instruction,
+            app_id,
+            text,
+            auto_send=auto_send,
+            generation=generation,
+        )
+        aborted = bool(res.get("aborted"))
+        ok = bool(res.get("ok"))
+        pasted = bool(res.get("pasted"))
+        sent = bool(res.get("pasted_and_sent"))
+        copied = bool(res.get("clipboard_copied"))
+        reply_msg = str(res.get("message") or "")
+
+        if aborted:
+            state_val = "stopped"
+            outcome_val = "stopped"
+            evt_type = "task.stopped"
+            audit_out = "aborted_estop"
+        elif not ok:
+            state_val = "failed"
+            outcome_val = "error"
+            evt_type = "task.failed"
+            audit_out = "failed"
+        elif sent:
+            state_val = "done"
+            outcome_val = "sent_unconfirmed"
+            evt_type = "task.relayed"
+            audit_out = "sent_unconfirmed"
+        elif copied:
+            state_val = "done"
+            outcome_val = "copied"
+            evt_type = "task.relayed"
+            audit_out = "copied"
+        else:
+            state_val = "failed"
+            outcome_val = "error"
+            evt_type = "task.failed"
+            audit_out = "failed"
+
         rec = self.ledger.update_task(
-            rec["local_id"],
-            outcome="completed" if ok else "error",
-            reply=str(res.get("message") or ""),
+            local_id,
+            state=state_val,
+            outcome=outcome_val,
+            reply=reply_msg,
             notes=[],
         ) or rec
         self.ledger.audit(
@@ -747,34 +945,165 @@ class AgentRouter:
             action="gui_relay",
             target=f"{app_id}: {text[:200]}",
             risk="medium" if auto_send else "low",
-            outcome="ok" if ok else "failed",
+            outcome=audit_out,
             source_ip=source_ip,
+            detail={"pasted": pasted, "sent": sent, "aborted": aborted},
         )
-        self.bus.publish("task.completed" if ok else "task.stopped", local_id=rec["local_id"], agent=app_id, reply=rec.get("reply"))
+        self.bus.publish(
+            evt_type,
+            local_id=local_id,
+            agent=app_id,
+            state=state_val,
+            outcome=outcome_val,
+            reply=reply_msg,
+        )
         return rec
 
     # -- Unified Emergency Stop Across ALL Brains ---------------------------
 
     async def emergency_stop_all(self, *, actor: str = "mobile", source_ip: str | None = None) -> dict[str, Any]:
+        """Single authoritative global Emergency Stop.
+
+        1) Trips shared StopGate + increments generation + releases held inputs (<5ms).
+        2) Cancels ALL pending confirms across all kinds in SQLite.
+        3) Kills managed subprocesses and verifies exit; marks unconfirmable remote/external tasks stale_unknown.
+        4) Calls Freefall Brain stop without double-publishing `stop.result`.
+        5) Publishes ONE honest `stop.result` event with `local_blocked`, `stop_status`, and per-task receipts.
+        """
+        t0 = time.monotonic()
+        self.stop_gate.trip()
+        released = self.brain.executor.release_all()
+        local_block_ms = int((time.monotonic() - t0) * 1000)
+
+        # Cancel ALL pending confirms (freefall, command, mode, codex_sandbox) atomically
+        cancelled_confirms = self.ledger.cancel_all_pending_confirms(f"estop:{actor}")
+        for c in cancelled_confirms:
+            if c.get("kind") == "freefall":
+                self.brain._pending_confirm_ids.discard(c["confirm_id"])
+                if self.brain.connected and self.brain._ws is not None:
+                    try:
+                        await self.brain._ws_send_json("confirm.reply", confirm_id=c["confirm_id"], approved=False)
+                    except Exception:
+                        pass
+            self.bus.publish("confirm.resolved", confirm_id=c["confirm_id"], kind=c.get("kind"), status="cancelled")
+
+        t_ext0 = time.monotonic()
         killed_agents: list[int] = []
+        task_receipts: list[dict[str, Any]] = []
+        all_external_confirmed = True
+
+        # 1) Managed local subprocesses (codex / agy_cli)
         for lid, proc in list(self._running_procs.items()):
-            if proc.returncode is None and proc.pid:
+            rec = self.ledger.get_task(lid)
+            agent_name = (rec or {}).get("agent", "codex")
+            confirmed_dead = proc.returncode is not None
+            if not confirmed_dead and proc.pid:
                 _kill_pid_tree(proc.pid)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    confirmed_dead = True
+                except Exception:
+                    confirmed_dead = proc.returncode is not None
+            if confirmed_dead:
                 killed_agents.append(lid)
-            self.ledger.update_task(lid, state="stopped", outcome="stopped")
+                self.ledger.update_task(lid, state="stopped", outcome="stopped")
+                task_receipts.append({"local_id": lid, "agent": agent_name, "status": "stopped", "detail": "子进程已确认终止"})
+            else:
+                all_external_confirmed = False
+                self.ledger.update_task(
+                    lid,
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="已发送终止信号，但未能确认子进程完全退出，请检查电脑",
+                )
+                task_receipts.append({"local_id": lid, "agent": agent_name, "status": "stale_unknown", "detail": "未能确认子进程退出"})
             self._running_procs.pop(lid, None)
+
+        # 2) Cancel background polling tasks
         for lid, task in list(self._running_tasks.items()):
             if not task.done():
                 task.cancel()
             self._running_tasks.pop(lid, None)
+
+        # 3) Inspect any still-active non-freefall tasks (e.g., Antigravity remote ConversationService)
+        for active in self.ledger.list_active_pilot_tasks():
+            aid = active.get("agent") or "freefall"
+            if aid == "freefall":
+                continue
+            lid = active["local_id"]
+            if aid == "antigravity":
+                all_external_confirmed = False
+                self.ledger.update_task(
+                    lid,
+                    state="stale_unknown",
+                    outcome=None,
+                    stale_reason="已停止本机轮询，但 Antigravity 远端会话无法自动撤回，请在电脑核查",
+                )
+                task_receipts.append({
+                    "local_id": lid,
+                    "agent": "antigravity",
+                    "status": "unconfirmed_external",
+                    "detail": "Antigravity 远端会话无远程撤回接口，需在电脑核查",
+                })
+            elif aid in ("dsh", "workbuddy", "doubao"):
+                # In-flight relay thread will see tripped StopGate and mark itself stopped,
+                # record receipt as locally fenced
+                task_receipts.append({
+                    "local_id": lid,
+                    "agent": aid,
+                    "status": "stopped",
+                    "detail": "已通过本机代次锁拦截后续按键",
+                })
+
         # Drop Codex full-access back to workspace-write on emergency stop
         if self.codex_sandbox == "danger-full-access":
             self.codex_sandbox = "workspace-write"
 
-        ff_res = await self.brain.emergency_stop(actor=actor, source_ip=source_ip)
-        ff_res["stopped_agent_tasks"] = killed_agents
-        ff_res["codex_sandbox"] = self.codex_sandbox
-        return ff_res
+        # 4) Freefall Brain stop (suppress duplicate stop.result event; we publish once below)
+        ff_res = await self.brain.emergency_stop(
+            actor=actor,
+            source_ip=source_ip,
+            publish_event=False,
+            already_tripped=True,
+        )
+        confirm_ms = int((time.monotonic() - t_ext0) * 1000)
+        if not ff_res.get("brain_stop_confirmed", True):
+            all_external_confirmed = False
+        task_receipts.extend(ff_res.get("tasks") or [])
+
+        stop_status = "confirmed" if all_external_confirmed else "partial"
+        via = ff_res.get("via", "local_killswitch")
+        if stop_status != "confirmed" and via == "local_killswitch":
+            via = "local_only_unconfirmed"
+
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        merged = {
+            "ok": stop_status == "confirmed",
+            "local_blocked": True,
+            "stop_status": stop_status,
+            "estop_locked": self.stop_gate.is_stopped,
+            "generation": self.stop_gate.generation,
+            "via": via,
+            "local_block_ms": local_block_ms,
+            "confirm_ms": confirm_ms,
+            "elapsed_ms": elapsed_ms,
+            "released": released or ff_res.get("released") or [],
+            "mode": self.brain.mode,
+            "codex_sandbox": self.codex_sandbox,
+            "stopped_agent_tasks": killed_agents,
+            "tasks": task_receipts,
+        }
+        self.ledger.audit(
+            actor=actor,
+            action="emergency_stop",
+            target="all",
+            risk="high",
+            outcome=f"{stop_status}:{via}",
+            source_ip=source_ip,
+            detail=merged,
+        )
+        self.bus.publish("stop.result", **merged)
+        return merged
 
     async def _notify(self, title: str, message: str, meta: dict[str, Any]) -> None:
         if self.notify_callback:

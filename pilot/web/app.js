@@ -3,17 +3,40 @@
   const state = {
     tab: "task", // "task" | "cmd"
     agent: localStorage.getItem("pilot_agent") || "codex",
-    attachScreenshot: true,
+    stagedAttachment: null, // B2: explicit per-message previewed frame {token, seq, scope_label, preview_url}
     autoSendRelay: true,
     replyTargetId: null,
+    pendingRequestId: null,
     streaming: true,
     zoomed: false,
     status: null,
     tasks: [],
     confirms: [],
+    liveStackSig: "",
     sse: null,
     lastSeq: 0,
   };
+
+  function newReqId() {
+    return "web_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+  }
+
+  function outcomeLabel(t) {
+    const out = t.outcome || "";
+    if (out === "copied") return "已复制，尚未发送";
+    if (out === "sent_unconfirmed") return "已尝试发送，等待核实";
+    if (out === "launch_requested") return "已请求打开，请查看电脑";
+    if (out === "previewed") return "已演练，未操作电脑";
+    if (out === "needs_input") return "等待你回答";
+    if (out === "completed") return "已收到回复";
+    if (out === "stopped" || t.state === "stopped") return "任务已停止";
+    if (out === "error" || t.state === "failed") return "执行失败";
+    if (t.state === "stale_unknown") return "状态未知，请核查";
+    if (t.state === "active") return "执行中";
+    if (t.state === "queued") return "排队中";
+    if (t.state === "done") return "已结束（待核实）";
+    return t.state || "未知";
+  }
 
   function toast(msg, ms = 2600) {
     const el = $("toast");
@@ -30,15 +53,23 @@
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-      ...opts,
-    });
-    const text = await res.text();
-    let data = {};
-    try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-    return { status: res.status, ok: res.ok, data };
+    try {
+      const res = await fetch(path, {
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+      return { status: res.status, ok: res.ok, data };
+    } catch (err) {
+      return {
+        status: 0,
+        ok: false,
+        data: { detail: "网络中断，结果未确认（草稿已保留，重试不会重复派发）" },
+      };
+    }
   }
 
   function initTheme() {
@@ -155,7 +186,13 @@
     $("connDot").className = "dot " + (b.connected ? "ok" : "err");
     const suffix = s.high_risk_blocked ? " · 公网受限" : "";
     $("deviceTitle").textContent = `${s.device_name}${suffix}`;
-    $("screenBadge").textContent = `${ag?.short_name || state.agent} · ${b.mode || "dry-run"} · #${b.frame_seq || 0}`;
+    if (b.viewport_status === "paused_unavailable") {
+      state.stagedAttachment = null;
+      $("screenBadge").textContent = `画面已暂停 · ${b.viewport_error || "目标窗口不可用"}`;
+    } else {
+      const scopeTag = b.viewport_scope === "desktop_region" ? `桌面区域:${b.viewport_title || ""}` : (b.viewport_title || "整屏");
+      $("screenBadge").textContent = `${ag?.short_name || state.agent} · ${scopeTag} · ${b.mode || "dry-run"} · #${b.frame_seq || 0}`;
+    }
 
     const dl = $("deepLinks");
     dl.innerHTML = "";
@@ -175,7 +212,9 @@
       return;
     }
     if (state.replyTargetId) {
-      $("inputBox").placeholder = `追问任务 #${state.replyTargetId}（点右侧×取消）…`;
+      const parent = state.tasks.find((t) => t.local_id === state.replyTargetId);
+      const pAg = parent?.agent || "codex";
+      $("inputBox").placeholder = `续聊 ${pAg} 任务 #${state.replyTargetId}（点击×取消）…`;
       return;
     }
     const ag = currentAgentInfo();
@@ -184,32 +223,61 @@
 
   function renderAgentOpts() {
     const el = $("agentOpts");
-    const ag = currentAgentInfo();
+    const parent = state.replyTargetId ? state.tasks.find((t) => t.local_id === state.replyTargetId) : null;
+    const effectiveId = parent?.agent || state.agent;
+    const ag = (state.status?.agents || []).find((a) => a.id === effectiveId) || currentAgentInfo();
     const b = state.status?.brain || {};
     if (!ag || state.tab === "cmd") {
       el.innerHTML = "";
       return;
     }
+    const replyBanner = parent
+      ? `<button id="cancelReplyBtn" class="tool-chip active">续聊 ${esc(ag.short_name || effectiveId)} #${parent.local_id}${parent.session_id ? ` (${esc(parent.session_id.slice(-6))})` : ""} ×</button>`
+      : "";
 
     if (ag.id === "codex") {
-      const full = ag.sandbox === "danger-full-access";
+      const sb = ag.sandbox || "workspace-write";
+      const att = state.stagedAttachment;
       el.innerHTML = `
-        <button id="optShot" class="tool-chip ${state.attachScreenshot ? "active" : ""}">
-          ${state.attachScreenshot ? "✓ 附带当前屏幕截图" : "不附带截图"}
+        ${replyBanner}
+        <button id="optShot" class="tool-chip ${att ? "active" : ""}">
+          ${att ? `✓ 已选预览帧 #${att.seq}（点击移除）` : "📷 添加当前画面（默认不附图）"}
         </button>
-        <button id="optSandbox" class="tool-chip ${full ? "active" : ""}" style="${full ? "background:var(--amber);color:#111;border-color:var(--amber);" : ""}">
-          ${full ? "⚠ 全权限操控" : "安全沙箱 (workspace-write)"}
-        </button>
+        ${att ? `<img src="${esc(att.preview_url)}" alt="预览" style="height:28px;border-radius:6px;border:1px solid var(--line);" title="${esc(att.scope_label)}" />` : ""}
+        <button class="tool-chip ${sb === "read-only" ? "active" : ""}" data-sb="read-only">只读模式</button>
+        <button class="tool-chip ${sb === "workspace-write" ? "active" : ""}" data-sb="workspace-write">工作区安全</button>
+        <button class="tool-chip ${sb === "danger-full-access" ? "active" : ""}" data-sb="danger-full-access" style="${sb === "danger-full-access" ? "background:var(--amber);color:#111;border-color:var(--amber);" : ""}">⚠ 全权限</button>
       `;
-      $("optShot").onclick = () => { state.attachScreenshot = !state.attachScreenshot; renderAgentOpts(); };
-      $("optSandbox").onclick = async () => {
-        const next = full ? "workspace-write" : "danger-full-access";
-        const r = await api("/api/v1/codex/sandbox", { method: "POST", body: JSON.stringify({ sandbox: next }) });
-        if (r.status === 409) toast("开启全权限需在上方卡片确认");
-        else if (!r.ok) toast(r.data.detail || "切换失败");
-        else toast(`Codex 已切换为 ${next}`);
-        await refreshAll();
+      if ($("cancelReplyBtn")) {
+        $("cancelReplyBtn").onclick = () => { state.replyTargetId = null; state.pendingRequestId = null; renderAgentOpts(); updatePlaceholder(); };
+      }
+      $("optShot").onclick = async () => {
+        if (state.stagedAttachment) {
+          state.stagedAttachment = null;
+          renderAgentOpts();
+          return;
+        }
+        const r = await api("/api/v1/attachments/frame", { method: "POST" });
+        if (!r.ok) return toast(r.data.detail || "无法获取预览画面");
+        state.stagedAttachment = {
+          token: r.data.frame_token,
+          seq: r.data.frame_seq,
+          scope_label: r.data.scope_label,
+          preview_url: r.data.preview_url,
+        };
+        toast(`已固定预览帧 #${r.data.frame_seq}（${r.data.scope_label}）`);
+        renderAgentOpts();
       };
+      el.querySelectorAll("[data-sb]").forEach((btn) => {
+        btn.onclick = async () => {
+          const next = btn.getAttribute("data-sb");
+          const r = await api("/api/v1/codex/sandbox", { method: "POST", body: JSON.stringify({ sandbox: next }) });
+          if (r.status === 409) toast("开启全权限需在上方卡片确认");
+          else if (!r.ok) toast(r.data.detail || "切换失败");
+          else toast(`Codex 已切换为 ${next}`);
+          await refreshAll();
+        };
+      });
     } else if (ag.id === "freefall") {
       const m = b.mode || "dry-run";
       el.innerHTML = ["dry-run", "guide", "drive"].map((mode) => `
@@ -240,10 +308,52 @@
     }
   }
 
-  function renderLiveStack() {
+  function updateConfirmTimersOnly() {
+    const now = Date.now() / 1000;
+    for (const c of state.confirms) {
+      const el = document.querySelector(`[data-confirm-timer="${CSS.escape(c.confirm_id)}"]`);
+      if (el) {
+        const remain = Math.max(0, Math.ceil(c.expires_at - now));
+        el.textContent = `剩余 ${remain}s`;
+      }
+    }
+  }
+
+  function renderLiveStack(force = false) {
     const stack = $("liveStack");
+    const estopLocked = Boolean(state.status?.estop_locked);
+    const relevant = state.tasks.filter((t) =>
+      t.source === "pilot" && (t.state === "active" || t.state === "queued" || t.outcome === "needs_input" || t.state === "stale_unknown")
+    ).slice(0, 3);
+
+    // C2: Preserve input focus & typed PIN/answer text when live cards haven't structurally changed!
+    const sig = JSON.stringify({
+      locked: estopLocked,
+      c: state.confirms.map((x) => [x.confirm_id, x.status]),
+      t: relevant.map((x) => [x.local_id, x.state, x.outcome, Boolean(x.answer)]),
+    });
+    if (!force && sig === state.liveStackSig) {
+      updateConfirmTimersOnly();
+      return;
+    }
+    state.liveStackSig = sig;
+
     const cards = [];
     const pinRequired = Boolean(state.status?.pin_configured);
+
+    if (estopLocked) {
+      cards.push(`
+        <div class="live-card state-danger">
+          <div class="live-head">
+            <span class="live-badge">已急停锁定 · 本机输入已拦截</span>
+          </div>
+          <div class="live-body">当前已暂停所有新操作与键鼠注入。核查电脑状态后，可手动恢复为安全低权限控制。</div>
+          <div class="live-actions">
+            <button class="btn btn-approve" id="resumeControlBtn">恢复控制（安全低权限）</button>
+          </div>
+        </div>
+      `);
+    }
 
     for (const c of state.confirms) {
       const remain = Math.max(0, Math.ceil(c.expires_at - Date.now() / 1000));
@@ -253,14 +363,15 @@
         mode: "模式切换 · 开启 Drive 实操",
         codex_sandbox: "GPT/Codex · 开启全权限操控",
       };
+      const taskHint = c.local_task_id ? ` · 任务 #${c.local_task_id}` : (c.kind === "freefall" ? " · 归属待核对" : "");
       cards.push(`
         <div class="live-card state-amber" data-confirm-id="${esc(c.confirm_id)}">
           <div class="live-head">
-            <span class="live-badge">${esc(titleMap[c.kind] || "需要确认")}</span>
-            <span class="live-timer">剩余 ${remain}s</span>
+            <span class="live-badge">${esc((titleMap[c.kind] || "需要确认") + taskHint)}</span>
+            <span class="live-timer" data-confirm-timer="${esc(c.confirm_id)}">剩余 ${remain}s</span>
           </div>
           <div class="live-body">${esc(c.summary)}</div>
-          ${pinRequired ? `<div class="pin-row"><input type="password" inputmode="numeric" class="dark-input pin-input" placeholder="输入确认 PIN（拒绝无需 PIN）" /></div>` : ""}
+          ${pinRequired ? `<div class="pin-row"><input type="password" inputmode="numeric" autocomplete="off" class="dark-input pin-input" placeholder="输入确认 PIN（拒绝无需 PIN）" /></div>` : ""}
           <div class="live-actions">
             <button class="btn btn-approve" data-act="approve" data-cid="${esc(c.confirm_id)}">批准执行</button>
             <button class="btn btn-reject" data-act="reject" data-cid="${esc(c.confirm_id)}">拒绝</button>
@@ -269,17 +380,13 @@
       `);
     }
 
-    const relevant = state.tasks.filter((t) =>
-      t.source === "pilot" && (t.state === "active" || t.state === "queued" || t.outcome === "needs_input" || t.state === "stale_unknown")
-    ).slice(0, 3);
-
     for (const t of relevant) {
       const agLabel = t.agent || "freefall";
       if (t.outcome === "needs_input" && !t.answer) {
         cards.push(`
           <div class="live-card state-amber">
             <div class="live-head">
-              <span class="live-badge">${esc(agLabel)} · 需要你回答</span>
+              <span class="live-badge">${esc(agLabel)} · 等待你回答</span>
               <span class="live-timer">#${t.local_id}</span>
             </div>
             <div class="live-body">${esc(t.question || t.text)}</div>
@@ -315,6 +422,14 @@
     }
 
     stack.innerHTML = cards.join("");
+    const resumeBtn = $("resumeControlBtn");
+    if (resumeBtn) {
+      resumeBtn.onclick = async () => {
+        const r = await api("/api/v1/resume", { method: "POST" });
+        toast(r.ok ? "已恢复安全低权限控制" : (r.data.detail || "恢复失败"));
+        await refreshAll();
+      };
+    }
     stack.querySelectorAll("[data-act='approve'],[data-act='reject']").forEach((btn) => {
       btn.onclick = async () => {
         const cid = btn.getAttribute("data-cid");
@@ -322,6 +437,7 @@
         const card = btn.closest(".live-card");
         const pinEl = card ? card.querySelector(".pin-input") : null;
         const pin = pinEl ? pinEl.value : undefined;
+        if (pinEl) pinEl.value = "";
         const r = await api(`/api/v1/confirm/${encodeURIComponent(cid)}`, {
           method: "POST",
           body: JSON.stringify({ approved, pin }),
@@ -337,11 +453,19 @@
         const inp = stack.querySelector(`.ans-input[data-tid='${tid}']`);
         const ans = inp ? inp.value.trim() : "";
         if (!ans) return toast("请输入回答内容");
+        const reqId = btn.dataset.reqId || newReqId();
+        btn.dataset.reqId = reqId;
         const r = await api(`/api/v1/tasks/${tid}/answer`, {
           method: "POST",
-          body: JSON.stringify({ answer: ans }),
+          body: JSON.stringify({ answer: ans, request_id: reqId }),
         });
-        toast(r.ok ? `已作为新任务 #${r.data.new_local_id} 继续` : (r.data.detail || "提交失败"));
+        if (r.ok) {
+          if (inp) inp.value = "";
+          delete btn.dataset.reqId;
+          toast(`已作为新任务 #${r.data.new_local_id} 继续`);
+        } else {
+          toast(r.data.detail || "提交失败，回答内容已保留");
+        }
         await refreshAll();
       };
     });
@@ -355,16 +479,7 @@
     }
     el.innerHTML = state.tasks.map((t) => {
       const badgeCls = t.outcome || t.state;
-      const badgeLabel = {
-        completed: "已完成",
-        needs_input: "需要回答",
-        stopped: "已停止",
-        active: "执行中",
-        queued: "排队中",
-        stale_unknown: "状态未知",
-        failed: "失败",
-        error: "失败",
-      }[badgeCls] || badgeCls;
+      const badgeLabel = outcomeLabel(t);
       const chain = t.parent_local_id ? ` · 续自 #${t.parent_local_id}` : "";
       const extTag = t.source === "external" ? `<span class="pill-tag external">外部</span>` : "";
       const agTag = `<span class="pill-tag">${esc(t.agent || "freefall")}</span>`;
@@ -388,13 +503,16 @@
     el.querySelectorAll("[data-followup]").forEach((btn) => {
       btn.onclick = () => {
         state.replyTargetId = Number(btn.getAttribute("data-followup"));
+        state.pendingRequestId = null;
         state.tab = "task";
         $("tabTask").classList.add("active");
         $("tabCmd").classList.remove("active");
         $("quickCmdPanel").classList.add("hidden");
+        renderAgentOpts();
         updatePlaceholder();
         $("inputBox").focus();
-        toast(`接下来发送的内容将续聊任务 #${state.replyTargetId}`);
+        const p = state.tasks.find((t) => t.local_id === state.replyTargetId);
+        toast(`接下来将续聊 ${p?.agent || "codex"} 任务 #${state.replyTargetId}`);
       };
     });
   }
@@ -413,8 +531,10 @@
     };
     [
       "task.created", "task.running", "task.needs_input", "task.completed",
+      "task.relayed", "task.previewed", "task.failed",
       "task.stopped", "task.stale", "task.external", "task.say",
-      "confirm.required", "confirm.resolved", "stop.result", "wake.result",
+      "confirm.required", "confirm.resolved", "stop.result", "control.resumed", "wake.result",
+      "window.ready", "viewport.updated",
       "freefall.up", "freefall.down", "brain.mode", "brain.label", "command.result",
     ].forEach((ev) => es.addEventListener(ev, onEvt));
     es.onerror = () => {
@@ -427,44 +547,83 @@
     const box = $("inputBox");
     const text = box.value.trim();
     if (!text) return;
-    box.value = "";
     if (state.tab === "cmd") {
-      await sendSystemCommand(text);
+      await sendSystemCommand(text, box);
       return;
     }
+    const reqId = state.pendingRequestId || newReqId();
+    state.pendingRequestId = reqId;
+    const att = state.stagedAttachment;
+
     if (state.replyTargetId) {
       const tid = state.replyTargetId;
-      state.replyTargetId = null;
-      updatePlaceholder();
       const r = await api(`/api/v1/tasks/${tid}/reply`, {
         method: "POST",
-        body: JSON.stringify({ answer: text, attach_screenshot: state.attachScreenshot }),
+        body: JSON.stringify({
+          answer: text,
+          attach_screenshot: Boolean(att),
+          attachment_frame_token: att?.token || null,
+          attachment_frame_seq: att?.seq || null,
+          request_id: reqId,
+        }),
       });
-      toast(r.ok ? `已续聊任务 #${r.data.new_local_id}` : (r.data.detail || "续聊失败"));
+      if (r.ok) {
+        box.value = "";
+        state.replyTargetId = null;
+        state.pendingRequestId = null;
+        state.stagedAttachment = null;
+        updatePlaceholder();
+        renderAgentOpts();
+        toast(`已续聊任务 #${r.data.new_local_id}`);
+      } else {
+        if (r.status === 409 || r.status === 410) {
+          state.stagedAttachment = null;
+          renderAgentOpts();
+        }
+        toast(r.data.detail || "续聊失败，草稿已保留");
+      }
       await refreshAll();
       return;
     }
+
     const r = await api("/api/v1/tasks", {
       method: "POST",
       body: JSON.stringify({
         agent: state.agent,
         text,
-        attach_screenshot: state.agent === "codex" ? state.attachScreenshot : false,
+        attach_screenshot: state.agent === "codex" && Boolean(att),
+        attachment_frame_token: state.agent === "codex" ? (att?.token || null) : null,
+        attachment_frame_seq: state.agent === "codex" ? (att?.seq || null) : null,
         auto_send: state.autoSendRelay,
+        request_id: reqId,
       }),
     });
-    if (!r.ok) toast(r.data.detail || "任务派发失败");
-    else toast(`已交由 ${state.agent} 处理 (#${r.data.task.local_id})`);
+    if (!r.ok) {
+      if (r.status === 409 || r.status === 410) {
+        state.stagedAttachment = null;
+        renderAgentOpts();
+      }
+      toast(r.data.detail || "任务派发失败，草稿已保留");
+    } else {
+      box.value = "";
+      state.pendingRequestId = null;
+      state.stagedAttachment = null;
+      renderAgentOpts();
+      const tk = r.data.task || {};
+      toast(tk.reply ? `${outcomeLabel(tk)}：${tk.reply.slice(0, 60)}` : `已受理 (#${tk.local_id})`);
+    }
     await refreshAll();
   }
 
-  async function sendSystemCommand(text) {
+  async function sendSystemCommand(text, boxEl = null) {
     const r = await api("/api/v1/commands", { method: "POST", body: JSON.stringify({ text }) });
     if (r.status === 409 && r.data.confirm_required) {
+      if (boxEl) boxEl.value = "";
       toast("高风险命令：请在上方确认卡片二次确认");
     } else if (!r.ok) {
       toast(r.data.detail || r.data.result?.message || "命令被拒绝或失败");
     } else {
+      if (boxEl) boxEl.value = "";
       toast(r.data.result?.message || "命令已执行");
     }
     await refreshAll();
@@ -574,8 +733,21 @@
     };
     $("estopBtn").onclick = async () => {
       state.replyTargetId = null;
-      const r = await api("/api/v1/stop", { method: "POST" });
-      toast(r.ok ? `已全局急停 (${r.data.via}, ${r.data.elapsed_ms}ms)` : (r.data.detail || "急停失败"));
+      state.stagedAttachment = null;
+      try {
+        const r = await api("/api/v1/stop", { method: "POST" });
+        if (!r.ok) {
+          toast(r.data.detail || "尚未确认急停生效，请检查连接和电脑状态");
+        } else if (r.data.stop_status === "confirmed") {
+          toast(`已确认急停（${r.data.elapsed_ms}ms）`);
+        } else if (r.data.stop_status === "partial") {
+          toast("本机已停止输入，但仍有外部任务需核查（请查看记录）", 4500);
+        } else {
+          toast("尚未确认急停生效，请检查连接和电脑状态", 4500);
+        }
+      } catch {
+        toast("急停请求超时或失败，请检查连接和电脑状态", 4500);
+      }
       await refreshAll();
     };
     $("agentSelect").onchange = (e) => {
@@ -622,9 +794,10 @@
     $("inputBox").addEventListener("keydown", (e) => {
       if (e.key === "Enter") submitInput();
     });
+    $("inputBox").addEventListener("input", () => { state.pendingRequestId = null; });
     setupVoice();
     setInterval(() => {
-      if (state.confirms.length) renderLiveStack();
+      if (state.confirms.length) updateConfirmTimersOnly();
     }, 1000);
   }
 

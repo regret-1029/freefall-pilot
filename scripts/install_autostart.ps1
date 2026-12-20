@@ -26,9 +26,10 @@ Register-ScheduledTask -TaskName "FreefallPilot" -Action $Action -Trigger $Trigg
 Write-Host "Registered user-logon task: FreefallPilot (Interactive session, NOT Windows Service)"
 
 if ($IncludeVoiceLauncher) {
-    $VlVbs = "C:\Users\25897\.voice-ai-launcher\start_silent.vbs"
+    $VlDir = Join-Path $env:USERPROFILE ".voice-ai-launcher"
+    $VlVbs = Join-Path $VlDir "start_silent.vbs"
     if (Test-Path $VlVbs) {
-        $VlAction = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$VlVbs`"" -WorkingDirectory "C:\Users\25897\.voice-ai-launcher"
+        $VlAction = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$VlVbs`"" -WorkingDirectory $VlDir
         Register-ScheduledTask -TaskName "VoiceAILauncher" -Action $VlAction -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
         Write-Host "Registered user-logon task: VoiceAILauncher"
     } else {

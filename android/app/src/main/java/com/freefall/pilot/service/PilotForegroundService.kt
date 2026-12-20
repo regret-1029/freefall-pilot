@@ -123,18 +123,51 @@ class PilotForegroundService : Service() {
                     }
                     "task.completed" -> {
                         val body = reply.ifBlank { text }.ifBlank { "点开查看这轮回复" }
-                        updateLive("本轮回复已完成 · $agent", body.take(120), progress = 100, accentColor = COLOR_EMERALD)
-                        postUrgentAlert("$agent · 本轮回复已完成", body.take(120))
+                        updateLive("已收到回复 · $agent", body.take(120), progress = 100, accentColor = COLOR_EMERALD)
+                        postUrgentAlert("$agent · 已收到回复", body.take(120))
+                    }
+                    "task.relayed" -> {
+                        val outcome = obj?.optString("outcome").orEmpty()
+                        val title = when (outcome) {
+                            "copied" -> "$agent · 已复制，尚未发送"
+                            "launch_requested" -> "$agent · 已请求打开，请查看电脑"
+                            else -> "$agent · 已尝试发送，等待核实"
+                        }
+                        val body = reply.ifBlank { text }.ifBlank { "请查看电脑画面核实" }
+                        updateLive(title, body.take(120), progress = -1, accentColor = COLOR_AZURE)
+                    }
+                    "task.previewed" -> {
+                        updateLive("$agent · 已演练（未操作电脑）", text.ifBlank { "仅生成操作预览，未改动电脑" }, progress = -1, accentColor = COLOR_AZURE)
+                    }
+                    "task.failed" -> {
+                        val err = obj?.optString("error").orEmpty().ifBlank { reply }.ifBlank { "任务执行失败" }
+                        updateLive("$agent · 执行失败", err.take(120), progress = -1, accentColor = COLOR_DANGER)
+                        postUrgentAlert("$agent · 执行失败", err.take(120))
                     }
                     "window.ready" -> {
-                        val winTitle = obj?.optString("title").orEmpty().ifBlank { "关注的窗口" }
-                        val body = obj?.optString("message").orEmpty().ifBlank { "内容已更新完成，点开查看最新画面" }
-                        updateLive("本轮更新已完成 · $winTitle", body, progress = 100, accentColor = COLOR_EMERALD)
-                        postUrgentAlert("$winTitle · 回复已更新完成", body)
+                        val winTitle = obj?.optString("title").orEmpty().ifBlank { "关注的画面" }
+                        val body = obj?.optString("message").orEmpty().ifBlank { "画面暂时稳定，点开查看（不代表任务已完成）" }
+                        updateLive("$winTitle · 画面暂时稳定", body, progress = -1, accentColor = COLOR_AZURE)
+                        postUrgentAlert("$winTitle · 画面暂时稳定", body)
                     }
-                    "stop.result", "task.stopped" -> updateLive(
-                        title = "已急停 / 已停止",
-                        text = "电脑智能体任务已中止",
+                    "stop.result" -> {
+                        val status = obj?.optString("stop_status").orEmpty()
+                        if (status == "confirmed") {
+                            updateLive("急停已确认生效", "本机输入与任务已停止，需手动恢复控制", progress = -1, accentColor = COLOR_DANGER)
+                        } else {
+                            updateLive("本机已停止，仍有任务需核查", "请点开查看未能确认停止的外部任务", progress = -1, accentColor = COLOR_AMBER)
+                            postUrgentAlert("急停部分确认 · 请核查电脑", "本机已拦截输入，仍有外部任务需要你核实")
+                        }
+                    }
+                    "control.resumed" -> updateLive(
+                        title = "已恢复控制 · ${store.deviceName}",
+                        text = "当前为安全低权限模式",
+                        progress = -1,
+                        accentColor = COLOR_EMERALD,
+                    )
+                    "task.stopped" -> updateLive(
+                        title = "任务已停止 · $agent",
+                        text = reply.ifBlank { "任务已中止" }.take(120),
                         progress = -1,
                         accentColor = COLOR_DANGER,
                     )

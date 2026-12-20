@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 
+_UNSET: Any = object()
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -27,7 +30,7 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS tasks (
     local_id INTEGER PRIMARY KEY AUTOINCREMENT,
     freefall_id INTEGER,
-    agent TEXT NOT NULL DEFAULT 'freefall',     -- freefall|codex|antigravity|claude|dsh|workbuddy|doubao
+    agent TEXT NOT NULL DEFAULT 'freefall',     -- freefall|codex|antigravity|dsh|workbuddy|doubao
     session_id TEXT,                            -- thread_id / conversationId for multi-turn resume
     source TEXT NOT NULL DEFAULT 'pilot',       -- 'pilot' | 'external'
     parent_local_id INTEGER,
@@ -110,13 +113,23 @@ class Ledger:
             self._conn.commit()
 
     def _migrate_columns(self) -> None:
-        cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
-        if "agent" not in cols:
+        tcols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "agent" not in tcols:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN agent TEXT NOT NULL DEFAULT 'freefall'")
-        if "session_id" not in cols:
+        if "session_id" not in tcols:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN session_id TEXT")
-        if "reply" not in cols:
+        if "reply" not in tcols:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN reply TEXT")
+        if "request_id" not in tcols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN request_id TEXT")
+        if "actor" not in tcols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN actor TEXT")
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_actor_req ON tasks(actor, request_id) WHERE request_id IS NOT NULL"
+        )
+        ccols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(confirms)").fetchall()}
+        if "generation" not in ccols:
+            self._conn.execute("ALTER TABLE confirms ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         with self._lock:
@@ -146,19 +159,33 @@ class Ledger:
         parent_local_id: int | None = None,
         freefall_id: int | None = None,
         state: str = "queued",
+        actor: str | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
+        req_clean = request_id.strip() if isinstance(request_id, str) and request_id.strip() else None
         with self._lock:
             cur = self._conn.execute(
                 """
                 INSERT INTO tasks
-                  (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, created_ts, updated_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, request_id, created_ts, updated_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, now, now),
+                (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, req_clean, now, now),
             )
             self._conn.commit()
             return self.get_task(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def find_by_request_id(self, actor: str, request_id: str) -> dict[str, Any] | None:
+        req_clean = request_id.strip()
+        if not req_clean:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM tasks WHERE actor = ? AND request_id = ? LIMIT 1",
+                (actor, req_clean),
+            ).fetchone()
+            return self._row_to_task(row)
 
     def get_task(self, local_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -177,43 +204,43 @@ class Ledger:
         self,
         local_id: int,
         *,
-        freefall_id: int | None = None,
-        session_id: str | None = None,
-        state: str | None = None,
-        outcome: str | None = None,
-        question: str | None = None,
-        reply: str | None = None,
-        notes: list[str] | None = None,
-        answer: str | None = None,
-        stale_reason: str | None = None,
+        freefall_id: Any = _UNSET,
+        session_id: Any = _UNSET,
+        state: Any = _UNSET,
+        outcome: Any = _UNSET,
+        question: Any = _UNSET,
+        reply: Any = _UNSET,
+        notes: Any = _UNSET,
+        answer: Any = _UNSET,
+        stale_reason: Any = _UNSET,
     ) -> dict[str, Any] | None:
         fields: list[str] = []
         values: list[Any] = []
-        if freefall_id is not None:
+        if freefall_id is not _UNSET:
             fields.append("freefall_id = ?")
             values.append(freefall_id)
-        if session_id is not None:
+        if session_id is not _UNSET:
             fields.append("session_id = ?")
             values.append(session_id)
-        if state is not None:
+        if state is not _UNSET:
             fields.append("state = ?")
             values.append(state)
-        if outcome is not None:
+        if outcome is not _UNSET:
             fields.append("outcome = ?")
             values.append(outcome)
-        if question is not None:
+        if question is not _UNSET:
             fields.append("question = ?")
             values.append(question)
-        if reply is not None:
+        if reply is not _UNSET:
             fields.append("reply = ?")
             values.append(reply)
-        if notes is not None:
+        if notes is not _UNSET:
             fields.append("notes_json = ?")
-            values.append(json.dumps(notes, ensure_ascii=False))
-        if answer is not None:
+            values.append(json.dumps(notes if notes is not None else [], ensure_ascii=False))
+        if answer is not _UNSET:
             fields.append("answer = ?")
             values.append(answer)
-        if stale_reason is not None:
+        if stale_reason is not _UNSET:
             fields.append("stale_reason = ?")
             values.append(stale_reason)
         if not fields:
@@ -270,7 +297,7 @@ class Ledger:
                 self._conn.execute(
                     """
                     UPDATE tasks
-                    SET state = 'stale_unknown', stale_reason = ?, updated_ts = ?
+                    SET state = 'stale_unknown', outcome = NULL, stale_reason = ?, updated_ts = ?
                     WHERE agent = ? AND state IN ('queued', 'active')
                     """,
                     (reason, now, agent),
@@ -301,6 +328,7 @@ class Ledger:
                     st = self.update_task(
                         local["local_id"],
                         state="stale_unknown",
+                        outcome=None,
                         stale_reason="task_id missing from brain session after reconnect or restart",
                     )
                     if st:
@@ -382,6 +410,7 @@ class Ledger:
         local_task_id: int | None = None,
         cmd_id: str | None = None,
         detail: dict[str, Any] | None = None,
+        generation: int = 0,
     ) -> dict[str, Any]:
         now_iso = utc_now_iso()
         expires_at = time.time() + max(5, countdown_s)
@@ -389,8 +418,8 @@ class Ledger:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO confirms
-                  (confirm_id, kind, local_task_id, cmd_id, summary, detail_json, status, countdown_s, created_ts, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                  (confirm_id, kind, local_task_id, cmd_id, summary, detail_json, status, countdown_s, generation, created_ts, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                 """,
                 (
                     confirm_id,
@@ -400,6 +429,7 @@ class Ledger:
                     summary,
                     json.dumps(detail or {}, ensure_ascii=False),
                     countdown_s,
+                    int(generation),
                     now_iso,
                     expires_at,
                 ),
@@ -425,20 +455,47 @@ class Ledger:
             ).fetchall()
             return [self._row_to_confirm(r) for r in rows if r is not None]
 
-    def resolve_confirm(self, confirm_id: str, status: str, resolved_by: str) -> dict[str, Any] | None:
+    def resolve_confirm(
+        self,
+        confirm_id: str,
+        status: str,
+        resolved_by: str,
+        *,
+        require_unexpired: bool = False,
+        expected_generation: int | None = None,
+    ) -> dict[str, Any] | None:
+        clauses = ["confirm_id = ?", "status = 'pending'"]
+        params: list[Any] = [status, utc_now_iso(), resolved_by, confirm_id]
+        if require_unexpired:
+            clauses.append("expires_at >= ?")
+            params.append(time.time())
+        if expected_generation is not None:
+            clauses.append("(generation = 0 OR generation = ?)")
+            params.append(int(expected_generation))
         with self._lock:
             cur = self._conn.execute(
-                """
-                UPDATE confirms
-                SET status = ?, resolved_ts = ?, resolved_by = ?
-                WHERE confirm_id = ? AND status = 'pending'
-                """,
-                (status, utc_now_iso(), resolved_by, confirm_id),
+                f"UPDATE confirms SET status = ?, resolved_ts = ?, resolved_by = ? WHERE {' AND '.join(clauses)}",
+                params,
             )
             self._conn.commit()
             if cur.rowcount == 0:
                 return None
             return self.get_confirm(confirm_id)
+
+    def cancel_all_pending_confirms(self, resolved_by: str) -> list[dict[str, Any]]:
+        now_iso = utc_now_iso()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT confirm_id FROM confirms WHERE status = 'pending'"
+            ).fetchall()
+            cids = [str(r["confirm_id"]) for r in rows]
+            if cids:
+                self._conn.execute(
+                    "UPDATE confirms SET status = 'cancelled', resolved_ts = ?, resolved_by = ? WHERE status = 'pending'",
+                    (now_iso, resolved_by),
+                )
+                self._conn.commit()
+            return [c for cid in cids if (c := self.get_confirm(cid)) is not None]
 
     # -- Invites & Devices --------------------------------------------------
 
