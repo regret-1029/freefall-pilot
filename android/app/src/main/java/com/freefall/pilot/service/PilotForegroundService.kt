@@ -81,7 +81,16 @@ class PilotForegroundService : Service() {
             onEvent = { type, id, obj ->
                 if (!id.isNullOrBlank()) lastEventId = id
                 PilotEventRelay.emit(type)
-                val agent = obj?.optString("agent").orEmpty().ifBlank { "Freefall" }
+                val rawAgent = obj?.optString("agent").orEmpty().lowercase()
+                val agent = when (rawAgent) {
+                    "codex" -> "GPT"
+                    "antigravity" -> "Antigravity"
+                    "dsh" -> "DeepSeek"
+                    "workbuddy" -> "WorkBuddy"
+                    "doubao" -> "豆包"
+                    "freefall", "" -> "Freefall"
+                    else -> rawAgent
+                }
                 val text = obj?.optString("text").orEmpty()
                 val summary = obj?.optString("summary").orEmpty()
                 val reply = obj?.optString("reply").orEmpty()

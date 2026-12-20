@@ -78,7 +78,7 @@ DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
     ),
     WakeAppSpec(
         app_id="doubao",
-        name="豆包 Desktop",
+        name="豆包",
         short_label="豆包",
         launch_type="startapp",
         target="Doubao.ChatApp",
@@ -87,19 +87,9 @@ DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
         index_names=("豆包", "doubao"),
     ),
     WakeAppSpec(
-        app_id="claude",
-        name="Claude Desktop",
-        short_label="Claude",
-        launch_type="startapp",
-        target="Claude_pzs8sxrjxfjjc!Claude",
-        process_names=("claude.exe",),
-        title_keywords=("claude",),
-        index_names=("claude",),
-    ),
-    WakeAppSpec(
         app_id="ccswitch",
-        name="CC Switch (15732 代理)",
-        short_label="CC Switch",
+        name="CC Switch (云端加速代理)",
+        short_label="云端代理",
         launch_type="startapp",
         target="com.ccswitch.desktop",
         process_names=("cc-switch.exe", "cc switch.exe", "ccswitch.exe"),
@@ -109,7 +99,7 @@ DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
     WakeAppSpec(
         app_id="ollama",
         name="Ollama 本地模型",
-        short_label="Ollama",
+        short_label="本地模型",
         launch_type="exe",
         target=r"D:\Ollama\ollama app.exe",
         process_names=("ollama.exe", "ollama app.exe"),
@@ -185,6 +175,61 @@ def set_clipboard_text(text: str) -> bool:
         return bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
     finally:
         user32.CloseClipboard()
+
+
+def get_foreground_window_info() -> tuple[int, str, str]:
+    """Return (hwnd, title, process_exe_lower) for the actual current Windows foreground window."""
+    if sys.platform != "win32":
+        return 0, "", ""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    if not hwnd:
+        return 0, "", ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    title = ""
+    if length > 0:
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value
+
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    proc_name = ""
+    if pid.value:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if hproc:
+            try:
+                size = wintypes.DWORD(512)
+                path_buf = ctypes.create_unicode_buffer(512)
+                if kernel32.QueryFullProcessImageNameW(hproc, 0, path_buf, ctypes.byref(size)):
+                    proc_name = Path(path_buf.value).name.lower()
+            finally:
+                kernel32.CloseHandle(hproc)
+    return hwnd, title, proc_name
+
+
+NEVER_RELAY_PROCS: frozenset[str] = frozenset({
+    "weixin.exe", "wechat.exe", "qq.exe", "tim.exe", "dingtalk.exe",
+    "feishu.exe", "lark.exe", "telegram.exe", "discord.exe", "slack.exe",
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+    "explorer.exe", "shellexperiencehost.exe", "searchhost.exe", "lockapp.exe",
+    "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "code.exe",
+    "notepad.exe", "notepad++.exe",
+})
+
+
+def _matches_spec(spec: WakeAppSpec, title: str, proc_name: str) -> bool:
+    tl = (title or "").lower()
+    pl = (proc_name or "").lower()
+    if pl and pl in NEVER_RELAY_PROCS:
+        return False
+    if pl and pl in spec.process_names:
+        return True
+    if tl and any(kw in tl for kw in spec.title_keywords):
+        return True
+    return False
 
 
 def focus_window_by_keywords(title_keywords: tuple[str, ...]) -> tuple[bool, str]:
@@ -312,11 +357,9 @@ class WakeManager:
         except Exception as exc:
             return {"ok": False, "app_id": app_id, "name": spec.name, "message": str(exc)}
 
-    def relay_instruction(self, app_id: str, text: str) -> dict[str, Any]:
-        """Safely wake/focus desktop AI app and copy instruction to clipboard ONLY.
-
-        Never blindly injects Ctrl+V + Enter because Windows may refuse SetForegroundWindow,
-        which would risk pasting and sending text into the wrong active application.
+    def relay_instruction(self, app_id: str, text: str, *, auto_send: bool = True) -> dict[str, Any]:
+        """Wake/focus target AI desktop app, copy instruction to clipboard, and ONLY paste+send
+        when GetForegroundWindow() strictly verifies the target app is genuinely in front.
         """
         spec = self.specs.get(app_id)
         if spec is None:
@@ -329,12 +372,74 @@ class WakeManager:
         if not wake_res.get("ok"):
             return wake_res
 
+        # Wait up to 4.5s for window to appear and genuinely become the foreground window
+        verified = False
+        fg_title = ""
+        fg_proc = ""
+        deadline = time.monotonic() + (4.5 if wake_res.get("action") == "launched" else 1.5)
+        while time.monotonic() < deadline:
+            focus_window_by_keywords(spec.title_keywords)
+            time.sleep(0.2)
+            _, fg_title, fg_proc = get_foreground_window_info()
+            if _matches_spec(spec, fg_title, fg_proc):
+                verified = True
+                break
+
         copied = set_clipboard_text(cleaned)
+        if not auto_send:
+            return {
+                "ok": True,
+                "app_id": app_id,
+                "name": spec.name,
+                "wake_action": wake_res.get("action"),
+                "foreground_verified": verified,
+                "clipboard_copied": copied,
+                "pasted_and_sent": False,
+                "message": f"已打开 {spec.name}，指令已写入剪贴板（安全模式：未自动回车）",
+            }
+
+        # HARD SAFETY GATE: never paste/enter if foreground window is NOT verified as target AI app!
+        if not verified:
+            cur_label = fg_title or fg_proc or "其他窗口"
+            return {
+                "ok": False,
+                "app_id": app_id,
+                "name": spec.name,
+                "wake_action": wake_res.get("action"),
+                "foreground_verified": False,
+                "clipboard_copied": copied,
+                "pasted_and_sent": False,
+                "message": f"防误发已拦截：未能把 {spec.name} 切到最前面（当前前台仍是「{cur_label[:24]}」）。文字已复制到剪贴板，点屏幕切到窗口后粘贴即可。",
+            }
+
+        sent = False
+        if copied and sys.platform == "win32":
+            # Freshly launched Electron/desktop apps need an extra moment for the input box to mount
+            if wake_res.get("action") == "launched":
+                time.sleep(1.0)
+            else:
+                time.sleep(0.15)
+            _, fg_title1, fg_proc1 = get_foreground_window_info()
+            if _matches_spec(spec, fg_title1, fg_proc1):
+                self.injector.press_combo(["ctrl", "v"])
+                time.sleep(0.18)
+                # Re-verify foreground right before pressing Enter!
+                _, fg_title2, fg_proc2 = get_foreground_window_info()
+                if _matches_spec(spec, fg_title2, fg_proc2):
+                    self.injector.press_combo(["return"])
+                    sent = True
+
         return {
-            "ok": True,
+            "ok": sent,
             "app_id": app_id,
             "name": spec.name,
             "wake_action": wake_res.get("action"),
+            "foreground_verified": verified,
             "clipboard_copied": copied,
-            "message": f"已唤醒/聚焦 {spec.name}，文字已安全写入剪贴板（请确认窗口后手动粘贴）",
+            "pasted_and_sent": sent,
+            "message": (
+                f"已核对前台为「{spec.name}」并发送指令，请在上方实时画面查看回复"
+                if sent
+                else f"粘贴后前台窗口变化，为防误发已取消回车（文字仍在剪贴板）"
+            ),
         }

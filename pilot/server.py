@@ -60,7 +60,7 @@ class TaskCreateRequest(BaseModel):
     mode: str | None = None
     provider: str | None = None
     attach_screenshot: bool = False
-    auto_send: bool = False
+    auto_send: bool = True
     parent_local_id: int | None = None
     resume_session_id: str | None = None
 
@@ -452,7 +452,7 @@ def create_app(
                 "rustdesk": f"rustdesk://{state.cfg.rustdesk_id}" if state.cfg.rustdesk_id else "",
                 "moonlight": state.cfg.moonlight_host,
             },
-            "agents": state.agents.list_agents(),
+            "agents": state.agents.list_agents(wake_apps=state._cached_wake_apps),
             "wake_apps": state._cached_wake_apps,
             "active_tasks": state.ledger.list_active_pilot_tasks(),
             "pending_confirms": state.ledger.list_pending_confirms(),

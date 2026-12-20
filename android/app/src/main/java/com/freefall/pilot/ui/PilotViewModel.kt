@@ -31,6 +31,8 @@ data class PilotUiState(
     val selectedAgent: String = "codex",
     val attachScreenshot: Boolean = true,
     val voiceAutoSend: Boolean = false,
+    val autoSendRelay: Boolean = true,
+    val guideDismissed: Boolean = false,
     val touchControlEnabled: Boolean = false,
     val streaming: Boolean = true,
     val zoomed: Boolean = false,
@@ -64,6 +66,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             selectedAgent = store.selectedAgent,
             attachScreenshot = store.attachScreenshot,
             voiceAutoSend = store.voiceAutoSend,
+            autoSendRelay = store.autoSendRelay,
+            guideDismissed = store.guideDismissed,
         ),
     )
     val ui: StateFlow<PilotUiState> = _ui.asStateFlow()
@@ -157,7 +161,24 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         val next = !_ui.value.voiceAutoSend
         store.voiceAutoSend = next
         _ui.update { it.copy(voiceAutoSend = next) }
-        showToast(if (next) "语音模式：松手直接发送给当前智能体" else "语音模式：转写到输入框核对后再发")
+        showToast(if (next) "已切换：说完松手直接发给 AI" else "已切换：说完先转成文字，核对后再发")
+    }
+
+    fun toggleAutoSendRelay() {
+        val next = !_ui.value.autoSendRelay
+        store.autoSendRelay = next
+        _ui.update { it.copy(autoSendRelay = next) }
+        showToast(if (next) "已开启：核对窗口后自动粘贴发送（绝不误发微信）" else "已切换：仅复制到电脑剪贴板，不自动回车")
+    }
+
+    fun dismissGuide() {
+        store.guideDismissed = true
+        _ui.update { it.copy(guideDismissed = true) }
+    }
+
+    fun showGuideAgain() {
+        store.guideDismissed = false
+        _ui.update { it.copy(guideDismissed = false) }
     }
 
     fun updateBackupUrls(lan: String, remote: String) {
@@ -344,9 +365,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 agent = cur.selectedAgent,
                 text = text,
                 attachScreenshot = cur.selectedAgent == "codex" && cur.attachScreenshot,
-                autoSend = false,
+                autoSend = cur.autoSendRelay,
             )
-            showToast(if (r.ok) "已交由 ${cur.selectedAgent} 执行 (#${r.data})" else r.message)
+            val label = cur.status?.agents?.find { it.id == cur.selectedAgent }?.shortName ?: cur.selectedAgent
+            showToast(if (r.ok) "已发给 $label 处理" else r.message)
             refreshAll()
         }
     }
@@ -385,8 +407,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.switchFreefallMode(mode)
             when {
-                r.confirmRequired -> showToast("开启 Drive 实操请在上方卡片批准")
-                r.ok -> showToast(r.data ?: "已切换至 $mode")
+                r.confirmRequired -> showToast("开启「会动鼠标打字」请在上方橙色卡片点击批准")
+                r.ok -> showToast(r.data ?: "模式已切换")
                 else -> showToast(r.message)
             }
             refreshAll()
@@ -397,8 +419,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.switchCodexSandbox(sandbox)
             when {
-                r.confirmRequired -> showToast("开启 Codex 全权限请在上方卡片批准")
-                r.ok -> showToast(r.data ?: "已切换至 $sandbox")
+                r.confirmRequired -> showToast("开启「完全控制电脑」请在上方橙色卡片点击批准")
+                r.ok -> showToast(r.data ?: "模式已切换")
                 else -> showToast(r.message)
             }
             refreshAll()

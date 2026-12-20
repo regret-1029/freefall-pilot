@@ -210,10 +210,19 @@ class PilotApi(private val store: PilotStore) {
     }
 
     suspend fun switchFreefallMode(mode: String): ApiResult<String> =
-        postJson("/api/v1/mode", JSONObject().put("mode", mode)) { "Freefall 已切至 $mode" }
+        postJson("/api/v1/mode", JSONObject().put("mode", mode)) {
+            when (mode) {
+                "dry-run" -> "已切换为「仅演练（不动鼠标）」"
+                "guide" -> "已切换为「只指路」模式"
+                "drive" -> "已开启「会动鼠标打字」模式"
+                else -> "模式已切换"
+            }
+        }
 
     suspend fun switchCodexSandbox(sandbox: String): ApiResult<String> =
-        postJson("/api/v1/codex/sandbox", JSONObject().put("sandbox", sandbox)) { "Codex 已切至 $sandbox" }
+        postJson("/api/v1/codex/sandbox", JSONObject().put("sandbox", sandbox)) {
+            if (sandbox == "danger-full-access") "已开启 GPT 完全控制电脑模式" else "GPT 已切回安全模式"
+        }
 
     suspend fun sendTouchInput(
         action: String,
@@ -253,7 +262,7 @@ class PilotApi(private val store: PilotStore) {
                 }
                 val via = obj?.optString("via", "ok") ?: "ok"
                 val ms = obj?.optInt("elapsed_ms", 0) ?: 0
-                ApiResult(true, resp.code, data = "$via (${ms}ms)", message = "已全局急停 ($via, ${ms}ms)")
+                ApiResult(true, resp.code, data = "$via (${ms}ms)", message = "已紧急刹停全部操作（耗时 ${ms} 毫秒）")
             }
         }.getOrElse { ApiResult(false, 0, message = "急停请求失败：${it.message}") }
     }
@@ -415,6 +424,7 @@ class PilotApi(private val store: PilotStore) {
                 id = o.optString("id"),
                 name = o.optString("name"),
                 shortName = o.optString("short_name", o.optString("id")),
+                roleDesc = o.optString("role_desc", ""),
                 transport = o.optString("transport"),
                 available = o.optBoolean("available"),
                 running = o.optBoolean("running"),

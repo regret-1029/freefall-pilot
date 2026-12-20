@@ -4,7 +4,7 @@
     tab: "task", // "task" | "cmd"
     agent: localStorage.getItem("pilot_agent") || "codex",
     attachScreenshot: true,
-    autoSendRelay: false,
+    autoSendRelay: true,
     replyTargetId: null,
     streaming: true,
     zoomed: false,
@@ -229,14 +229,14 @@
       });
     } else if (ag.transport === "window_relay") {
       el.innerHTML = `
-        <span style="color:var(--muted);">通道：窗口接力</span>
+        <span style="color:var(--muted);">已开启防误发保护</span>
         <button id="optAutoSend" class="tool-chip ${state.autoSendRelay ? "active" : ""}">
-          ${state.autoSendRelay ? "✓ 聚焦后自动 Ctrl+V + 回车" : "仅聚焦并写入剪贴板（安全）"}
+          ${state.autoSendRelay ? "✓ 核对窗口后自动发送" : "仅复制到剪贴板"}
         </button>
       `;
       $("optAutoSend").onclick = () => { state.autoSendRelay = !state.autoSendRelay; renderAgentOpts(); };
     } else {
-      el.innerHTML = `<span style="color:var(--muted);">原生通道：${esc(ag.transport)} · ${esc(ag.detail || "")}</span>`;
+      el.innerHTML = `<span style="color:var(--muted);">${esc(ag.role_desc || ag.detail || "")}</span>`;
     }
   }
 
@@ -369,7 +369,7 @@
       const extTag = t.source === "external" ? `<span class="pill-tag external">外部</span>` : "";
       const agTag = `<span class="pill-tag">${esc(t.agent || "freefall")}</span>`;
       const notes = (t.notes || []).slice(-3).join("\n");
-      const canFollowup = t.source === "pilot" && t.session_id && (t.agent === "codex" || t.agent === "claude") && t.state === "done";
+      const canFollowup = t.source === "pilot" && t.session_id && t.agent === "codex" && t.state === "done";
       return `
         <div class="task-item">
           <div class="task-meta">

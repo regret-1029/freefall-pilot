@@ -1,0 +1,160 @@
+package com.freefall.pilot.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Persistent settings + hardware-backed Android Keystore (AES-256-GCM) storage
+ * for sensitive device & stop-only tokens. Supports dual LAN / Remote HTTPS failover URLs.
+ */
+class PilotStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("freefall_pilot_prefs", Context.MODE_PRIVATE)
+
+    var baseUrl: String
+        get() = prefs.getString("base_url", "") ?: ""
+        set(value) {
+            val clean = value.trim().trimEnd('/')
+            prefs.edit().putString("base_url", clean).apply()
+            if (clean.startsWith("https://")) {
+                if (remoteUrl.isBlank()) remoteUrl = clean
+            } else if (clean.startsWith("http://")) {
+                if (lanUrl.isBlank()) lanUrl = clean
+            }
+        }
+
+    var lanUrl: String
+        get() = prefs.getString("lan_url", "") ?: ""
+        set(value) = prefs.edit().putString("lan_url", value.trim().trimEnd('/')).apply()
+
+    var remoteUrl: String
+        get() = prefs.getString("remote_url", "") ?: ""
+        set(value) = prefs.edit().putString("remote_url", value.trim().trimEnd('/')).apply()
+
+    var deviceToken: String
+        get() = readSecret("device_token_enc", legacyKey = "device_token")
+        set(value) = writeSecret("device_token_enc", "device_token", value)
+
+    var stopToken: String
+        get() = readSecret("stop_token_enc", legacyKey = "stop_token")
+        set(value) = writeSecret("stop_token_enc", "stop_token", value)
+
+    var deviceName: String
+        get() = prefs.getString("device_name", "Windows-PC") ?: "Windows-PC"
+        set(value) = prefs.edit().putString("device_name", value).apply()
+
+    var selectedAgent: String
+        get() = prefs.getString("selected_agent", "codex") ?: "codex"
+        set(value) = prefs.edit().putString("selected_agent", value).apply()
+
+    var attachScreenshot: Boolean
+        get() = prefs.getBoolean("attach_screenshot", true)
+        set(value) = prefs.edit().putBoolean("attach_screenshot", value).apply()
+
+    var voiceAutoSend: Boolean
+        get() = prefs.getBoolean("voice_auto_send", false)
+        set(value) = prefs.edit().putBoolean("voice_auto_send", value).apply()
+
+    var autoSendRelay: Boolean
+        get() = prefs.getBoolean("auto_send_relay", true)
+        set(value) = prefs.edit().putBoolean("auto_send_relay", value).apply()
+
+    var guideDismissed: Boolean
+        get() = prefs.getBoolean("guide_dismissed", false)
+        set(value) = prefs.edit().putBoolean("guide_dismissed", value).apply()
+
+    var darkTheme: Boolean
+        get() = prefs.getBoolean("dark_theme", false)
+        set(value) = prefs.edit().putBoolean("dark_theme", value).apply()
+
+    val isPaired: Boolean
+        get() = baseUrl.isNotBlank() && deviceToken.isNotBlank()
+
+    /** Return alternate URL (LAN <-> Remote HTTPS) for automatic failover when switching WiFi/5G. */
+    fun alternateUrl(): String? {
+        val cur = baseUrl
+        val candidates = listOf(lanUrl, remoteUrl).filter { it.isNotBlank() && it != cur }
+        return candidates.firstOrNull()
+    }
+
+    fun clearPairing() {
+        prefs.edit()
+            .remove("device_token")
+            .remove("device_token_enc")
+            .remove("stop_token")
+            .remove("stop_token_enc")
+            .apply()
+    }
+
+    // -- Android Keystore AES/GCM helpers -----------------------------------
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun writeSecret(encKey: String, legacyKey: String, plaintext: String) {
+        if (plaintext.isEmpty()) {
+            prefs.edit().remove(encKey).remove(legacyKey).apply()
+            return
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val packed = ByteArray(1 + iv.size + ct.size)
+        packed[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, packed, 1, iv.size)
+        System.arraycopy(ct, 0, packed, 1 + iv.size, ct.size)
+        val encoded = Base64.encodeToString(packed, Base64.NO_WRAP)
+        prefs.edit().putString(encKey, encoded).remove(legacyKey).apply()
+    }
+
+    private fun readSecret(encKey: String, legacyKey: String): String {
+        val encoded = prefs.getString(encKey, null)
+        if (!encoded.isNullOrBlank()) {
+            return runCatching {
+                val packed = Base64.decode(encoded, Base64.NO_WRAP)
+                val ivLen = packed[0].toInt() and 0xFF
+                val iv = packed.copyOfRange(1, 1 + ivLen)
+                val ct = packed.copyOfRange(1 + ivLen, packed.size)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+        // One-time migration from older plaintext SharedPreferences
+        val legacy = prefs.getString(legacyKey, null)
+        if (!legacy.isNullOrBlank()) {
+            runCatching { writeSecret(encKey, legacyKey, legacy) }
+            return legacy
+        }
+        return ""
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "freefall_pilot_aes_key_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    }
+}

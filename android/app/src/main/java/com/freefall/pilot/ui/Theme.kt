@@ -26,6 +26,16 @@ object PilotColors {
     val Amber = Color(0xFFF59E0B)
     val Azure = Color(0xFF3B82F6)
     val Danger = Color(0xFFEF4444)
+
+    // Distinct, intuitive accent colors for each AI assistant & desktop tool
+    val BrandGpt = Color(0xFF10A37F)
+    val BrandAntigravity = Color(0xFF6366F1)
+    val BrandDeepSeek = Color(0xFF2563EB)
+    val BrandWorkBuddy = Color(0xFFF97316)
+    val BrandDoubao = Color(0xFFEC4899)
+    val BrandFreefall = Color(0xFF0EA5E9)
+    val BrandProxy = Color(0xFF8B5CF6)
+    val BrandLocal = Color(0xFF64748B)
 }
 
 private val LightScheme = lightColorScheme(

@@ -1,4 +1,4 @@
-"""Pluggable smart-brain takeover adapters (GPT/Codex CLI, Antigravity, Claude Code, GUI Relay)."""
+"""Pluggable smart-brain takeover adapters (GPT/Codex CLI, Antigravity, Safe Foreground-Verified GUI Relay, Freefall)."""
 
 from __future__ import annotations
 
@@ -67,16 +67,6 @@ def discover_codex_bin(explicit: str = "") -> Path | None:
     return found
 
 
-def discover_claude_bin(explicit: str = "") -> Path | None:
-    if explicit and Path(explicit).exists():
-        return Path(explicit)
-    w = shutil.which("claude")
-    if w:
-        return Path(w)
-    cand = Path.home() / ".local" / "bin" / ("claude.exe" if sys.platform == "win32" else "claude")
-    return cand if cand.exists() else None
-
-
 def discover_agy_bin(explicit: str = "") -> Path | None:
     if explicit and Path(explicit).exists():
         return Path(explicit)
@@ -113,12 +103,11 @@ class AgentRouter:
 
     Supports:
       - `codex`       : Native Codex CLI (uses logged-in ChatGPT plan, zero API key, --json streaming, -i screenshot, resume)
-      - `antigravity` : Native Antigravity ConversationService / agy CLI when configured, else clean Window Relay
-      - `claude`      : Native Claude Code CLI (--output-format stream-json, --resume)
+      - `antigravity` : Native Antigravity ConversationService / agy CLI when configured, else foreground-verified safe relay
+      - `dsh`         : DeepSeek Harness Desktop (Wake + Foreground-Verified Safe Relay)
+      - `workbuddy`   : WorkBuddy Desktop (Wake + Foreground-Verified Safe Relay)
+      - `doubao`      : 豆包 Desktop (Wake + Foreground-Verified Safe Relay)
       - `freefall`    : Freefall Owner Brain WebSocket (GUI clicks/keys + real confirm.request approval)
-      - `dsh`         : DeepSeek Harness Desktop (Wake + Window Relay)
-      - `workbuddy`   : WorkBuddy Desktop (Wake + Window Relay)
-      - `doubao`      : 豆包 Desktop (Wake + Window Relay)
     """
 
     def __init__(
@@ -148,49 +137,93 @@ class AgentRouter:
         agy = discover_agy_bin(self.cfg.agy_bin)
         if agy:
             return "agy_cli", {"bin": str(agy)}
-        return "unavailable", {"hint": "需安装官方 agy.exe CLI 才支持可靠接管；当前请用顶部一键唤醒栏打开 Antigravity"}
+        ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+        csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+        if ls_addr and csrf:
+            return "conversation_api", {"address": ls_addr}
+        return "window_relay", {"hint": "核对窗口后发送给 Antigravity"}
 
-    def list_agents(self) -> list[dict[str, Any]]:
+    def list_agents(self, wake_apps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         codex_bin = discover_codex_bin(self.cfg.codex_bin)
         agy_mode, agy_info = self._antigravity_transport()
+        w_list = wake_apps if wake_apps is not None else self.wake.list_apps()
+        wake_map = {w["app_id"]: w for w in w_list}
 
-        agents = [
+        return [
             {
                 "id": "codex",
-                "name": "GPT / Codex（ChatGPT 订阅）",
-                "short_name": "GPT / Codex",
+                "name": "GPT（ChatGPT 订阅）",
+                "short_name": "GPT",
+                "role_desc": "聪明全能 · 可看电脑截图写代码、查文件、多轮追问",
                 "transport": "cli_stream",
                 "available": codex_bin is not None,
                 "supports_screenshot": True,
                 "supports_resume": True,
                 "sandbox": self.codex_sandbox,
-                "detail": str(codex_bin) if codex_bin else "未找到 codex.exe",
+                "detail": "直连对话（免 API 费）" if codex_bin else "未找到 codex.exe",
+            },
+            {
+                "id": "antigravity",
+                "name": "Antigravity（超级助手）",
+                "short_name": "Antigravity",
+                "role_desc": "直接调度电脑工具、文件与桌面操作",
+                "transport": agy_mode,
+                "available": True,
+                "running": bool((wake_map.get("antigravity") or {}).get("running")),
+                "supports_screenshot": False,
+                "supports_resume": False,
+                "detail": "原生直连" if agy_mode in ("conversation_api", "agy_cli") else "安全核验窗口发送",
+            },
+            {
+                "id": "dsh",
+                "name": "DeepSeek（DSH 桌面）",
+                "short_name": "DeepSeek",
+                "role_desc": "深度思考 · 自动打开并核对窗口后安全发送",
+                "transport": "window_relay",
+                "available": bool((wake_map.get("dsh") or {}).get("installed")),
+                "running": bool((wake_map.get("dsh") or {}).get("running")),
+                "supports_screenshot": False,
+                "supports_resume": False,
+                "detail": "安全核验窗口发送",
+            },
+            {
+                "id": "workbuddy",
+                "name": "WorkBuddy（办公搭子）",
+                "short_name": "WorkBuddy",
+                "role_desc": "办公文档与任务 · 自动打开并核对窗口后安全发送",
+                "transport": "window_relay",
+                "available": bool((wake_map.get("workbuddy") or {}).get("installed")),
+                "running": bool((wake_map.get("workbuddy") or {}).get("running")),
+                "supports_screenshot": False,
+                "supports_resume": False,
+                "detail": "安全核验窗口发送",
+            },
+            {
+                "id": "doubao",
+                "name": "豆包（日常助手）",
+                "short_name": "豆包",
+                "role_desc": "轻松问答与写作 · 自动打开并核对窗口后安全发送",
+                "transport": "window_relay",
+                "available": bool((wake_map.get("doubao") or {}).get("installed")),
+                "running": bool((wake_map.get("doubao") or {}).get("running")),
+                "supports_screenshot": False,
+                "supports_resume": False,
+                "detail": "安全核验窗口发送",
             },
             {
                 "id": "freefall",
-                "name": "Freefall（视觉控屏+真审批）",
-                "short_name": "Freefall",
+                "name": "Freefall（看屏点鼠标）",
+                "short_name": "Freefall 控屏",
+                "role_desc": "直接看屏点鼠标打字 · 危险点击先在手机问你",
                 "transport": "ws_owner",
                 "available": self.brain.connected,
                 "mode": self.brain.mode,
                 "provider": self.brain.provider,
                 "supports_screenshot": True,
                 "supports_resume": False,
-                "detail": f"{self.brain.provider or '-'} ({self.brain.mode})",
+                "detail": f"模型：{self.brain.provider or '未连接'}（本地 4B 较慢，建议优先用 GPT/Antigravity）",
             },
         ]
-        if agy_mode == "agy_cli":
-            agents.append({
-                "id": "antigravity",
-                "name": "Antigravity（agy CLI）",
-                "short_name": "Antigravity",
-                "transport": "agy_cli",
-                "available": True,
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": agy_info.get("bin", ""),
-            })
-        return agents
 
     # -- Dispatch -----------------------------------------------------------
 
@@ -202,7 +235,7 @@ class AgentRouter:
         mode: str | None = None,
         provider: str | None = None,
         attach_screenshot: bool = False,
-        auto_send: bool = False,
+        auto_send: bool = True,
         parent_local_id: int | None = None,
         resume_session_id: str | None = None,
         actor: str = "mobile",
@@ -234,11 +267,20 @@ class AgentRouter:
         if aid == "antigravity":
             return await self._submit_antigravity(
                 cleaned,
+                auto_send=auto_send,
                 parent_local_id=parent_local_id,
                 actor=actor,
                 source_ip=source_ip,
             )
-        raise ValueError(f"当前未启用该接管适配器：{aid}（桌面 AI 软件请使用顶部一键唤醒栏）")
+        if aid in ("dsh", "workbuddy", "doubao"):
+            return await self._submit_gui_relay(
+                aid,
+                cleaned,
+                auto_send=auto_send,
+                actor=actor,
+                source_ip=source_ip,
+            )
+        raise ValueError(f"不支持的智能体：{aid}")
 
     async def reply_task(
         self,
@@ -456,137 +498,115 @@ class AgentRouter:
                 except Exception:
                     pass
 
-    # -- Claude Code Adapter ------------------------------------------------
-
-    async def _submit_claude(
-        self,
-        text: str,
-        *,
-        parent_local_id: int | None,
-        resume_session_id: str | None,
-        actor: str,
-        source_ip: str | None,
-    ) -> dict[str, Any]:
-        exe = discover_claude_bin(self.cfg.claude_bin)
-        if exe is None:
-            raise RuntimeError("未找到本机 claude.exe")
-        rec = self.ledger.create_task(
-            text,
-            agent="claude",
-            session_id=resume_session_id,
-            mode="cli",
-            provider="claude-code",
-            parent_local_id=parent_local_id,
-            state="active",
-        )
-        local_id = rec["local_id"]
-        self.power.acquire(f"claude-{local_id}")
-        self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "claude", "local_id": local_id})
-        self.bus.publish("task.created", local_id=local_id, agent="claude", source="pilot", text=text)
-
-        cmd = [str(exe), "-p", text, "--output-format", "stream-json", "--verbose"]
-        if resume_session_id:
-            cmd.extend(["--resume", resume_session_id])
-
-        task = asyncio.create_task(self._run_claude_proc(local_id, cmd), name=f"claude-{local_id}")
-        self._running_tasks[local_id] = task
-        return rec
-
-    async def _run_claude_proc(self, local_id: int, cmd: list[str]) -> None:
-        notes: list[str] = []
-        reply_text = ""
-        session_id: str | None = None
-        workdir = Path(self.cfg.agent_workdir) if Path(self.cfg.agent_workdir).exists() else Path.home()
-        try:
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                cwd=str(workdir),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                creationflags=creationflags,
-            )
-            self._running_procs[local_id] = proc
-            assert proc.stdout is not None
-            while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                if ev.get("session_id"):
-                    session_id = str(ev["session_id"])
-                    self.ledger.update_task(local_id, session_id=session_id)
-                if ev.get("type") == "result" and ev.get("result"):
-                    reply_text = str(ev["result"]).strip()
-                    self.ledger.update_task(local_id, reply=reply_text)
-                elif ev.get("type") == "assistant":
-                    msg = ev.get("message") or {}
-                    parts = [b.get("text", "") for b in (msg.get("content") or []) if isinstance(b, dict) and b.get("type") == "text"]
-                    joined = "".join(parts).strip()
-                    if joined:
-                        reply_text = joined
-                        self.ledger.update_task(local_id, reply=reply_text)
-                        self.bus.publish("task.say", local_id=local_id, agent="claude", text=reply_text[:400])
-
-            rc = await proc.wait()
-            stderr_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip() if proc.stderr else ""
-            cur = self.ledger.get_task(local_id)
-            if cur and cur["state"] == "stopped":
-                return
-            if rc == 0:
-                self.ledger.update_task(local_id, session_id=session_id, state="done", outcome="completed", reply=reply_text or "(完成)", notes=notes[-10:])
-                self.bus.publish("task.completed", local_id=local_id, agent="claude", reply=reply_text[:400])
-                await self._notify("Claude Code · 本轮已完成", (reply_text or "任务完成")[:140], {"local_id": local_id, "kind": "completed"})
-            else:
-                err = stderr_txt[-300:] or f"claude exited {rc}"
-                notes.append(err)
-                self.ledger.update_task(local_id, session_id=session_id, state="failed", outcome="error", reply=reply_text or err, notes=notes[-10:])
-                self.bus.publish("task.stopped", local_id=local_id, agent="claude", error=err)
-        except asyncio.CancelledError:
-            self.ledger.update_task(local_id, state="stopped", outcome="stopped")
-            raise
-        except Exception as exc:
-            self.ledger.update_task(local_id, state="failed", outcome="error", notes=[str(exc)])
-        finally:
-            self._running_procs.pop(local_id, None)
-            self._running_tasks.pop(local_id, None)
-            self.power.release(f"claude-{local_id}")
-
     # -- Antigravity Adapter ------------------------------------------------
 
     async def _submit_antigravity(
         self,
         text: str,
         *,
+        auto_send: bool,
         parent_local_id: int | None,
         actor: str,
         source_ip: str | None,
     ) -> dict[str, Any]:
         mode, info = self._antigravity_transport()
-        if mode != "agy_cli":
-            raise RuntimeError("Antigravity 接管需要安装官方 agy.exe CLI（未安装时请使用顶部一键唤醒打开窗口）")
-        exe = info["bin"]
-        rec = self.ledger.create_task(
-            text,
-            agent="antigravity",
-            mode="agy_cli",
-            provider="antigravity:agy",
-            parent_local_id=parent_local_id,
-            state="active",
-        )
-        local_id = rec["local_id"]
-        self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "mode": "agy_cli"})
-        self.bus.publish("task.created", local_id=local_id, agent="antigravity", text=text)
-        task = asyncio.create_task(self._run_agy_cli(local_id, exe, text), name=f"agy-cli-{local_id}")
-        self._running_tasks[local_id] = task
-        return rec
+        if mode == "conversation_api":
+            ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+            csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+            proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+            rec = self.ledger.create_task(
+                text,
+                agent="antigravity",
+                mode="原生直连",
+                provider="antigravity",
+                parent_local_id=parent_local_id,
+                state="active",
+            )
+            local_id = rec["local_id"]
+            payload: dict[str, Any] = {
+                "title": f"手机任务 #{local_id}",
+                "model": "pro",
+                "tags": ["freefall-pilot"],
+                "prompt": [{"text": text}],
+            }
+            if proj_id:
+                payload["projectId"] = proj_id
+            headers = {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": csrf,
+            }
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    f"http://{ls_addr}/product.v1.ConversationService/CreateConversation",
+                    headers=headers,
+                    json=payload,
+                )
+            if r.status_code >= 300:
+                self.ledger.update_task(local_id, state="failed", outcome="error", notes=[f"HTTP {r.status_code}"])
+                raise RuntimeError(f"Antigravity 接口报错：HTTP {r.status_code}")
+            body = r.json()
+            conv = body.get("conversation") or {}
+            cid = str(conv.get("id") or conv.get("conversationId") or "")
+            self.ledger.update_task(local_id, session_id=cid, notes=[f"已在 Antigravity 创建任务会话"])
+            self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "conversation_id": cid})
+            self.bus.publish("task.created", local_id=local_id, agent="antigravity", session_id=cid, text=text)
+            if cid:
+                task = asyncio.create_task(self._poll_antigravity_conv(local_id, ls_addr, csrf, cid), name=f"agy-{local_id}")
+                self._running_tasks[local_id] = task
+            return self.ledger.get_task(local_id) or rec
+
+        if mode == "agy_cli":
+            exe = info["bin"]
+            rec = self.ledger.create_task(
+                text,
+                agent="antigravity",
+                mode="命令行直连",
+                provider="antigravity:agy",
+                parent_local_id=parent_local_id,
+                state="active",
+            )
+            local_id = rec["local_id"]
+            self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "mode": "agy_cli"})
+            self.bus.publish("task.created", local_id=local_id, agent="antigravity", text=text)
+            task = asyncio.create_task(self._run_agy_cli(local_id, exe, text), name=f"agy-cli-{local_id}")
+            self._running_tasks[local_id] = task
+            return rec
+
+        # Fallback: foreground-verified safe window dispatch (never misfires into WeChat)
+        return await self._submit_gui_relay("antigravity", text, auto_send=auto_send, actor=actor, source_ip=source_ip)
+
+    @staticmethod
+    def _read_antigravity_reply(cid: str) -> str:
+        """Read the latest assistant text reply from Antigravity's local transcript."""
+        app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or str(Path.home() / ".gemini" / "antigravity")
+        logs_dir = Path(app_data) / "brain" / cid / ".system_generated" / "logs"
+        tpath = logs_dir / "transcript_full.jsonl"
+        if not tpath.exists():
+            tpath = logs_dir / "transcript.jsonl"
+        if not tpath.exists():
+            return ""
+        last_reply = ""
+        try:
+            for line in tpath.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]:
+                if not line.strip():
+                    continue
+                obj = json.loads(line)
+                source = str(obj.get("source") or "").upper()
+                etype = str(obj.get("type") or "").upper()
+                role = str(obj.get("role") or obj.get("author") or "").lower()
+                if (source == "MODEL" and etype == "PLANNER_RESPONSE") or role in ("assistant", "model"):
+                    txt = obj.get("content") or obj.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        last_reply = txt.strip()
+                    elif isinstance(txt, list):
+                        parts = [str(p.get("text") or "") for p in txt if isinstance(p, dict)]
+                        joined = "\n".join(p for p in parts if p).strip()
+                        if joined:
+                            last_reply = joined
+        except Exception:
+            pass
+        return last_reply[-1500:]
 
     async def _poll_antigravity_conv(self, local_id: int, ls_addr: str, csrf: str, cid: str) -> None:
         headers = {
@@ -594,7 +614,9 @@ class AgentRouter:
             "Connect-Protocol-Version": "1",
             "x-antigravity-csrf-token": csrf,
         }
-        deadline = time.monotonic() + 600
+        seen_running = False
+        started_t = time.monotonic()
+        deadline = started_t + 600
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 while time.monotonic() < deadline:
@@ -606,25 +628,29 @@ class AgentRouter:
                     )
                     if r.status_code != 200:
                         continue
-                    conv = (r.json().get("conversation") or {})
+                    conv = r.json().get("conversation") or {}
                     st = conv.get("state") or {}
                     run_state = str(st.get("runState") or conv.get("runState") or "").upper()
-                    summary = str(st.get("summary") or conv.get("title") or "")
-                    if "IDLE" in run_state or "DONE" in run_state or "COMPLETE" in run_state:
+                    summary = str(st.get("summary") or (conv.get("annotations") or {}).get("title") or "")
+                    if "RUNNING" in run_state:
+                        seen_running = True
+                    # Wait until it actually ran OR at least 8s passed before accepting IDLE
+                    if ("IDLE" in run_state or "DONE" in run_state) and (seen_running or time.monotonic() - started_t > 8.0):
+                        reply_txt = self._read_antigravity_reply(cid) or summary or "Antigravity 本轮已处理完成，请在电脑画面查看"
                         self.ledger.update_task(
                             local_id,
                             state="done",
                             outcome="completed",
-                            reply=summary or f"Antigravity 会话 {cid} 本轮已结束",
+                            reply=reply_txt,
                         )
-                        self.bus.publish("task.completed", local_id=local_id, agent="antigravity", reply=summary)
-                        await self._notify("Antigravity · 本轮已完成", summary or f"会话 {cid}", {"local_id": local_id, "kind": "completed"})
+                        self.bus.publish("task.completed", local_id=local_id, agent="antigravity", reply=reply_txt[:400])
+                        await self._notify("Antigravity · 已完成", reply_txt[:140], {"local_id": local_id, "kind": "completed"})
                         return
         except asyncio.CancelledError:
             self.ledger.update_task(local_id, state="stopped", outcome="stopped")
             raise
         except Exception as exc:
-            self.ledger.append_note(local_id, f"轮询中断：{exc}")
+            self.ledger.append_note(local_id, f"状态查询中断：{exc}")
         finally:
             self._running_tasks.pop(local_id, None)
 
@@ -670,7 +696,7 @@ class AgentRouter:
         rec = self.ledger.create_task(
             text,
             agent=app_id,
-            mode="window_relay_send" if auto_send else "window_relay_copy",
+            mode="核验窗口自动发送" if auto_send else "仅复制到剪贴板",
             provider=f"gui:{app_id}",
             state="done" if ok else "failed",
         )
@@ -678,7 +704,7 @@ class AgentRouter:
             rec["local_id"],
             outcome="completed" if ok else "error",
             reply=str(res.get("message") or ""),
-            notes=[json.dumps(res, ensure_ascii=False)],
+            notes=[],
         ) or rec
         self.ledger.audit(
             actor=actor,

@@ -6,13 +6,13 @@ import asyncio
 import io
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from pilot.agents import AgentRouter, discover_claude_bin, discover_codex_bin
+from pilot.agents import AgentRouter, discover_codex_bin
 from pilot.brain_client import BrainSupervisor, EventBus
 from pilot.config import PilotConfig, load_or_create_config
 from pilot.ledger import Ledger
@@ -42,17 +42,19 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         code = client.post("/api/v1/invites").json()["invite"]
         assert client.post("/api/v1/pair", json={"invite": code, "device_name": "Phone"}).status_code == 200
 
-        # Agents & wake apps list (trimmed strictly to verified programmatic engines)
+        # Agents & wake apps list: 6 supported agents, NO Claude Code
         ag = client.get("/api/v1/agents").json()
         assert ag["ok"] is True
         ids = {a["id"] for a in ag["agents"]}
-        assert {"codex", "freefall"} <= ids
-        assert "dsh" not in ids and "doubao" not in ids
+        assert ids == {"codex", "antigravity", "dsh", "workbuddy", "doubao", "freefall"}
+        assert "claude" not in ids
+        assert all(a.get("role_desc") for a in ag["agents"])
 
         wk = client.get("/api/v1/wake").json()
         assert wk["ok"] is True
         wids = {w["app_id"] for w in wk["apps"]}
-        assert {"antigravity", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch"} <= wids
+        assert {"antigravity", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch", "ollama"} <= wids
+        assert "claude" not in wids
 
         # Mock wake so test does not pop up desktop windows
         pilot.wake.wake = MagicMock(return_value={"ok": True, "app_id": "dsh", "name": "DeepSeek", "action": "focused"})
@@ -60,9 +62,23 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         wr = client.post("/api/v1/wake/dsh")
         assert wr.status_code == 200 and wr.json()["action"] == "focused"
 
-        # Disabled/unverified GUI relay agents are rejected cleanly (400)
-        gr = client.post("/api/v1/tasks", json={"agent": "dsh", "text": "test"})
+        # Rejected unknown/removed agent (claude) cleanly returns 400
+        gr = client.post("/api/v1/tasks", json={"agent": "claude", "text": "test"})
         assert gr.status_code == 400
+
+        # Foreground-verified GUI relay (dsh) routes safely through wake.relay_instruction
+        pilot.wake.relay_instruction = MagicMock(return_value={
+            "ok": True,
+            "app_id": "dsh",
+            "name": "DeepSeek Harness (DSH)",
+            "foreground_verified": True,
+            "pasted_and_sent": True,
+            "message": "已核对前台为「DeepSeek Harness (DSH)」并发送指令",
+        })
+        dsh_res = client.post("/api/v1/tasks", json={"agent": "dsh", "text": "写一段总结", "auto_send": True})
+        assert dsh_res.status_code == 200
+        assert dsh_res.json()["task"]["state"] == "done"
+        pilot.wake.relay_instruction.assert_called_once_with("dsh", "写一段总结", auto_send=True)
 
         # Codex sandbox upgrade requires 409 + PIN; blocked on public tunnel
         pilot.cfg.public_tunnel_mode = True
@@ -79,6 +95,58 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         # Emergency stop drops codex_sandbox back to workspace-write
         es = client.post("/api/v1/stop")
         assert es.status_code == 200 and es.json()["codex_sandbox"] == "workspace-write"
+
+
+def test_relay_instruction_hard_foreground_safety_gate(tmp_path: Path) -> None:
+    """Verify GUI relay NEVER pastes/sends into WeChat or a browser tab with matching title."""
+    injector = MagicMock()
+    wm = WakeManager(tmp_path, injector=injector)
+    wm.wake = MagicMock(return_value={"ok": True, "app_id": "doubao", "name": "豆包", "action": "focused"})
+
+    # Case 1: Foreground is WeChat (even if chat window title contains "豆包"!)
+    with (
+        patch("pilot.wake.focus_window_by_keywords", return_value=(False, "")),
+        patch("pilot.wake.get_foreground_window_info", return_value=(1234, "豆包 - 微信", "weixin.exe")),
+        patch("pilot.wake.set_clipboard_text", return_value=True),
+        patch("pilot.wake.time.sleep", return_value=None),
+        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 5.0]),
+    ):
+        res = wm.relay_instruction("doubao", "帮我写周报", auto_send=True)
+        assert res["ok"] is False
+        assert res["foreground_verified"] is False
+        assert res["pasted_and_sent"] is False
+        assert "防误发已拦截" in res["message"]
+        injector.press_combo.assert_not_called()
+
+    # Case 2: Foreground is Chrome tab mentioning DeepSeek — must ALSO block!
+    wm.wake = MagicMock(return_value={"ok": True, "app_id": "dsh", "name": "DeepSeek", "action": "focused"})
+    with (
+        patch("pilot.wake.focus_window_by_keywords", return_value=(False, "")),
+        patch("pilot.wake.get_foreground_window_info", return_value=(2222, "DeepSeek - Google Chrome", "chrome.exe")),
+        patch("pilot.wake.set_clipboard_text", return_value=True),
+        patch("pilot.wake.time.sleep", return_value=None),
+        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 5.0]),
+    ):
+        res2 = wm.relay_instruction("dsh", "帮我查资料", auto_send=True)
+        assert res2["ok"] is False
+        injector.press_combo.assert_not_called()
+
+    # Case 3: Foreground genuinely matches Doubao app — allows Ctrl+V then Enter
+    wm.wake = MagicMock(return_value={"ok": True, "app_id": "doubao", "name": "豆包", "action": "focused"})
+    with (
+        patch("pilot.wake.focus_window_by_keywords", return_value=(True, "豆包")),
+        patch("pilot.wake.get_foreground_window_info", return_value=(3333, "豆包", "doubao.exe")),
+        patch("pilot.wake.set_clipboard_text", return_value=True),
+        patch("pilot.wake.time.sleep", return_value=None),
+        patch("pilot.wake.time.monotonic", side_effect=[0.0, 0.1, 0.2]),
+    ):
+        res3 = wm.relay_instruction("doubao", "你好豆包", auto_send=True)
+        assert res3["ok"] is True
+        assert res3["foreground_verified"] is True
+        assert res3["pasted_and_sent"] is True
+        assert injector.press_combo.call_count == 2
+        assert injector.press_combo.call_args_list[0].args == (["ctrl", "v"],)
+        assert injector.press_combo.call_args_list[1].args == (["return"],)
 
 
 @pytest.mark.asyncio
