@@ -12,8 +12,8 @@ android {
         applicationId = "com.freefall.pilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.4.3"
+        versionCode = 10
+        versionName = "0.4.4"
     }
 
     buildTypes {
@@ -38,6 +38,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {
@@ -67,4 +71,10 @@ dependencies {
     // Offline QR scanner (zero Google Play Services dependency — ideal for OnePlus/ColorOS)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    // JVM unit tests (fast, zero-emulator MockWebServer verification)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.json:json:20240303")
 }

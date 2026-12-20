@@ -2,7 +2,6 @@ package com.freefall.pilot.net
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
 import com.freefall.pilot.data.*
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +18,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -30,15 +31,16 @@ data class ApiResult<T>(
     val confirmRequired: Boolean = false,
 )
 
-class PilotApi(private val store: PilotStore) {
-    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-    private val wavMedia = "audio/wav".toMediaType()
-
+class PilotApi(
+    private val store: PilotCredentialsStore,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+        .build(),
+) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val wavMedia = "audio/wav".toMediaType()
 
     private val streamClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -52,23 +54,38 @@ class PilotApi(private val store: PilotStore) {
             .header("X-Pilot-Token", store.deviceToken)
     }
 
-    /** Parse scanned QR link like `http://192.168.0.103:8790/?invite=xxxx` */
+    /** Parse scanned QR link like `http://192.168.1.10:8790/?invite=xxxx` */
     fun parsePairQr(raw: String): Pair<String, String>? {
         val trimmed = raw.trim()
-        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
-        val scheme = uri.scheme ?: return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
         val host = uri.host ?: return null
         val portPart = if (uri.port != -1) ":${uri.port}" else ""
-        val invite = uri.getQueryParameter("invite") ?: return null
+        val query = uri.rawQuery ?: return null
+        val invite = query.split("&")
+            .mapNotNull { kv ->
+                val idx = kv.indexOf('=')
+                if (idx <= 0) null
+                else URLDecoder.decode(kv.substring(0, idx), "UTF-8") to URLDecoder.decode(kv.substring(idx + 1), "UTF-8")
+            }
+            .firstOrNull { it.first == "invite" }
+            ?.second
+            ?.trim()
+            .orEmpty()
         if (invite.isBlank()) return null
         return "$scheme://$host$portPart" to invite
     }
 
     suspend fun pair(baseUrl: String, invite: String): ApiResult<String> = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
+        val deviceLabel = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
+            .joinToString(" ")
+            .trim()
+            .ifBlank { "Android" }
         val body = JSONObject()
             .put("invite", invite.trim())
-            .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            .put("device_name", deviceLabel)
             .put("client", "android")
         val req = Request.Builder()
             .url("$cleanBase/api/v1/pair")

@@ -12,8 +12,10 @@ __pycache__/
 config.local.json
 .env
 dist/
+dist-ci/
 build/
 *.egg-info/
+docs/*-handoff.md
 android/local.properties
 android/.gradle/
 android/build/

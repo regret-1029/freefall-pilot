@@ -11,15 +11,26 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Minimal credential & failover URL contract so PilotApi is cleanly JVM unit-testable. */
+interface PilotCredentialsStore {
+    var baseUrl: String
+    var lanUrl: String
+    var remoteUrl: String
+    var deviceToken: String
+    var stopToken: String
+    var deviceName: String
+    fun alternateUrl(): String?
+}
+
 /**
  * Persistent settings + hardware-backed Android Keystore (AES-256-GCM) storage
  * for sensitive device & stop-only tokens. Supports dual LAN / Remote HTTPS failover URLs.
  */
-class PilotStore(context: Context) {
+class PilotStore(context: Context) : PilotCredentialsStore {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("freefall_pilot_prefs", Context.MODE_PRIVATE)
 
-    var baseUrl: String
+    override var baseUrl: String
         get() = prefs.getString("base_url", "") ?: ""
         set(value) {
             val clean = value.trim().trimEnd('/')
@@ -31,23 +42,23 @@ class PilotStore(context: Context) {
             }
         }
 
-    var lanUrl: String
+    override var lanUrl: String
         get() = prefs.getString("lan_url", "") ?: ""
         set(value) = prefs.edit().putString("lan_url", value.trim().trimEnd('/')).apply()
 
-    var remoteUrl: String
+    override var remoteUrl: String
         get() = prefs.getString("remote_url", "") ?: ""
         set(value) = prefs.edit().putString("remote_url", value.trim().trimEnd('/')).apply()
 
-    var deviceToken: String
+    override var deviceToken: String
         get() = readSecret("device_token_enc", legacyKey = "device_token")
         set(value) = writeSecret("device_token_enc", "device_token", value)
 
-    var stopToken: String
+    override var stopToken: String
         get() = readSecret("stop_token_enc", legacyKey = "stop_token")
         set(value) = writeSecret("stop_token_enc", "stop_token", value)
 
-    var deviceName: String
+    override var deviceName: String
         get() = prefs.getString("device_name", "Windows-PC") ?: "Windows-PC"
         set(value) = prefs.edit().putString("device_name", value).apply()
 
@@ -82,7 +93,7 @@ class PilotStore(context: Context) {
         get() = baseUrl.isNotBlank() && deviceToken.isNotBlank()
 
     /** Return alternate URL (LAN <-> Remote HTTPS) for automatic failover when switching WiFi/5G. */
-    fun alternateUrl(): String? {
+    override fun alternateUrl(): String? {
         val cur = baseUrl
         val candidates = listOf(lanUrl, remoteUrl).filter { it.isNotBlank() && it != cur }
         return candidates.firstOrNull()

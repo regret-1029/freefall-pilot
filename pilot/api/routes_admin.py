@@ -1,0 +1,203 @@
+"""Static pages, QR pairing, PIN, tunnel, APK download, device revocation, and audit routes."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import secrets
+import uuid
+from pathlib import Path
+from typing import Any
+
+import qrcode
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .. import __version__
+from ..config import save_config
+from ..security import hash_pin
+from .schemas import PairRequest, SetPinRequest, TunnelActionRequest
+from .state import (
+    COOKIE_NAME,
+    WEB_DIR,
+    AuthContext,
+    PilotAppState,
+    _apk_metadata,
+    _client_ip,
+    _is_https_request,
+    _is_loopback_request,
+    _resolve_apk_path,
+)
+
+
+def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) -> None:
+    if (WEB_DIR / "styles.css").exists():
+        app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index_page() -> Response:
+        idx = WEB_DIR / "index.html"
+        if not idx.exists():
+            return HTMLResponse("<h1>freefall-pilot</h1><p>Web UI missing.</p>", status_code=500)
+        return FileResponse(idx, media_type="text/html; charset=utf-8")
+
+    @app.get("/manifest.webmanifest")
+    async def manifest() -> Response:
+        return FileResponse(WEB_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.api_route("/app.apk", methods=["GET", "HEAD"])
+    async def download_apk() -> Response:
+        apk_file = _resolve_apk_path(state.cfg.resolved_data_dir())
+        if apk_file is None:
+            raise HTTPException(status_code=404, detail="Android APK 尚未提供；请直接使用手机浏览器扫码打开网页版驾驶舱")
+        return FileResponse(
+            apk_file,
+            media_type="application/vnd.android.package-archive",
+            filename="freefall-pilot.apk",
+        )
+
+    @app.get("/pair", response_class=HTMLResponse)
+    async def pair_page(request: Request) -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="/pair is only accessible locally on the PC")
+        return FileResponse(WEB_DIR / "pair.html", media_type="text/html; charset=utf-8")
+
+    @app.post("/api/v1/invites")
+    async def create_invite(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            auth.require_device_or_internal(request)
+        code = secrets.token_urlsafe(18)
+        state.ledger.create_invite(code, ttl_s=300)
+        base = state.tunnel.preferred_base_url().rstrip("/")
+        pair_url = f"{base}/?invite={code}"
+        state.ledger.audit(actor="local-pc", action="create_invite", target="qr_invite", source_ip=_client_ip(request))
+        return {
+            "ok": True,
+            "invite": code,
+            "expires_in_s": 300,
+            "pair_url": pair_url,
+            "preferred_base_url": base,
+        }
+
+    @app.get("/api/v1/qr.png")
+    async def qr_png(request: Request, data: str = "") -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="QR endpoint is loopback-only")
+        if not data or len(data) > 1024:
+            raise HTTPException(status_code=400, detail="invalid QR payload")
+        img = qrcode.make(data, box_size=8, border=2)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return Response(content=buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/pair")
+    async def pair_device(req: PairRequest, request: Request) -> JSONResponse:
+        ip = auth.check_rate_limit(request)
+        if not state.ledger.consume_invite(req.invite.strip()):
+            state.rate_limiter.record_failure(ip)
+            state.ledger.audit(actor="anonymous", action="pair", target="invite", outcome="denied", source_ip=ip)
+            raise HTTPException(status_code=403, detail="配对码无效或已过期，请在电脑重新生成二维码")
+
+        state.rate_limiter.record_success(ip)
+        device_id = "dev_" + uuid.uuid4().hex[:10]
+        raw_token = secrets.token_urlsafe(32)
+        dev = state.ledger.register_device(device_id, req.device_name.strip() or "Mobile", raw_token)
+        state.ledger.audit(actor=f"device:{device_id}", action="pair", target=dev["name"], outcome="ok", source_ip=ip)
+
+        body: dict[str, Any] = {"ok": True, "device": dev}
+        if req.client.strip().lower() == "android":
+            body["token"] = raw_token
+            body["stop_token"] = state.cfg.get_stop_token()
+            body["device_name"] = state.cfg.device_name
+        resp = JSONResponse(body)
+        resp.set_cookie(
+            key=COOKIE_NAME,
+            value=raw_token,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="strict",
+            max_age=60 * 60 * 24 * 30,
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/v1/pin")
+    async def set_pin(req: SetPinRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="PIN can only be set locally on the PC")
+        cleaned = req.pin.strip()
+        if len(cleaned) < 4 or len(cleaned) > 32:
+            raise HTTPException(status_code=400, detail="PIN 长度需为 4–32 位")
+        salt, h = hash_pin(cleaned)
+        state.cfg.pin_salt = salt
+        state.cfg.pin_hash = h
+        save_config(state.cfg, state.config_path)
+        state.ledger.audit(actor="local-pc", action="set_pin", target="pin", risk="high", outcome="ok")
+        return {"ok": True, "pin_configured": True}
+
+    @app.get("/api/v1/local-info")
+    async def local_info(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        apk_file = _resolve_apk_path(state.cfg.resolved_data_dir())
+        apk_meta = _apk_metadata(apk_file)
+        wd_raw = (state.cfg.agent_workdir or "").strip()
+        wd_valid = bool(wd_raw) and Path(wd_raw).exists() and Path(wd_raw).is_dir()
+        warnings: list[str] = []
+        if not wd_valid:
+            warnings.append("尚未配置有效的工作目录（agent_workdir）：Codex 任务会拒绝执行；请运行 freefall-pilot set-workdir <你的目录>。")
+        if not state.cfg.freefall_python().exists():
+            warnings.append("未检测到 Freefall Brain：视觉控屏模式不可用，其他助手与手动遥控不受影响。")
+        return {
+            "version": __version__,
+            "device_name": state.cfg.device_name,
+            "port": state.cfg.port,
+            "agent_workdir": wd_raw,
+            "agent_workdir_valid": wd_valid,
+            "warnings": warnings,
+            "brain": state.brain.status_snapshot(),
+            "tunnel": state.tunnel.info(),
+            "notifier": state.notifier.status(),
+            "pin_configured": bool(state.cfg.pin_hash),
+            **apk_meta,
+            "devices": state.ledger.list_devices(),
+        }
+
+    @app.post("/api/v1/tunnel")
+    async def control_tunnel(req: TunnelActionRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="Tunnel control is loopback-only")
+        if req.action == "start":
+            info = await asyncio.to_thread(state.tunnel.start_cloudflared)
+            state.ledger.audit(actor="local-pc", action="tunnel_start", target=str(info.get("url") or ""), risk="medium")
+            return {"ok": info["state"] == "running", "tunnel": info}
+        if req.action == "stop":
+            info = state.tunnel.stop()
+            state.ledger.audit(actor="local-pc", action="tunnel_stop", target="cloudflared")
+            return {"ok": True, "tunnel": info}
+        raise HTTPException(status_code=400, detail="action must be start or stop")
+
+    @app.get("/api/v1/devices")
+    async def list_devices(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            auth.require_device_or_internal(request)
+        return {"ok": True, "devices": state.ledger.list_devices()}
+
+    @app.post("/api/v1/devices/{device_id}/revoke")
+    async def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
+        actor = "local-pc"
+        ip = _client_ip(request)
+        if not _is_loopback_request(request):
+            actor, ip = auth.require_device_or_internal(request)
+        ok = state.ledger.revoke_device(device_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="device not found")
+        state.ledger.audit(actor=actor, action="revoke_device", target=device_id, risk="high", outcome="ok", source_ip=ip)
+        return {"ok": True, "revoked": device_id}
+
+    @app.get("/api/v1/audit")
+    async def get_audit(request: Request, limit: int = 80) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            auth.require_device_or_internal(request)
+        return {"ok": True, "entries": state.ledger.list_audit(limit=limit)}

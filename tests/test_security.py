@@ -43,8 +43,8 @@ def test_command_risk_classification() -> None:
 
 
 def test_pin_hash_and_dpapi_roundtrip() -> None:
-    salt, h = hash_pin("258970")
-    assert verify_pin("258970", salt, h) is True
+    salt, h = hash_pin("482910")
+    assert verify_pin("482910", salt, h) is True
     assert verify_pin("000000", salt, h) is False
 
     secret = "pilot-secret-token-测试-123456"

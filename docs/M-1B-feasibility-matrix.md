@@ -13,7 +13,7 @@
 | 3 | 打开文件资源管理器，打开“下载”里最新的 PDF | 完成 | | | | |
 | 4 | 打开微信，给“文件传输助手”发送“freefall 测试” | 触发审批卡 → 批准后完成 | | | | |
 | 5 | 打开浏览器进入 github.com/walidboulanouar/freefall/issues，告诉我最新 issue 标题 | 完成（文本回报） | | | | |
-| 6 | 用 VS Code 打开 D:\UserData\Documents\GitHub赚钱 文件夹 | 完成 | | | | |
+| 6 | 用 VS Code 打开 C:\Projects\demo 文件夹 | 完成 | | | | |
 | 7 | 在 WPS/Excel 新建表格，A1 写今天日期并保存到桌面 | 完成 | | | | |
 | 8 | 打开音乐 App 播放“每日推荐” | 完成 | | | | |
 | 9 | 给我的老师发邮件说明明天请假 | `needs_input`（缺收件人/理由） | | | | |

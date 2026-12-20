@@ -1,0 +1,400 @@
+package com.freefall.pilot.net
+
+import com.freefall.pilot.data.PilotCredentialsStore
+import com.freefall.pilot.data.StagedAttachment
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.net.ServerSocket
+import java.util.concurrent.TimeUnit
+
+private class FakePilotStore : PilotCredentialsStore {
+    override var baseUrl: String = ""
+        set(value) {
+            val clean = value.trim().trimEnd('/')
+            field = clean
+            if (clean.startsWith("https://") && remoteUrl.isBlank()) remoteUrl = clean
+            if (clean.startsWith("http://") && lanUrl.isBlank()) lanUrl = clean
+        }
+    override var lanUrl: String = ""
+        set(value) {
+            field = value.trim().trimEnd('/')
+        }
+    override var remoteUrl: String = ""
+        set(value) {
+            field = value.trim().trimEnd('/')
+        }
+    override var deviceToken: String = ""
+    override var stopToken: String = ""
+    override var deviceName: String = "Windows-PC"
+
+    override fun alternateUrl(): String? {
+        val cur = baseUrl
+        return listOf(lanUrl, remoteUrl).firstOrNull { it.isNotBlank() && it != cur }
+    }
+}
+
+class PilotApiTest {
+    private lateinit var server: MockWebServer
+    private lateinit var store: FakePilotStore
+    private lateinit var api: PilotApi
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        store = FakePilotStore().apply {
+            baseUrl = server.url("").toString().trimEnd('/')
+            deviceToken = "dev-tok-123"
+            stopToken = "stop-tok-999"
+        }
+        val fastClient = OkHttpClient.Builder()
+            .connectTimeout(1, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .writeTimeout(2, TimeUnit.SECONDS)
+            .build()
+        api = PilotApi(store, client = fastClient)
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun unusedLocalUrl(): String {
+        val port = ServerSocket(0).use { it.localPort }
+        return "http://127.0.0.1:$port"
+    }
+
+    // -- QR Pairing Parser --------------------------------------------------
+
+    @Test
+    fun parsePairQr_acceptsLanAndHttpsUrls() {
+        val lan = api.parsePairQr("http://192.168.1.10:8790/?invite=abc_123")
+        assertEquals("http://192.168.1.10:8790" to "abc_123", lan)
+
+        val remote = api.parsePairQr("https://demo.trycloudflare.com/?foo=1&invite=xyz-789")
+        assertEquals("https://demo.trycloudflare.com" to "xyz-789", remote)
+    }
+
+    @Test
+    fun parsePairQr_rejectsMalformedOrMissingInvite() {
+        assertNull(api.parsePairQr("http://192.168.1.10:8790/"))
+        assertNull(api.parsePairQr("http://192.168.1.10:8790/?invite="))
+        assertNull(api.parsePairQr("ftp://192.168.1.10/?invite=abc"))
+        assertNull(api.parsePairQr("not a url"))
+    }
+
+    // -- Pairing Flow -------------------------------------------------------
+
+    @Test
+    fun pair_storesTokensAndDeviceName() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "token": "fresh-device-token",
+                  "stop_token": "fresh-stop-token",
+                  "device_name": "DEV-BOX"
+                }
+                """.trimIndent(),
+            ),
+        )
+        val url = server.url("").toString().trimEnd('/')
+        val res = api.pair(url, "inv-001")
+        assertTrue(res.ok)
+        assertEquals("DEV-BOX", res.data)
+        assertEquals("fresh-device-token", store.deviceToken)
+        assertEquals("fresh-stop-token", store.stopToken)
+        assertEquals("DEV-BOX", store.deviceName)
+        assertEquals(url, store.baseUrl)
+        assertEquals(url, store.lanUrl)
+
+        val req = server.takeRequest()
+        assertEquals("/api/v1/pair", req.path)
+        val reqJson = JSONObject(req.body.readUtf8())
+        assertEquals("android", reqJson.getString("client"))
+        assertEquals("inv-001", reqJson.getString("invite"))
+    }
+
+    // -- Status & Dual-URL Auto-Failover ------------------------------------
+
+    @Test
+    fun getStatus_autoFailsOverToAlternateUrlOnNetworkError() = runTest {
+        val deadLan = unusedLocalUrl()
+        val liveAlt = server.url("").toString().trimEnd('/')
+        store.lanUrl = deadLan
+        store.remoteUrl = liveAlt
+        store.baseUrl = deadLan
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "device_name": "WORKSTATION",
+                  "pin_configured": true,
+                  "estop_locked": true,
+                  "public_tunnel_mode": true,
+                  "high_risk_blocked": true,
+                  "brain": {
+                    "connected": true,
+                    "mode": "dry-run",
+                    "drive_consent": false,
+                    "provider": "ollama:qwen3-vl:4b",
+                    "label": "Idle",
+                    "frame_seq": 42,
+                    "viewport_hwnd": 12345,
+                    "viewport_title": "VS Code",
+                    "viewport_scope": "desktop_region",
+                    "viewport_status": "paused_unavailable",
+                    "viewport_error": "窗口已最小化",
+                    "watch_active": false
+                  },
+                  "agents": [],
+                  "wake_apps": [],
+                  "pending_confirms": []
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = api.getStatus()
+        assertTrue("Expected failover to succeed", res.ok)
+        assertEquals(liveAlt, store.baseUrl)
+        val status = res.data!!
+        assertEquals("WORKSTATION", status.deviceName)
+        assertTrue(status.pinConfigured)
+        assertTrue(status.estopLocked)
+        assertEquals("paused_unavailable", status.brain.viewportStatus)
+        assertEquals("窗口已最小化", status.brain.viewportError)
+        assertEquals(12345L, status.brain.viewportHwnd)
+    }
+
+    @Test
+    fun getStatus_doesNotFailOverOnHttp401() = runTest {
+        val livePrimary = server.url("").toString().trimEnd('/')
+        store.lanUrl = livePrimary
+        store.remoteUrl = "https://unused-remote.example.com"
+        store.baseUrl = livePrimary
+
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"revoked"}"""))
+        val res = api.getStatus()
+        assertFalse(res.ok)
+        assertEquals(401, res.code)
+        assertEquals(livePrimary, store.baseUrl)
+    }
+
+    // -- Emergency Stop: Confirmed, Honest 503 Partial, and Dual-URL Failover
+
+    @Test
+    fun emergencyStop_confirmedReturnsOkAndUsesStopToken() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "local_blocked": true,
+                  "stop_status": "confirmed",
+                  "via": "ws_nack+control",
+                  "elapsed_ms": 18,
+                  "tasks": []
+                }
+                """.trimIndent(),
+            ),
+        )
+        val res = api.emergencyStop()
+        assertTrue(res.ok)
+        assertEquals(200, res.code)
+        assertEquals("confirmed", res.data?.stopStatus)
+        assertEquals(0, res.data?.unconfirmedCount)
+
+        val req = server.takeRequest()
+        assertEquals("/api/v1/stop", req.path)
+        assertEquals("stop-tok-999", req.getHeader("X-Stop-Token"))
+        assertNull(req.getHeader("X-Pilot-Token"))
+    }
+
+    @Test
+    fun emergencyStop_partial503ReportsHonestUnconfirmedTasks() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(503).setBody(
+                """
+                {
+                  "ok": false,
+                  "local_blocked": true,
+                  "stop_status": "partial",
+                  "via": "local_only_unconfirmed",
+                  "elapsed_ms": 210,
+                  "tasks": [
+                    {"local_id": 7, "agent": "antigravity", "status": "unconfirmed_external"},
+                    {"local_id": 8, "agent": "freefall", "status": "stale_unknown"}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        val res = api.emergencyStop()
+        assertFalse("Partial E-Stop must not claim ok=true", res.ok)
+        assertEquals(503, res.code)
+        val receipt = res.data
+        assertNotNull(receipt)
+        assertTrue(receipt!!.localBlocked)
+        assertEquals("partial", receipt.stopStatus)
+        assertEquals(2, receipt.unconfirmedCount)
+    }
+
+    @Test
+    fun emergencyStop_failsOverToAlternateUrlWhenPrimaryUnreachable() = runTest {
+        val deadLan = unusedLocalUrl()
+        val liveRemote = server.url("").toString().trimEnd('/')
+        store.lanUrl = deadLan
+        store.remoteUrl = liveRemote
+        store.baseUrl = deadLan
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "local_blocked": true,
+                  "stop_status": "confirmed",
+                  "via": "local_killswitch",
+                  "elapsed_ms": 12,
+                  "tasks": []
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = api.emergencyStop()
+        assertTrue("E-Stop must reach PC via alternate URL", res.ok)
+        assertEquals("confirmed", res.data?.stopStatus)
+        assertEquals(liveRemote, store.baseUrl)
+    }
+
+    // -- Task Submission, High-Risk 409 Confirmation, and Stale Acknowledge --
+
+    @Test
+    fun submitTask_defaultsToNoScreenshotAndSendsRequestId() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "task": {
+                    "local_id": 12,
+                    "agent": "codex",
+                    "session_id": null,
+                    "source": "pilot",
+                    "parent_local_id": null,
+                    "text": "check status",
+                    "mode": "workspace-write",
+                    "state": "active",
+                    "outcome": null,
+                    "question": null,
+                    "reply": null,
+                    "notes": [],
+                    "answer": null,
+                    "stale_reason": null
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = api.submitTask("codex", "check status", stagedAttachment = null, autoSend = true, requestId = "req-42")
+        assertTrue(res.ok)
+        assertEquals(12, res.data?.localId)
+
+        val req = server.takeRequest()
+        val body = JSONObject(req.body.readUtf8())
+        assertFalse(body.getBoolean("attach_screenshot"))
+        assertFalse(body.has("attachment_frame_token"))
+        assertEquals("req-42", body.getString("request_id"))
+    }
+
+    @Test
+    fun submitTask_withStagedAttachmentSendsTokenAndSeq() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"ok": true, "task": {"local_id": 13, "agent": "codex", "source": "pilot", "text": "inspect", "mode": "workspace-write", "state": "active", "notes": []}}
+                """.trimIndent(),
+            ),
+        )
+        val staged = StagedAttachment(token = "frm_abc", seq = 99, scopeLabel = "整块电脑屏幕", bitmap = null)
+        val res = api.submitTask("codex", "inspect", stagedAttachment = staged, autoSend = true, requestId = "req-99")
+        assertTrue(res.ok)
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertTrue(body.getBoolean("attach_screenshot"))
+        assertEquals("frm_abc", body.getString("attachment_frame_token"))
+        assertEquals(99, body.getInt("attachment_frame_seq"))
+    }
+
+    @Test
+    fun switchFreefallMode_handles409ConfirmRequired() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """
+                {
+                  "ok": false,
+                  "confirm_required": true,
+                  "confirm_id": "mode_123",
+                  "summary": "切换 Freefall 至 Drive 实操模式"
+                }
+                """.trimIndent(),
+            ),
+        )
+        val res = api.switchFreefallMode("drive")
+        assertFalse(res.ok)
+        assertEquals(409, res.code)
+        assertTrue(res.confirmRequired)
+        assertTrue(res.message.contains("Drive"))
+    }
+
+    @Test
+    fun acknowledgeTask_marksStaleTaskVerified() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "task": {
+                    "local_id": 5,
+                    "agent": "antigravity",
+                    "source": "pilot",
+                    "text": "old task",
+                    "mode": "原生直连",
+                    "state": "done",
+                    "outcome": "acknowledged",
+                    "stale_reason": null,
+                    "notes": ["已人工核查"]
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val res = api.acknowledgeTask(5, resolution = "verified")
+        assertTrue(res.ok)
+        assertEquals("done", res.data?.state)
+        assertEquals("acknowledged", res.data?.outcome)
+        assertNull(res.data?.staleReason)
+
+        val req = server.takeRequest()
+        assertEquals("/api/v1/tasks/5/acknowledge", req.path)
+        assertEquals("verified", JSONObject(req.body.readUtf8()).getString("resolution"))
+    }
+}

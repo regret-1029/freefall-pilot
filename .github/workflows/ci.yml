@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  python-backend:
+    name: Python Tests, Web Lint & Wheel Smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Set up Node.js (for Web UI syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install package and dev dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip build
+          pip install -e ".[dev]"
+
+      - name: Run isolated pytest suite
+        shell: pwsh
+        run: |
+          python -B -m pytest -q -p no:cacheprovider -k "not real_windows and not real_freefall and not live_codex"
+
+      - name: Check Web PWA JavaScript syntax
+        shell: pwsh
+        run: |
+          node --check pilot/web/app.js
+
+      - name: Build wheel and verify clean-venv installation
+        shell: pwsh
+        run: |
+          python -m build --wheel --outdir dist-ci
+          $wheel = Get-ChildItem dist-ci\*.whl | Select-Object -First 1
+          if (-not $wheel) { throw "Wheel build failed" }
+          $tmpVenv = Join-Path $env:RUNNER_TEMP "pilot-wheel-venv"
+          python -m venv $tmpVenv
+          & "$tmpVenv\Scripts\pip.exe" install --no-cache-dir $wheel.FullName
+          & "$tmpVenv\Scripts\freefall-pilot.exe" --version
+          & "$tmpVenv\Scripts\freefall-pilot.exe" --config (Join-Path $env:RUNNER_TEMP "ci-config.json") info
+
+  android-client:
+    name: Android Unit Tests & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Assemble debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon

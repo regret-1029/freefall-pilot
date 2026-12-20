@@ -53,7 +53,7 @@ def test_full_api_security_and_workflows(tmp_path: Path) -> None:
         assert client.post("/api/v1/pin", json={"pin": "1234"}, headers={"X-Forwarded-For": "203.0.113.5"}).status_code == 403
 
         # 3) Local PC sets PIN and creates 1-time invite
-        assert client.post("/api/v1/pin", json={"pin": "258970"}).status_code == 200
+        assert client.post("/api/v1/pin", json={"pin": "482910"}).status_code == 200
         inv = client.post("/api/v1/invites").json()
         assert inv["ok"] is True
         code = inv["invite"]
@@ -109,7 +109,7 @@ def test_full_api_security_and_workflows(tmp_path: Path) -> None:
         assert hi.status_code == 409
         cid = hi.json()["confirm_id"]
         assert client.post(f"/api/v1/confirm/{cid}", json={"approved": True, "pin": "999999"}).status_code == 403
-        ok_hi = client.post(f"/api/v1/confirm/{cid}", json={"approved": True, "pin": "258970"})
+        ok_hi = client.post(f"/api/v1/confirm/{cid}", json={"approved": True, "pin": "482910"})
         assert ok_hi.status_code == 200 and ok_hi.json()["confirm"]["status"] == "approved"
 
         # 10) Public tunnel mode hard-blocks high-risk commands, drive mode, AND direct /api/v1/input

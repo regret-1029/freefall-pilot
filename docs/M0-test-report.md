@@ -36,7 +36,7 @@
      - 将用户/系统环境变量 `OLLAMA_CONTEXT_LENGTH` 调大到 `8192` 并重启 Ollama；或
      - 启动 pilot 时传 `--provider openai:gpt-5.4`（本机已检测到 `$OPENAI_API_KEY`）。
 2. **手机实机网络与体验尚未实测**：
-   - 需在本机运行 `.\scripts\start_pilot.ps1 -Lan -OpenPair`，用一加手机分别在局域网 WiFi（`http://192.168.0.103:8790`）和点击开启 Cloudflare Quick Tunnel 后的蜂窝网络实测配对、实时画面、审批卡片和急停。
+   - 需在本机运行 `.\scripts\start_pilot.ps1 -Lan -OpenPair`，用 Android 手机分别在局域网 Wi-Fi（`http://192.168.1.10:8790`）和点击开启 Cloudflare Quick Tunnel 后的蜂窝网络实测配对、实时画面、审批卡片和急停。
 3. **M-1B 10 题真机可行性摸底尚未填表**：
    - 解决差距 #1 后，在 [docs/M-1B-feasibility-matrix.md](M-1B-feasibility-matrix.md) 逐题实测并记录真实做对率。
 4. **`voice-ai-launcher` 8787 回归清单（人工项）**：

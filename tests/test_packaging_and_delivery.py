@@ -30,24 +30,37 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.4.3"
+    assert m_py and m_py.group(1) == __version__ == "0.4.4"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert f'versionName = "{__version__}"' in gradle
     m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-    assert m_vc and int(m_vc.group(1)) >= 9
+    assert m_vc and int(m_vc.group(1)) >= 10
 
     # Default config & example config must not leak author-specific paths
     assert PilotConfig().agent_workdir == ""
     cfg_example = json.loads((repo / "config.example.json").read_text(encoding="utf-8"))
     assert cfg_example.get("agent_workdir") == ""
 
-    for rel in ("pilot/config.py", "pilot/wake.py", "config.example.json", "scripts/install_autostart.ps1", "README.md"):
+    for rel in (
+        "pilot/config.py",
+        "pilot/wake.py",
+        "config.example.json",
+        "scripts/install_autostart.ps1",
+        "scripts/start_pilot.ps1",
+        "android/gradle.properties",
+        "docs/M-1B-feasibility-matrix.md",
+        "docs/M0-test-report.md",
+        "README.md",
+        "README_ZH.md",
+    ):
         text = (repo / rel).read_text(encoding="utf-8")
-        assert "25897" not in text, f"Personal username leaked in {rel}"
-        assert "GitHub赚钱" not in text, f"Personal repo path leaked in {rel}"
+        assert not re.search(r"[A-Za-z]:\\Users\\[^\\\s\"'<>]+", text), f"Hardcoded user profile path leaked in {rel}"
+        assert "org.gradle.java.home=" not in text, f"Machine-specific Gradle JDK path leaked in {rel}"
         assert r"D:\Ollama" not in text, f"Personal Ollama drive path leaked in {rel}"
+        assert r"D:\AndroidSdk" not in text, f"Personal Android SDK path leaked in {rel}"
+        assert "Eclipse Adoptium" not in text, f"Personal JDK path leaked in {rel}"
 
 
 def test_d1_cli_set_workdir_and_info_warnings(tmp_path: Path, capsys) -> None:
