@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .agents import AgentRouter
 from .brain_client import BrainSupervisor, EventBus
 from .config import PilotConfig, save_config
 from .launcher_bridge import LauncherBridge
@@ -27,6 +28,7 @@ from .notifier import Notifier
 from .power import PowerKeepAwake
 from .security import AuthRateLimiter, classify_command, constant_time_eq, hash_pin, verify_pin
 from .tunnel import TunnelManager
+from .wake import WakeManager
 from .win_input import CommandExecutor
 
 logger = logging.getLogger("pilot.server")
@@ -41,12 +43,22 @@ class PairRequest(BaseModel):
 
 class TaskCreateRequest(BaseModel):
     text: str
+    agent: str | None = None
     mode: str | None = None
     provider: str | None = None
+    attach_screenshot: bool = False
+    auto_send: bool = False
+    parent_local_id: int | None = None
+    resume_session_id: str | None = None
 
 
 class TaskAnswerRequest(BaseModel):
     answer: str
+    attach_screenshot: bool = False
+
+
+class CodexSandboxRequest(BaseModel):
+    sandbox: str
 
 
 class ConfirmActionRequest(BaseModel):
@@ -89,6 +101,7 @@ class PilotAppState:
         self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
         self.rate_limiter = AuthRateLimiter()
         executor = CommandExecutor(open_app_callback=self.launcher.launch_indexed_app_sync)
+        self.wake = WakeManager(Path(cfg.launcher_dir), injector=executor.injector)
         self.brain = BrainSupervisor(
             cfg,
             self.ledger,
@@ -98,6 +111,15 @@ class PilotAppState:
             notify_callback=self.notifier.send,
             capture_fn=capture_fn,
             spawn_brain=spawn_brain,
+        )
+        self.agents = AgentRouter(
+            cfg,
+            self.ledger,
+            self.bus,
+            self.brain,
+            self.wake,
+            self.power,
+            notify_callback=self.notifier.send,
         )
 
     def is_public_tunnel(self, request: Request) -> bool:
@@ -358,9 +380,74 @@ def create_app(
                 "rustdesk": f"rustdesk://{state.cfg.rustdesk_id}" if state.cfg.rustdesk_id else "",
                 "moonlight": state.cfg.moonlight_host,
             },
+            "agents": state.agents.list_agents(),
+            "wake_apps": state.wake.list_apps(),
             "active_tasks": state.ledger.list_active_pilot_tasks(),
             "pending_confirms": state.ledger.list_pending_confirms(),
         }
+
+    @app.get("/api/v1/agents")
+    async def list_agents(request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        return {"ok": True, "agents": state.agents.list_agents()}
+
+    @app.get("/api/v1/wake")
+    async def list_wake_apps(request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        return {"ok": True, "apps": state.wake.list_apps()}
+
+    @app.post("/api/v1/wake/{app_id}")
+    async def wake_app(app_id: str, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request, allow_internal=True)
+        try:
+            res = await asyncio.to_thread(state.wake.wake, app_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        state.ledger.audit(
+            actor=actor,
+            action="wake_app",
+            target=app_id,
+            risk="low",
+            outcome=str(res.get("action") or ("ok" if res.get("ok") else "failed")),
+            source_ip=ip,
+            detail=res,
+        )
+        state.bus.publish("wake.result", **res)
+        return res
+
+    @app.post("/api/v1/codex/sandbox")
+    async def set_codex_sandbox(req: CodexSandboxRequest, request: Request) -> JSONResponse:
+        actor, ip = _require_device_or_internal(request)
+        sb = req.sandbox.strip().lower()
+        if sb not in ("read-only", "workspace-write", "danger-full-access"):
+            raise HTTPException(status_code=400, detail="sandbox 仅支持 read-only / workspace-write / danger-full-access")
+        if sb != "danger-full-access":
+            state.agents.codex_sandbox = sb
+            state.ledger.audit(actor=actor, action="codex_sandbox", target=sb, risk="low", outcome="ok", source_ip=ip)
+            return JSONResponse({"ok": True, "sandbox": sb})
+        if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+            raise HTTPException(status_code=403, detail="公网穿透模式下默认禁止开启 Codex 全权限模式")
+        cid = "csb_" + uuid.uuid4().hex[:12]
+        rec = state.ledger.create_confirm(
+            cid,
+            kind="codex_sandbox",
+            summary="开启 GPT/Codex 全权限操控模式（danger-full-access：允许修改工作区外文件与系统操作）",
+            countdown_s=60,
+            detail={"sandbox": "danger-full-access"},
+        )
+        state.bus.publish("confirm.required", confirm_id=cid, kind="codex_sandbox", summary=rec["summary"], countdown_s=60, expires_at=rec["expires_at"])
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "confirm_required": True,
+                "confirm_id": cid,
+                "kind": "codex_sandbox",
+                "summary": rec["summary"],
+                "pin_required": bool(state.cfg.pin_hash),
+                "expires_at": rec["expires_at"],
+            },
+        )
 
     @app.post("/api/v1/mode")
     async def switch_mode(req: ModeSwitchRequest, request: Request) -> JSONResponse:
@@ -416,11 +503,18 @@ def create_app(
     @app.post("/api/v1/tasks")
     async def create_task(req: TaskCreateRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request, allow_internal=True)
+        # Preserve default "freefall" for internal voice-ai-launcher dispatch when agent omitted
+        agent = req.agent or ("freefall" if actor == "local-launcher" else state.cfg.default_agent)
         try:
-            rec = await state.brain.submit_task(
+            rec = await state.agents.submit(
+                agent,
                 req.text,
                 mode=req.mode,
                 provider=req.provider,
+                attach_screenshot=req.attach_screenshot,
+                auto_send=req.auto_send,
+                parent_local_id=req.parent_local_id,
+                resume_session_id=req.resume_session_id,
                 actor=actor,
                 source_ip=ip,
             )
@@ -446,10 +540,17 @@ def create_app(
         return {"ok": True, "task": rec}
 
     @app.post("/api/v1/tasks/{local_id}/answer")
+    @app.post("/api/v1/tasks/{local_id}/reply")
     async def answer_task(local_id: int, req: TaskAnswerRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
         try:
-            new_rec = await state.brain.answer_task(local_id, req.answer, actor=actor, source_ip=ip)
+            new_rec = await state.agents.reply_task(
+                local_id,
+                req.answer,
+                attach_screenshot=req.attach_screenshot,
+                actor=actor,
+                source_ip=ip,
+            )
             return {"ok": True, "new_local_id": new_rec["local_id"], "task": new_rec}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -461,7 +562,7 @@ def create_app(
     @app.post("/api/v1/stop")
     async def emergency_stop(request: Request) -> dict[str, Any]:
         actor, ip = _require_stop_auth(request)
-        return await state.brain.emergency_stop(actor=actor, source_ip=ip)
+        return await state.agents.emergency_stop_all(actor=actor, source_ip=ip)
 
     @app.post("/api/v1/reconcile")
     async def reconcile(request: Request) -> dict[str, Any]:
@@ -519,6 +620,18 @@ def create_app(
             updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
             state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="mode", status="approved")
             return {"ok": True, "confirm": updated, **res}
+
+        if kind == "codex_sandbox":
+            if not req.approved:
+                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
+                state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="codex_sandbox", status="rejected")
+                return {"ok": True, "confirm": updated}
+            target_sb = str((rec.get("detail") or {}).get("sandbox") or "danger-full-access")
+            state.agents.codex_sandbox = target_sb
+            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
+            state.ledger.audit(actor=actor, action="codex_sandbox", target=target_sb, risk="high", outcome="approved", source_ip=ip)
+            state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="codex_sandbox", status="approved")
+            return {"ok": True, "confirm": updated, "sandbox": target_sb}
 
         if kind == "command":
             if not req.approved:

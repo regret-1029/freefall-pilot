@@ -1,0 +1,358 @@
+"""Cold-boot AI app wake bar, Win32 window focus, Unicode clipboard, and GUI window relay."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from ctypes import wintypes
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .win_input import WinInputInjector
+
+logger = logging.getLogger("pilot.wake")
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+SW_RESTORE = 9
+
+
+@dataclass(frozen=True)
+class WakeAppSpec:
+    app_id: str
+    name: str
+    short_label: str
+    launch_type: str  # "exe" | "startapp"
+    target: str
+    process_names: tuple[str, ...]
+    title_keywords: tuple[str, ...]
+    index_names: tuple[str, ...] = ()
+
+
+DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
+    WakeAppSpec(
+        app_id="antigravity",
+        name="Antigravity",
+        short_label="Antigravity",
+        launch_type="exe",
+        target=str(Path.home() / "AppData" / "Local" / "Programs" / "antigravity" / "Antigravity.exe"),
+        process_names=("antigravity.exe",),
+        title_keywords=("antigravity",),
+        index_names=("antigravity",),
+    ),
+    WakeAppSpec(
+        app_id="chatgpt",
+        name="ChatGPT / Codex",
+        short_label="ChatGPT",
+        launch_type="startapp",
+        target="OpenAI.Codex_2p2nqsd0c76g0!App",
+        process_names=("chatgpt.exe", "codex.exe"),
+        title_keywords=("chatgpt", "codex"),
+        index_names=("chatgpt", "codex"),
+    ),
+    WakeAppSpec(
+        app_id="dsh",
+        name="DeepSeek Harness (DSH)",
+        short_label="DeepSeek",
+        launch_type="startapp",
+        target="ai.deepseek.dsh.desktop",
+        process_names=("dsh.exe", "dsh desktop.exe", "deepseek.exe"),
+        title_keywords=("dsh", "deepseek"),
+        index_names=("dsh desktop", "deepseek"),
+    ),
+    WakeAppSpec(
+        app_id="workbuddy",
+        name="WorkBuddy",
+        short_label="WorkBuddy",
+        launch_type="exe",
+        target=str(Path.home() / "AppData" / "Local" / "Programs" / "WorkBuddy" / "WorkBuddy.exe"),
+        process_names=("workbuddy.exe",),
+        title_keywords=("workbuddy",),
+        index_names=("workbuddy",),
+    ),
+    WakeAppSpec(
+        app_id="doubao",
+        name="豆包 Desktop",
+        short_label="豆包",
+        launch_type="startapp",
+        target="Doubao.ChatApp",
+        process_names=("doubao.exe",),
+        title_keywords=("豆包", "doubao"),
+        index_names=("豆包", "doubao"),
+    ),
+    WakeAppSpec(
+        app_id="claude",
+        name="Claude Desktop",
+        short_label="Claude",
+        launch_type="startapp",
+        target="Claude_pzs8sxrjxfjjc!Claude",
+        process_names=("claude.exe",),
+        title_keywords=("claude",),
+        index_names=("claude",),
+    ),
+    WakeAppSpec(
+        app_id="ccswitch",
+        name="CC Switch (15732 代理)",
+        short_label="CC Switch",
+        launch_type="startapp",
+        target="com.ccswitch.desktop",
+        process_names=("cc-switch.exe", "cc switch.exe", "ccswitch.exe"),
+        title_keywords=("cc switch", "cc-switch"),
+        index_names=("cc switch",),
+    ),
+    WakeAppSpec(
+        app_id="ollama",
+        name="Ollama 本地模型",
+        short_label="Ollama",
+        launch_type="exe",
+        target=r"D:\Ollama\ollama app.exe",
+        process_names=("ollama.exe", "ollama app.exe"),
+        title_keywords=("ollama",),
+        index_names=("ollama",),
+    ),
+]
+
+
+def _running_process_names() -> set[str]:
+    if sys.platform != "win32":
+        return set()
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="gbk",
+            errors="replace",
+            timeout=3,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        names: set[str] = set()
+        for line in proc.stdout.splitlines():
+            if line.startswith('"'):
+                parts = line.split('",')
+                if parts:
+                    names.add(parts[0].strip('"').lower())
+        return names
+    except Exception:
+        return set()
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Write UTF-16 text cleanly to the Windows clipboard."""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.restype = wintypes.BOOL
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    raw = (text + "\0").encode("utf-16-le")
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        return bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
+    finally:
+        user32.CloseClipboard()
+
+
+def focus_window_by_keywords(title_keywords: tuple[str, ...]) -> tuple[bool, str]:
+    """Find a visible top-level window matching any title keyword and bring it to foreground."""
+    if sys.platform != "win32" or not title_keywords:
+        return False, ""
+    user32 = ctypes.windll.user32
+    matches: list[tuple[int, str]] = []
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value
+        low = title.lower()
+        if any(kw in low for kw in title_keywords):
+            matches.append((hwnd, title))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    if not matches:
+        return False, ""
+    hwnd, title = matches[0]
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        # Attach thread input briefly to permit SetForegroundWindow cleanly
+        fg = user32.GetForegroundWindow()
+        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(fg_tid, cur_tid, True)
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if fg_tid and fg_tid != cur_tid:
+                user32.AttachThreadInput(fg_tid, cur_tid, False)
+        return True, title
+    except Exception as exc:
+        logger.debug("focus_window failed: %s", exc)
+        return False, title
+
+
+class WakeManager:
+    """Cold-boot launcher and window relay for installed desktop AI apps."""
+
+    def __init__(self, launcher_dir: Path, injector: WinInputInjector | None = None) -> None:
+        self.launcher_dir = launcher_dir
+        self.injector = injector or WinInputInjector()
+        self.specs: dict[str, WakeAppSpec] = {s.app_id: s for s in DEFAULT_WAKE_APPS}
+        self._indexed_cache: list[dict[str, Any]] | None = None
+
+    def _load_indexed_apps(self) -> list[dict[str, Any]]:
+        if self._indexed_cache is not None:
+            return self._indexed_cache
+        idx_path = self.launcher_dir / "indexed_apps.json"
+        if not idx_path.exists():
+            return []
+        try:
+            raw = json.loads(idx_path.read_text(encoding="utf-8-sig"))
+            self._indexed_cache = raw if isinstance(raw, list) else raw.get("apps", [])
+            return self._indexed_cache
+        except Exception:
+            return []
+
+    def _resolve_target(self, spec: WakeAppSpec) -> tuple[str, str]:
+        if spec.launch_type == "exe" and Path(spec.target).exists():
+            return "exe", spec.target
+        # Fallback to indexed_apps.json
+        for entry in self._load_indexed_apps():
+            name = str(entry.get("name") or "").lower()
+            if name in spec.index_names:
+                lt = str(entry.get("launch_type") or entry.get("kind") or "exe")
+                tgt = str(entry.get("target") or "")
+                if tgt:
+                    return lt, tgt
+        return spec.launch_type, spec.target
+
+    def list_apps(self) -> list[dict[str, Any]]:
+        running_procs = _running_process_names()
+        out: list[dict[str, Any]] = []
+        for spec in self.specs.values():
+            lt, tgt = self._resolve_target(spec)
+            installed = (lt == "startapp" and bool(tgt)) or (lt == "exe" and Path(tgt).exists())
+            running = any(p in running_procs for p in spec.process_names)
+            out.append({
+                "app_id": spec.app_id,
+                "name": spec.name,
+                "short_label": spec.short_label,
+                "installed": installed,
+                "running": running,
+                "launch_type": lt,
+            })
+        return out
+
+    def wake(self, app_id: str) -> dict[str, Any]:
+        spec = self.specs.get(app_id)
+        if spec is None:
+            raise KeyError(f"unknown wake app: {app_id}")
+
+        # If window already exists, bring it forward first
+        focused, title = focus_window_by_keywords(spec.title_keywords)
+        if focused:
+            return {"ok": True, "app_id": app_id, "name": spec.name, "action": "focused", "window": title}
+
+        lt, tgt = self._resolve_target(spec)
+        if sys.platform != "win32":
+            return {"ok": False, "app_id": app_id, "name": spec.name, "message": "Windows only"}
+        try:
+            if lt == "startapp":
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{tgt}"], close_fds=True)
+            elif lt == "exe":
+                if not Path(tgt).exists():
+                    return {"ok": False, "app_id": app_id, "name": spec.name, "message": f"未找到程序：{tgt}"}
+                subprocess.Popen([tgt], close_fds=True)
+            else:
+                os.startfile(tgt)  # type: ignore[attr-defined]
+            return {"ok": True, "app_id": app_id, "name": spec.name, "action": "launched", "target": tgt}
+        except Exception as exc:
+            return {"ok": False, "app_id": app_id, "name": spec.name, "message": str(exc)}
+
+    def relay_instruction(self, app_id: str, text: str, *, auto_send: bool = False) -> dict[str, Any]:
+        """Wake/focus desktop AI app, put instruction in clipboard, optionally paste & press Enter."""
+        spec = self.specs.get(app_id)
+        if spec is None:
+            raise KeyError(f"unknown app: {app_id}")
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("instruction cannot be empty")
+
+        wake_res = self.wake(app_id)
+        if not wake_res.get("ok"):
+            return wake_res
+
+        # If freshly launched, give window a brief moment to appear then focus it
+        if wake_res.get("action") == "launched":
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                ok_f, _ = focus_window_by_keywords(spec.title_keywords)
+                if ok_f:
+                    break
+                time.sleep(0.25)
+
+        copied = set_clipboard_text(cleaned)
+        sent = False
+        if copied and auto_send and sys.platform == "win32":
+            time.sleep(0.15)
+            self.injector.press_combo(["ctrl", "v"])
+            time.sleep(0.15)
+            self.injector.press_combo(["return"])
+            sent = True
+
+        return {
+            "ok": True,
+            "app_id": app_id,
+            "name": spec.name,
+            "wake_action": wake_res.get("action"),
+            "clipboard_copied": copied,
+            "pasted_and_sent": sent,
+            "message": (
+                f"已聚焦 {spec.name} 并粘贴发送指令"
+                if sent
+                else f"已唤醒/聚焦 {spec.name}，指令已写入剪贴板（未自动发送，可在屏幕窗核对后粘贴）"
+            ),
+        }

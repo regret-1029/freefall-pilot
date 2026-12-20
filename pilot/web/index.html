@@ -36,14 +36,21 @@
     </section>
 
     <div id="cockpit" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-      <!-- Dual selectors -->
+      <!-- Cold-boot one-tap AI wake bar -->
+      <section id="wakeBar" class="wake-bar" aria-label="一键唤醒 AI 工具"></section>
+
+      <!-- Dual selectors: Active Brain + Device/Status -->
       <section class="selectors">
         <div class="selector-pill">
-          <span id="modeDot" class="dot"></span>
-          <select id="modeSelect" aria-label="执行模式">
-            <option value="dry-run">Freefall · Dry-Run 预览</option>
-            <option value="guide">Freefall · Guide 仅引导</option>
-            <option value="drive">Freefall · Drive 实操</option>
+          <span id="agentDot" class="dot ok"></span>
+          <select id="agentSelect" aria-label="接管智能体">
+            <option value="codex">GPT / Codex (ChatGPT)</option>
+            <option value="antigravity">Antigravity (我)</option>
+            <option value="claude">Claude Code</option>
+            <option value="freefall">Freefall 视觉控屏</option>
+            <option value="dsh">DeepSeek (窗口接力)</option>
+            <option value="workbuddy">WorkBuddy (窗口接力)</option>
+            <option value="doubao">豆包 (窗口接力)</option>
           </select>
         </div>
         <div class="selector-pill">
@@ -51,6 +58,9 @@
           <span id="deviceTitle" class="device-label">连接中…</span>
         </div>
       </section>
+
+      <!-- Context-aware options for selected brain -->
+      <section id="agentOpts" class="agent-opts"></section>
 
       <!-- Live Activity / Approval / Needs-Input stack -->
       <section id="liveStack" class="live-stack"></section>
@@ -71,9 +81,9 @@
         </div>
       </section>
 
-      <!-- Mode tabs: Freefall tasks vs System commands -->
+      <!-- Mode tabs: AI Brain takeover vs System commands -->
       <section class="tabs">
-        <button id="tabTask" class="tab-btn active">Freefall 任务</button>
+        <button id="tabTask" class="tab-btn active">智能体接管</button>
         <button id="tabCmd" class="tab-btn">系统遥控命令</button>
       </section>
 

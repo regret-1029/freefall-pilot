@@ -2,6 +2,10 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     tab: "task", // "task" | "cmd"
+    agent: localStorage.getItem("pilot_agent") || "codex",
+    attachScreenshot: true,
+    autoSendRelay: false,
+    replyTargetId: null,
     streaming: true,
     zoomed: false,
     status: null,
@@ -9,8 +13,6 @@
     confirms: [],
     sse: null,
     lastSeq: 0,
-    mediaRecorder: null,
-    audioChunks: [],
   };
 
   function toast(msg, ms = 2600) {
@@ -57,9 +59,7 @@
     });
     if (!r.ok) {
       $("authMsg").textContent = r.data.detail || "配对失败，请重新扫码";
-      $("authGate").classList.remove("hidden");
-      $("cockpit").classList.add("hidden");
-      $("composer").classList.add("hidden");
+      showAuthGate();
       return false;
     }
     toast("设备配对成功");
@@ -109,22 +109,53 @@
     state.status = st.data;
     state.tasks = tk.ok ? (tk.data.tasks || []) : [];
     state.confirms = cf.ok ? (cf.data.confirms || []) : [];
+    renderWakeBar();
     renderStatus();
+    renderAgentOpts();
     renderLiveStack();
     renderTasks();
     return true;
+  }
+
+  function renderWakeBar() {
+    const bar = $("wakeBar");
+    const apps = state.status?.wake_apps || [];
+    bar.innerHTML = apps.map((a) => `
+      <button class="wake-chip ${a.running ? "running" : ""}" data-wake="${esc(a.app_id)}" title="${esc(a.name)}">
+        <span class="dot ${a.running ? "ok" : ""}" style="width:7px;height:7px;"></span>
+        <span>${esc(a.short_label)}</span>
+      </button>
+    `).join("");
+    bar.querySelectorAll("[data-wake]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute("data-wake");
+        const r = await api(`/api/v1/wake/${encodeURIComponent(id)}`, { method: "POST" });
+        if (r.ok && r.data.ok) {
+          toast(r.data.action === "focused" ? `已置顶 ${r.data.name}` : `正在启动 ${r.data.name}`);
+        } else {
+          toast(r.data.message || r.data.detail || "启动失败");
+        }
+        setTimeout(refreshAll, 900);
+      };
+    });
+  }
+
+  function currentAgentInfo() {
+    const list = state.status?.agents || [];
+    return list.find((a) => a.id === state.agent) || null;
   }
 
   function renderStatus() {
     const s = state.status;
     if (!s) return;
     const b = s.brain || {};
-    $("modeSelect").value = b.mode || "dry-run";
-    $("modeDot").className = "dot " + (b.mode === "drive" ? "warn" : "ok");
+    const ag = currentAgentInfo();
+    $("agentSelect").value = state.agent;
+    $("agentDot").className = "dot " + (ag?.available ? "ok" : "warn");
     $("connDot").className = "dot " + (b.connected ? "ok" : "err");
     const suffix = s.high_risk_blocked ? " · 公网受限" : "";
-    $("deviceTitle").textContent = `${b.connected ? "已连" : "离线"} · ${s.device_name}${suffix}`;
-    $("screenBadge").textContent = `${b.label || "Ready"} · ${b.mode || "dry-run"} · #${b.frame_seq || 0}`;
+    $("deviceTitle").textContent = `${s.device_name}${suffix}`;
+    $("screenBadge").textContent = `${ag?.short_name || state.agent} · ${b.mode || "dry-run"} · #${b.frame_seq || 0}`;
 
     const dl = $("deepLinks");
     dl.innerHTML = "";
@@ -135,6 +166,78 @@
       a.textContent = "RustDesk 接管";
       dl.appendChild(a);
     }
+    updatePlaceholder();
+  }
+
+  function updatePlaceholder() {
+    if (state.tab === "cmd") {
+      $("inputBox").placeholder = "输入系统命令（高风险需二次确认）…";
+      return;
+    }
+    if (state.replyTargetId) {
+      $("inputBox").placeholder = `追问任务 #${state.replyTargetId}（点右侧×取消）…`;
+      return;
+    }
+    const ag = currentAgentInfo();
+    $("inputBox").placeholder = `给 ${ag?.short_name || state.agent} 下达指令…`;
+  }
+
+  function renderAgentOpts() {
+    const el = $("agentOpts");
+    const ag = currentAgentInfo();
+    const b = state.status?.brain || {};
+    if (!ag || state.tab === "cmd") {
+      el.innerHTML = "";
+      return;
+    }
+
+    if (ag.id === "codex") {
+      const full = ag.sandbox === "danger-full-access";
+      el.innerHTML = `
+        <button id="optShot" class="tool-chip ${state.attachScreenshot ? "active" : ""}">
+          ${state.attachScreenshot ? "✓ 附带当前屏幕截图" : "不附带截图"}
+        </button>
+        <button id="optSandbox" class="tool-chip ${full ? "active" : ""}" style="${full ? "background:var(--amber);color:#111;border-color:var(--amber);" : ""}">
+          ${full ? "⚠ 全权限操控" : "安全沙箱 (workspace-write)"}
+        </button>
+      `;
+      $("optShot").onclick = () => { state.attachScreenshot = !state.attachScreenshot; renderAgentOpts(); };
+      $("optSandbox").onclick = async () => {
+        const next = full ? "workspace-write" : "danger-full-access";
+        const r = await api("/api/v1/codex/sandbox", { method: "POST", body: JSON.stringify({ sandbox: next }) });
+        if (r.status === 409) toast("开启全权限需在上方卡片确认");
+        else if (!r.ok) toast(r.data.detail || "切换失败");
+        else toast(`Codex 已切换为 ${next}`);
+        await refreshAll();
+      };
+    } else if (ag.id === "freefall") {
+      const m = b.mode || "dry-run";
+      el.innerHTML = ["dry-run", "guide", "drive"].map((mode) => `
+        <button class="tool-chip ${m === mode ? "active" : ""}" data-ff-mode="${mode}">
+          ${mode === "dry-run" ? "Dry-Run 预览" : mode === "guide" ? "Guide 引导" : "Drive 实操"}
+        </button>
+      `).join("");
+      el.querySelectorAll("[data-ff-mode]").forEach((btn) => {
+        btn.onclick = async () => {
+          const mode = btn.getAttribute("data-ff-mode");
+          const r = await api("/api/v1/mode", { method: "POST", body: JSON.stringify({ mode }) });
+          if (r.status === 409) toast("开启 Drive 实操需在上方确认卡片批准");
+          else if (!r.ok) toast(r.data.detail || "切换失败");
+          else toast(`Freefall 已切换为 ${mode}`);
+          await refreshAll();
+        };
+      });
+    } else if (ag.transport === "window_relay") {
+      el.innerHTML = `
+        <span style="color:var(--muted);">通道：窗口接力</span>
+        <button id="optAutoSend" class="tool-chip ${state.autoSendRelay ? "active" : ""}">
+          ${state.autoSendRelay ? "✓ 聚焦后自动 Ctrl+V + 回车" : "仅聚焦并写入剪贴板（安全）"}
+        </button>
+      `;
+      $("optAutoSend").onclick = () => { state.autoSendRelay = !state.autoSendRelay; renderAgentOpts(); };
+    } else {
+      el.innerHTML = `<span style="color:var(--muted);">原生通道：${esc(ag.transport)} · ${esc(ag.detail || "")}</span>`;
+    }
   }
 
   function renderLiveStack() {
@@ -142,13 +245,13 @@
     const cards = [];
     const pinRequired = Boolean(state.status?.pin_configured);
 
-    // 1) Pending Confirmations (Real Freefall confirm.request + pilot high-risk command/mode)
     for (const c of state.confirms) {
       const remain = Math.max(0, Math.ceil(c.expires_at - Date.now() / 1000));
       const titleMap = {
         freefall: "Freefall · 需要你审批操作",
         command: "系统命令 · 高风险二次确认",
         mode: "模式切换 · 开启 Drive 实操",
+        codex_sandbox: "GPT/Codex · 开启全权限操控",
       };
       cards.push(`
         <div class="live-card state-amber" data-confirm-id="${esc(c.confirm_id)}">
@@ -166,22 +269,22 @@
       `);
     }
 
-    // 2) Active / Needs-Input / Stale tasks (latest 3)
     const relevant = state.tasks.filter((t) =>
       t.source === "pilot" && (t.state === "active" || t.state === "queued" || t.outcome === "needs_input" || t.state === "stale_unknown")
     ).slice(0, 3);
 
     for (const t of relevant) {
+      const agLabel = t.agent || "freefall";
       if (t.outcome === "needs_input" && !t.answer) {
         cards.push(`
           <div class="live-card state-amber">
             <div class="live-head">
-              <span class="live-badge">Freefall · 需要你回答</span>
+              <span class="live-badge">${esc(agLabel)} · 需要你回答</span>
               <span class="live-timer">#${t.local_id}</span>
             </div>
             <div class="live-body">${esc(t.question || t.text)}</div>
             <div class="pin-row">
-              <input class="dark-input ans-input" data-tid="${t.local_id}" placeholder="补充信息后将作为新任务继续…" />
+              <input class="dark-input ans-input" data-tid="${t.local_id}" placeholder="补充信息后继续…" />
             </div>
             <div class="live-actions">
               <button class="btn btn-primary" data-act="answer" data-tid="${t.local_id}">回答并续跑</button>
@@ -192,7 +295,7 @@
         cards.push(`
           <div class="live-card state-emerald">
             <div class="live-head">
-              <span class="live-badge">Freefall · 执行中 (${esc(t.mode)})</span>
+              <span class="live-badge">${esc(agLabel)} · 执行中 (${esc(t.mode)})</span>
               <span class="live-timer">#${t.local_id}</span>
             </div>
             <div class="live-body">${esc(t.text)}</div>
@@ -223,11 +326,7 @@
           method: "POST",
           body: JSON.stringify({ approved, pin }),
         });
-        if (!r.ok) {
-          toast(r.data.detail || "操作失败");
-        } else {
-          toast(approved ? "已批准" : "已拒绝");
-        }
+        toast(r.ok ? (approved ? "已批准" : "已拒绝") : (r.data.detail || "操作失败"));
         await refreshAll();
       };
     });
@@ -242,8 +341,7 @@
           method: "POST",
           body: JSON.stringify({ answer: ans }),
         });
-        if (!r.ok) toast(r.data.detail || "提交回答失败");
-        else toast(`已作为新任务 #${r.data.new_local_id} 继续`);
+        toast(r.ok ? `已作为新任务 #${r.data.new_local_id} 继续` : (r.data.detail || "提交失败"));
         await refreshAll();
       };
     });
@@ -252,36 +350,53 @@
   function renderTasks() {
     const el = $("taskList");
     if (!state.tasks.length) {
-      el.innerHTML = `<div class="task-item" style="color:var(--muted);font-size:13px;">暂无任务，在下方输入指令即可派发。</div>`;
+      el.innerHTML = `<div class="task-item" style="color:var(--muted);font-size:13px;">暂无任务，选择顶部智能体并在下方输入指令即可接管。</div>`;
       return;
     }
     el.innerHTML = state.tasks.map((t) => {
       const badgeCls = t.outcome || t.state;
       const badgeLabel = {
-        completed: "本轮已完成",
-        needs_input: "需要你回答",
+        completed: "已完成",
+        needs_input: "需要回答",
         stopped: "已停止",
         active: "执行中",
         queued: "排队中",
         stale_unknown: "状态未知",
         failed: "失败",
+        error: "失败",
       }[badgeCls] || badgeCls;
       const chain = t.parent_local_id ? ` · 续自 #${t.parent_local_id}` : "";
-      const extTag = t.source === "external" ? `<span class="pill-tag external">外部任务</span>` : "";
+      const extTag = t.source === "external" ? `<span class="pill-tag external">外部</span>` : "";
+      const agTag = `<span class="pill-tag">${esc(t.agent || "freefall")}</span>`;
       const notes = (t.notes || []).slice(-3).join("\n");
+      const canFollowup = t.source === "pilot" && t.session_id && (t.agent === "codex" || t.agent === "claude") && t.state === "done";
       return `
         <div class="task-item">
           <div class="task-meta">
-            <span>#${t.local_id} · ${esc(t.mode)}${chain}</span>
+            <span>#${t.local_id} ${agTag} ${esc(t.mode)}${chain}</span>
             <span>${extTag} <span class="pill-tag ${esc(badgeCls)}">${esc(badgeLabel)}</span></span>
           </div>
           <div class="task-text">${esc(t.text)}</div>
+          ${t.reply ? `<div class="task-reply">${esc(t.reply)}</div>` : ""}
           ${t.question ? `<div class="task-notes">问：${esc(t.question)}</div>` : ""}
-          ${t.answer ? `<div class="task-notes">答：${esc(t.answer)}</div>` : ""}
           ${notes ? `<div class="task-notes">${esc(notes)}</div>` : ""}
+          ${canFollowup ? `<div class="task-footer"><button class="tool-chip" data-followup="${t.local_id}">继续追问此对话</button></div>` : ""}
         </div>
       `;
     }).join("");
+
+    el.querySelectorAll("[data-followup]").forEach((btn) => {
+      btn.onclick = () => {
+        state.replyTargetId = Number(btn.getAttribute("data-followup"));
+        state.tab = "task";
+        $("tabTask").classList.add("active");
+        $("tabCmd").classList.remove("active");
+        $("quickCmdPanel").classList.add("hidden");
+        updatePlaceholder();
+        $("inputBox").focus();
+        toast(`接下来发送的内容将续聊任务 #${state.replyTargetId}`);
+      };
+    });
   }
 
   function connectSSE() {
@@ -299,7 +414,7 @@
     [
       "task.created", "task.running", "task.needs_input", "task.completed",
       "task.stopped", "task.stale", "task.external", "task.say",
-      "confirm.required", "confirm.resolved", "stop.result",
+      "confirm.required", "confirm.resolved", "stop.result", "wake.result",
       "freefall.up", "freefall.down", "brain.mode", "brain.label", "command.result",
     ].forEach((ev) => es.addEventListener(ev, onEvt));
     es.onerror = () => {
@@ -313,13 +428,33 @@
     const text = box.value.trim();
     if (!text) return;
     box.value = "";
-    if (state.tab === "task") {
-      const r = await api("/api/v1/tasks", { method: "POST", body: JSON.stringify({ text }) });
-      if (!r.ok) toast(r.data.detail || "任务派发失败");
-      else toast(`任务已派发 #${r.data.task.local_id}`);
-    } else {
+    if (state.tab === "cmd") {
       await sendSystemCommand(text);
+      return;
     }
+    if (state.replyTargetId) {
+      const tid = state.replyTargetId;
+      state.replyTargetId = null;
+      updatePlaceholder();
+      const r = await api(`/api/v1/tasks/${tid}/reply`, {
+        method: "POST",
+        body: JSON.stringify({ answer: text, attach_screenshot: state.attachScreenshot }),
+      });
+      toast(r.ok ? `已续聊任务 #${r.data.new_local_id}` : (r.data.detail || "续聊失败"));
+      await refreshAll();
+      return;
+    }
+    const r = await api("/api/v1/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        agent: state.agent,
+        text,
+        attach_screenshot: state.agent === "codex" ? state.attachScreenshot : false,
+        auto_send: state.autoSendRelay,
+      }),
+    });
+    if (!r.ok) toast(r.data.detail || "任务派发失败");
+    else toast(`已交由 ${state.agent} 处理 (#${r.data.task.local_id})`);
     await refreshAll();
   }
 
@@ -335,13 +470,9 @@
     await refreshAll();
   }
 
-  // Push-to-talk (transcribe-only -> fills inputBox for user review!)
   function setupVoice() {
     const btn = $("voiceBtn");
-    let stream = null;
-    let ctx = null;
-    let proc = null;
-    let pcm = [];
+    let stream = null, ctx = null, proc = null, pcm = [];
 
     function encodeWav(samples, sr) {
       const buf = new ArrayBuffer(44 + samples.length * 2);
@@ -369,10 +500,7 @@
     }
 
     async function startRec() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        toast("当前页面非 HTTPS 或浏览器不支持麦克风");
-        return;
-      }
+      if (!navigator.mediaDevices?.getUserMedia) return toast("非 HTTPS 或浏览器不支持麦克风");
       try {
         pcm = [];
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -402,12 +530,11 @@
         const flat = new Float32Array(total);
         let pos = 0;
         for (const chunk of pcm) { flat.set(chunk, pos); pos += chunk.length; }
-        const wav = encodeWav(flat, sr);
         const res = await fetch("/api/v1/transcribe", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "audio/wav" },
-          body: wav,
+          body: encodeWav(flat, sr),
         });
         const data = await res.json();
         if (data.ok && data.text) {
@@ -446,23 +573,17 @@
       await refreshAll();
     };
     $("estopBtn").onclick = async () => {
+      state.replyTargetId = null;
       const r = await api("/api/v1/stop", { method: "POST" });
-      toast(r.ok ? `已急停 (${r.data.via}, ${r.data.elapsed_ms}ms)` : (r.data.detail || "急停失败"));
+      toast(r.ok ? `已全局急停 (${r.data.via}, ${r.data.elapsed_ms}ms)` : (r.data.detail || "急停失败"));
       await refreshAll();
     };
-    $("modeSelect").onchange = async (e) => {
-      const mode = e.target.value;
-      const r = await api("/api/v1/mode", { method: "POST", body: JSON.stringify({ mode }) });
-      if (r.status === 409 && r.data.confirm_required) {
-        toast("开启 Drive 实操需在上方确认卡片批准");
-        e.target.value = state.status?.brain?.mode || "dry-run";
-      } else if (!r.ok) {
-        toast(r.data.detail || "切换模式失败");
-        e.target.value = state.status?.brain?.mode || "dry-run";
-      } else {
-        toast(`已切换至 ${mode}`);
-      }
-      await refreshAll();
+    $("agentSelect").onchange = (e) => {
+      state.agent = e.target.value;
+      state.replyTargetId = null;
+      localStorage.setItem("pilot_agent", state.agent);
+      renderStatus();
+      renderAgentOpts();
     };
     $("streamToggleBtn").onclick = () => {
       state.streaming = !state.streaming;
@@ -482,14 +603,17 @@
       $("tabTask").classList.add("active");
       $("tabCmd").classList.remove("active");
       $("quickCmdPanel").classList.add("hidden");
-      $("inputBox").placeholder = "给 Freefall 下达任务…";
+      renderAgentOpts();
+      updatePlaceholder();
     };
     $("tabCmd").onclick = () => {
       state.tab = "cmd";
+      state.replyTargetId = null;
       $("tabCmd").classList.add("active");
       $("tabTask").classList.remove("active");
       $("quickCmdPanel").classList.remove("hidden");
-      $("inputBox").placeholder = "输入系统命令（高风险需二次确认）…";
+      renderAgentOpts();
+      updatePlaceholder();
     };
     $("quickCmdPanel").querySelectorAll("[data-cmd]").forEach((b) => {
       b.onclick = () => sendSystemCommand(b.getAttribute("data-cmd"));
@@ -499,7 +623,6 @@
       if (e.key === "Enter") submitInput();
     });
     setupVoice();
-    // Tick confirm countdown every 1s locally
     setInterval(() => {
       if (state.confirms.length) renderLiveStack();
     }, 1000);
@@ -511,7 +634,6 @@
     const params = new URLSearchParams(location.search);
     const invite = params.get("invite");
     if (invite) {
-      // Strip one-time invite from URL immediately so it does not linger in history
       history.replaceState({}, "", "/");
       const ok = await pairWithInvite(invite);
       if (!ok) return;

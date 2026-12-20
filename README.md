@@ -2,14 +2,17 @@
 
 Windows 桌面智能体 **Freefall v0.3.0** 的手机任务驾驶舱：派任务、实时审批、回答续跑、毫秒急停、看屏幕与分级系统遥控。
 
-## 核心架构（基于本机 Freefall v0.3.0 源码核实）
+## 核心架构（冷启动一键唤醒 + 多聪明大脑热接管）
 
-Windows 版 Freefall 预览包没有常驻 GUI 客户端，仅靠 MCP 会回退至本地 `dry-run`。`freefall-pilot` 直接以 **Owner WebSocket 客户端**身份启动并接管 `freefall-brain`（端口 `8769`，避开 `8765` 冲突），完成 HMAC 双向所有权握手，从而获得：
-
-1. **真实手机远程审批（无需等待上游 PR）**：实时接收 Brain 推送的 `confirm.request`（含操作摘要与 60 秒倒计时），手机端批准/拒绝后直接回传 `confirm.reply`。
-2. **实时事件与单路抓屏**：同一套屏幕抓帧同时喂给 Freefall Brain（`>BdI` 二进制头 + JPEG）与手机 MJPEG 流；WebSocket 实时事件叠加本地控制信道 `task_status` 精确区分 `completed` 与 `needs_input`。
-3. **默认安全 + 显式授权执行**：默认启动为 `dry-run`（只规划不操作）；切至 `drive` 实操模式需二次确认（若设置了 PIN 需校验 PIN），且安全门 `confirmations=True` 始终开启；`open "应用名"` 自动对接现有 `voice-ai-launcher` 的 162 应用索引。
-4. **多层急停**：本地 `KillSwitch` 立即中断 + 释放所有按住的键鼠 + 拒绝所有待批确认 + 发送 `computer.input.nack` + 控制信道 `stop()` + 2 秒超时杀进程树兜底，并自动回落 `dry-run`。
+1. **冷启动一键唤醒（零 GPU、100ms 响应）**：
+   电脑刚开机、啥 AI 工具都没开时，手机打开驾驶舱顶部唤醒栏，一键启动或置顶 **Antigravity / ChatGPT(Codex) / DeepSeek Harness(DSH) / WorkBuddy / 豆包 / Claude / CC Switch（15732 代理） / Ollama**，并实时显示各应用运行状态。
+2. **多聪明大脑热切换接管（手机顶部下拉框随时切换）**：
+   - **GPT / Codex（原生流式，零 API 费）**：自动定位本机已登录 ChatGPT 订阅的 `codex.exe`，支持 `--json` 实时流式推送、可选 `-i` 自动附带当前桌面截图，以及 `exec resume` 多轮续聊；默认安全沙箱 `workspace-write`，切全权限 `danger-full-access` 需 `409` 二次确认 + PIN。
+   - **Antigravity（我）**：自动优先走 `agy.exe` CLI 或 `ConversationService` 原生会话接口（由 Antigravity 调 CUA / Freefall / 终端执行任务），未就绪时无缝降级为窗口接力。
+   - **Claude Code**：原生接入本机 `claude.exe`（`stream-json` + `--resume`）。
+   - **Freefall 视觉控屏（Owner WebSocket 客户端）**：直接接管 `freefall-brain`（端口 `8769`，避开 `8765` 冲突），完成 HMAC 双向握手，实时接收 `confirm.request` 并在手机审批后回传 `confirm.reply`。
+   - **DeepSeek Harness / WorkBuddy / 豆包（窗口接力）**：唤醒并置顶窗口、将指令写入 Unicode 剪贴板，支持配合实时屏幕窗可选自动粘贴发送。
+3. **全局统一急停**：顶部红色「急停」同时中止 Freefall Brain（`KillSwitch` + 释放所有键鼠 + 取消待审批项 + WS `nack` + 控制信道 `stop` + 杀进程树兜底）及所有运行中的 Codex/Claude/Antigravity 子进程，并将 `drive` 与 `danger-full-access` 自动降级回安全模式。
 
 ## 快速启动
 

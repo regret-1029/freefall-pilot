@@ -27,6 +27,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS tasks (
     local_id INTEGER PRIMARY KEY AUTOINCREMENT,
     freefall_id INTEGER,
+    agent TEXT NOT NULL DEFAULT 'freefall',     -- freefall|codex|antigravity|claude|dsh|workbuddy|doubao
+    session_id TEXT,                            -- thread_id / conversationId for multi-turn resume
     source TEXT NOT NULL DEFAULT 'pilot',       -- 'pilot' | 'external'
     parent_local_id INTEGER,
     text TEXT NOT NULL,
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     state TEXT NOT NULL DEFAULT 'queued',       -- queued|active|done|stopped|stale_unknown|failed
     outcome TEXT,                               -- completed|needs_input|stopped|error|NULL
     question TEXT,
+    reply TEXT,
     notes_json TEXT NOT NULL DEFAULT '[]',
     answer TEXT,
     stale_reason TEXT,
@@ -103,7 +106,17 @@ class Ledger:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            self._migrate_columns()
             self._conn.commit()
+
+    def _migrate_columns(self) -> None:
+        cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "agent" not in cols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN agent TEXT NOT NULL DEFAULT 'freefall'")
+        if "session_id" not in cols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN session_id TEXT")
+        if "reply" not in cols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN reply TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -125,6 +138,8 @@ class Ledger:
         self,
         text: str,
         *,
+        agent: str = "freefall",
+        session_id: str | None = None,
         mode: str = "dry-run",
         provider: str | None = None,
         source: str = "pilot",
@@ -137,10 +152,10 @@ class Ledger:
             cur = self._conn.execute(
                 """
                 INSERT INTO tasks
-                  (freefall_id, source, parent_local_id, text, mode, provider, state, created_ts, updated_ts)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, created_ts, updated_ts)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (freefall_id, source, parent_local_id, text, mode, provider, state, now, now),
+                (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, now, now),
             )
             self._conn.commit()
             return self.get_task(int(cur.lastrowid))  # type: ignore[return-value]
@@ -163,9 +178,11 @@ class Ledger:
         local_id: int,
         *,
         freefall_id: int | None = None,
+        session_id: str | None = None,
         state: str | None = None,
         outcome: str | None = None,
         question: str | None = None,
+        reply: str | None = None,
         notes: list[str] | None = None,
         answer: str | None = None,
         stale_reason: str | None = None,
@@ -175,6 +192,9 @@ class Ledger:
         if freefall_id is not None:
             fields.append("freefall_id = ?")
             values.append(freefall_id)
+        if session_id is not None:
+            fields.append("session_id = ?")
+            values.append(session_id)
         if state is not None:
             fields.append("state = ?")
             values.append(state)
@@ -184,6 +204,9 @@ class Ledger:
         if question is not None:
             fields.append("question = ?")
             values.append(question)
+        if reply is not None:
+            fields.append("reply = ?")
+            values.append(reply)
         if notes is not None:
             fields.append("notes_json = ?")
             values.append(json.dumps(notes, ensure_ascii=False))
@@ -221,19 +244,26 @@ class Ledger:
             ).fetchall()
             return [self._row_to_task(r) for r in rows if r is not None]
 
-    def list_active_pilot_tasks(self) -> list[dict[str, Any]]:
+    def list_active_pilot_tasks(self, agent: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM tasks WHERE source = 'pilot' AND state IN ('queued', 'active') ORDER BY local_id ASC"
-            ).fetchall()
+            if agent is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM tasks WHERE source = 'pilot' AND agent = ? AND state IN ('queued', 'active') ORDER BY local_id ASC",
+                    (agent,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM tasks WHERE source = 'pilot' AND state IN ('queued', 'active') ORDER BY local_id ASC"
+                ).fetchall()
             return [self._row_to_task(r) for r in rows if r is not None]
 
-    def mark_active_tasks_stale(self, reason: str) -> list[dict[str, Any]]:
-        """Mark all in-flight tasks as stale_unknown on brain restart/disconnect (never auto-resubmit)."""
+    def mark_active_tasks_stale(self, reason: str, *, agent: str = "freefall") -> list[dict[str, Any]]:
+        """Mark all in-flight tasks for an agent as stale_unknown on disconnect (never auto-resubmit)."""
         now = utc_now_iso()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT local_id FROM tasks WHERE state IN ('queued', 'active')"
+                "SELECT local_id FROM tasks WHERE agent = ? AND state IN ('queued', 'active')",
+                (agent,),
             ).fetchall()
             ids = [int(r["local_id"]) for r in rows]
             if ids:
@@ -241,9 +271,9 @@ class Ledger:
                     """
                     UPDATE tasks
                     SET state = 'stale_unknown', stale_reason = ?, updated_ts = ?
-                    WHERE state IN ('queued', 'active')
+                    WHERE agent = ? AND state IN ('queued', 'active')
                     """,
-                    (reason, now),
+                    (reason, now, agent),
                 )
                 self._conn.commit()
             return [t for lid in ids if (t := self.get_task(lid)) is not None]
@@ -262,7 +292,7 @@ class Ledger:
         updated: list[dict[str, Any]] = []
 
         with self._lock:
-            active_pilot = self.list_active_pilot_tasks()
+            active_pilot = self.list_active_pilot_tasks(agent="freefall")
             for local in active_pilot:
                 ff_id = local.get("freefall_id")
                 if ff_id is None:
@@ -313,7 +343,7 @@ class Ledger:
 
         active_pilot_ids = {
             t["freefall_id"]
-            for t in self.list_active_pilot_tasks()
+            for t in self.list_active_pilot_tasks(agent="freefall")
             if t.get("freefall_id") is not None
         }
         brain_active_pilot_ids = {

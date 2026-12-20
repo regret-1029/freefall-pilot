@@ -105,6 +105,14 @@ class PilotConfig(BaseModel):
     ntfy_token_protected: str = ""
     allow_public_ntfy: bool = False
 
+    # Multi-brain takeover settings
+    default_agent: str = "codex"
+    agent_workdir: str = r"d:\UserData\Documents\GitHub赚钱"
+    codex_bin: str = ""
+    claude_bin: str = ""
+    agy_bin: str = ""
+    codex_sandbox: str = "workspace-write"  # workspace-write | danger-full-access (requires 409 confirm)
+
     # Power management
     keep_awake_on_active: bool = True
     keep_awake_idle_release_s: int = 600
