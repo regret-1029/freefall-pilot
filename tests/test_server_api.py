@@ -63,7 +63,21 @@ def test_full_api_security_and_workflows(tmp_path: Path) -> None:
         assert pr.status_code == 200
         device_id = pr.json()["device"]["device_id"]
         assert "pilot_session" in pr.cookies
+        assert "token" not in pr.json()  # Web client stays HttpOnly cookie-only
         assert client.post("/api/v1/pair", json={"invite": code}).status_code == 403
+
+        # 4b) Native Android client pair returns device + stop tokens (separate client to keep cookie clean)
+        code2 = client.post("/api/v1/invites").json()["invite"]
+        android_client = TestClient(app)
+        apr = android_client.post("/api/v1/pair", json={"invite": code2, "device_name": "OnePlus-Native", "client": "android"})
+        assert apr.status_code == 200
+        assert apr.json().get("token") and apr.json().get("stop_token")
+
+        # 4c) Manual touch input endpoint (mock injector)
+        from unittest.mock import MagicMock
+        pilot.executor.injector.click = MagicMock()
+        ir = client.post("/api/v1/input", json={"action": "click", "nx": 0.5, "ny": 0.5})
+        assert ir.status_code == 200 and pilot.executor.injector.click.called
 
         # 5) Status & screen snapshot work with cookie (zero tokens in URL!)
         st = client.get("/api/v1/status")

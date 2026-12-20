@@ -1,0 +1,239 @@
+package com.freefall.pilot.service
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.freefall.pilot.MainActivity
+import com.freefall.pilot.R
+import com.freefall.pilot.data.PilotStore
+import com.freefall.pilot.net.PilotApi
+import kotlinx.coroutines.*
+import okhttp3.sse.EventSource
+
+/**
+ * Keeps SSE connection alive and drives Android 16 Live Updates (Notification.ProgressStyle)
+ * + high-priority approval/needs-input alerts with a one-tap Emergency Stop button.
+ */
+class PilotForegroundService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var store: PilotStore
+    private lateinit var api: PilotApi
+    private var sse: EventSource? = null
+    private var lastEventId: String? = null
+    private var reconnectJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = PilotStore(this)
+        api = PilotApi(store)
+        ensureChannels()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!store.isPaired) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForeground(
+            LIVE_NOTIF_ID,
+            buildLiveNotification(
+                title = "已连接 · ${store.deviceName}",
+                text = "正在监听 PC 智能体状态与审批通知",
+                progress = -1,
+                accentColor = COLOR_EMERALD,
+            ),
+        )
+        connectSse()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        reconnectJob?.cancel()
+        sse?.cancel()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun connectSse() {
+        sse?.cancel()
+        if (!store.isPaired) return
+        sse = api.openSse(
+            lastEventId = lastEventId,
+            onEvent = { type, id, obj ->
+                if (!id.isNullOrBlank()) lastEventId = id
+                val agent = obj?.optString("agent").orEmpty().ifBlank { "Freefall" }
+                val text = obj?.optString("text").orEmpty()
+                val summary = obj?.optString("summary").orEmpty()
+                val reply = obj?.optString("reply").orEmpty()
+                val question = obj?.optString("question").orEmpty()
+
+                when (type) {
+                    "task.created", "task.running" -> updateLive(
+                        title = "$agent · 执行中",
+                        text = text.ifBlank { "任务正在电脑上执行…" },
+                        progress = 45,
+                        accentColor = COLOR_EMERALD,
+                    )
+                    "confirm.required" -> {
+                        val body = summary.ifBlank { "敏感操作需要你在手机批准" }
+                        updateLive("$agent · 需要你审批操作", body, progress = 70, accentColor = COLOR_AMBER)
+                        postUrgentAlert("$agent · 需要你审批操作", body)
+                    }
+                    "task.needs_input" -> {
+                        val body = question.ifBlank { "点开任务补充信息后继续" }
+                        updateLive("$agent · 需要你回答", body, progress = 75, accentColor = COLOR_AMBER)
+                        postUrgentAlert("$agent · 需要你回答", body)
+                    }
+                    "task.completed" -> {
+                        val body = reply.ifBlank { text }.ifBlank { "点开查看这轮回复" }
+                        updateLive("本轮回复已完成 · $agent", body.take(120), progress = 100, accentColor = COLOR_EMERALD)
+                        postUrgentAlert("$agent · 本轮回复已完成", body.take(120))
+                    }
+                    "stop.result", "task.stopped" -> updateLive(
+                        title = "已急停 / 已停止",
+                        text = "电脑智能体任务已中止",
+                        progress = -1,
+                        accentColor = COLOR_DANGER,
+                    )
+                    "freefall.down" -> updateLive(
+                        title = "PC 连接中断 · ${store.deviceName}",
+                        text = "正在等待重连…",
+                        progress = -1,
+                        accentColor = COLOR_DANGER,
+                    )
+                    "freefall.up" -> updateLive(
+                        title = "已连接 · ${store.deviceName}",
+                        text = "Freefall 与多大脑驾驶舱在线",
+                        progress = -1,
+                        accentColor = COLOR_EMERALD,
+                    )
+                }
+            },
+            onClosed = {
+                updateLive("已断线 · 重连中…", "正在重新连接 ${store.deviceName}", -1, COLOR_DANGER)
+                scheduleReconnect()
+            },
+        )
+    }
+
+    private fun scheduleReconnect() {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(4000)
+            if (store.isPaired) connectSse()
+        }
+    }
+
+    private fun updateLive(title: String, text: String, progress: Int, accentColor: Int) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(LIVE_NOTIF_ID, buildLiveNotification(title, text, progress, accentColor))
+    }
+
+    private fun postUrgentAlert(title: String, text: String) {
+        val openIntent = PendingIntent.getActivity(
+            this, 10, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getBroadcast(
+            this, 11, Intent(this, StopActionReceiver::class.java).setAction(StopActionReceiver.ACTION_ESTOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_pilot)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "急停", stopIntent)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(ALERT_NOTIF_ID, notif)
+    }
+
+    private fun buildLiveNotification(title: String, text: String, progress: Int, accentColor: Int): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 1, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getBroadcast(
+            this, 2, Intent(this, StopActionReceiver::class.java).setAction(StopActionReceiver.ACTION_ESTOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        // Android 16 (API 36+) Native Live Updates via Notification.ProgressStyle
+        if (Build.VERSION.SDK_INT >= 36) {
+            val builder = Notification.Builder(this, CHANNEL_LIVE)
+                .setSmallIcon(R.drawable.ic_stat_pilot)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setColor(accentColor)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openIntent)
+                .addAction(Notification.Action.Builder(null, "急停", stopIntent).build())
+
+            if (progress in 0..100) {
+                val style = Notification.ProgressStyle()
+                    .setProgress(progress)
+                    .setStyledByProgress(true)
+                builder.setStyle(style)
+            }
+            return builder.build()
+        }
+
+        val compat = NotificationCompat.Builder(this, CHANNEL_LIVE)
+            .setSmallIcon(R.drawable.ic_stat_pilot)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setColor(accentColor)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "急停", stopIntent)
+        if (progress in 0..100) {
+            compat.setProgress(100, progress, false)
+        }
+        return compat.build()
+    }
+
+    private fun ensureChannels() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val liveCh = NotificationChannel(CHANNEL_LIVE, "实况任务状态", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "锁屏与状态栏持续显示 PC 智能体连接与任务进度"
+            setShowBadge(false)
+        }
+        val alertCh = NotificationChannel(CHANNEL_ALERTS, "审批与回复提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Freefall 敏感操作审批、提问与任务完成高优提醒"
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(liveCh)
+        nm.createNotificationChannel(alertCh)
+    }
+
+    companion object {
+        const val CHANNEL_LIVE = "pilot_live_status"
+        const val CHANNEL_ALERTS = "pilot_urgent_alerts"
+        const val LIVE_NOTIF_ID = 1001
+        const val ALERT_NOTIF_ID = 1002
+        val COLOR_EMERALD = Color.parseColor("#10B981")
+        val COLOR_AMBER = Color.parseColor("#F59E0B")
+        val COLOR_DANGER = Color.parseColor("#EF4444")
+
+        fun start(context: Context) {
+            val intent = Intent(context, PilotForegroundService::class.java)
+            context.startForegroundService(intent)
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, PilotForegroundService::class.java))
+        }
+    }
+}

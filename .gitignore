@@ -14,3 +14,7 @@ config.local.json
 dist/
 build/
 *.egg-info/
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/

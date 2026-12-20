@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .agents import AgentRouter
+from .asr import OfflineSenseVoiceWorker
 from .brain_client import BrainSupervisor, EventBus
 from .config import PilotConfig, save_config
 from .launcher_bridge import LauncherBridge
@@ -29,16 +30,28 @@ from .power import PowerKeepAwake
 from .security import AuthRateLimiter, classify_command, constant_time_eq, hash_pin, verify_pin
 from .tunnel import TunnelManager
 from .wake import WakeManager
-from .win_input import CommandExecutor
+from .win_input import CommandExecutor, get_primary_display_geometry
 
 logger = logging.getLogger("pilot.server")
 WEB_DIR = Path(__file__).parent / "web"
+APK_PATH = Path(__file__).resolve().parent.parent / "dist" / "freefall-pilot.apk"
 COOKIE_NAME = "pilot_session"
 
 
 class PairRequest(BaseModel):
     invite: str
     device_name: str = "Mobile Browser"
+    client: str = "web"  # "web" (HttpOnly cookie only) | "android" (also returns device+stop tokens for native app)
+
+
+class TouchInputRequest(BaseModel):
+    action: str  # click | double | right_click | move | scroll | press | type
+    nx: float | None = None  # normalized 0.0..1.0 X on primary screen
+    ny: float | None = None  # normalized 0.0..1.0 Y on primary screen
+    dx: int = 0
+    dy: int = 0
+    keys: list[str] = []
+    text: str = ""
 
 
 class TaskCreateRequest(BaseModel):
@@ -98,16 +111,17 @@ class PilotAppState:
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
         self.tunnel = TunnelManager(cfg)
         self.launcher = LauncherBridge(cfg)
+        self.asr = OfflineSenseVoiceWorker(Path(cfg.launcher_dir))
         self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
         self.rate_limiter = AuthRateLimiter()
-        executor = CommandExecutor(open_app_callback=self.launcher.launch_indexed_app_sync)
-        self.wake = WakeManager(Path(cfg.launcher_dir), injector=executor.injector)
+        self.executor = CommandExecutor(open_app_callback=self.launcher.launch_indexed_app_sync)
+        self.wake = WakeManager(Path(cfg.launcher_dir), injector=self.executor.injector)
         self.brain = BrainSupervisor(
             cfg,
             self.ledger,
             self.bus,
             power=self.power,
-            executor=executor,
+            executor=self.executor,
             notify_callback=self.notifier.send,
             capture_fn=capture_fn,
             spawn_brain=spawn_brain,
@@ -173,6 +187,7 @@ def create_app(
             yield
         finally:
             state.tunnel.stop()
+            await state.asr.close()
             await state.brain.stop()
             state.ledger.close()
 
@@ -253,6 +268,16 @@ def create_app(
     async def manifest() -> Response:
         return FileResponse(WEB_DIR / "manifest.webmanifest", media_type="application/manifest+json")
 
+    @app.get("/app.apk")
+    async def download_apk() -> Response:
+        if not APK_PATH.exists():
+            raise HTTPException(status_code=404, detail="Android APK 尚未构建")
+        return FileResponse(
+            APK_PATH,
+            media_type="application/vnd.android.package-archive",
+            filename="freefall-pilot.apk",
+        )
+
     @app.get("/pair", response_class=HTMLResponse)
     async def pair_page(request: Request) -> Response:
         if not _is_loopback_request(request):
@@ -303,7 +328,12 @@ def create_app(
         dev = state.ledger.register_device(device_id, req.device_name.strip() or "Mobile", raw_token)
         state.ledger.audit(actor=f"device:{device_id}", action="pair", target=dev["name"], outcome="ok", source_ip=ip)
 
-        resp = JSONResponse({"ok": True, "device": dev})
+        body: dict[str, Any] = {"ok": True, "device": dev}
+        if req.client.strip().lower() == "android":
+            body["token"] = raw_token
+            body["stop_token"] = state.cfg.get_stop_token()
+            body["device_name"] = state.cfg.device_name
+        resp = JSONResponse(body)
         resp.set_cookie(
             key=COOKIE_NAME,
             value=raw_token,
@@ -340,6 +370,8 @@ def create_app(
             "tunnel": state.tunnel.info(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
+            "apk_available": APK_PATH.exists(),
+            "apk_size_mb": round(APK_PATH.stat().st_size / (1024 * 1024), 2) if APK_PATH.exists() else 0,
             "devices": state.ledger.list_devices(),
         }
 
@@ -718,19 +750,70 @@ def create_app(
         state.bus.publish("command.result", text=text, risk="low", result=result)
         return JSONResponse({"ok": bool(result.get("ok")), "risk": "low", "result": result})
 
+    @app.post("/api/v1/input")
+    async def manual_touch_input(req: TouchInputRequest, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        act = req.action.strip().lower()
+        inj = state.executor.injector
+        left, top, sw, sh = get_primary_display_geometry()
+
+        def _xy() -> tuple[float, float]:
+            if req.nx is None or req.ny is None:
+                raise HTTPException(status_code=400, detail="nx and ny required")
+            nx = min(1.0, max(0.0, float(req.nx)))
+            ny = min(1.0, max(0.0, float(req.ny)))
+            return left + nx * max(1, sw - 1), top + ny * max(1, sh - 1)
+
+        if act == "click":
+            x, y = _xy()
+            await asyncio.to_thread(inj.click, x, y, "left", 1)
+        elif act == "double":
+            x, y = _xy()
+            await asyncio.to_thread(inj.click, x, y, "left", 2)
+        elif act == "right_click":
+            x, y = _xy()
+            await asyncio.to_thread(inj.click, x, y, "right", 1)
+        elif act == "move":
+            x, y = _xy()
+            await asyncio.to_thread(inj.move, x, y)
+        elif act == "scroll":
+            x, y = _xy() if (req.nx is not None and req.ny is not None) else (left + sw / 2, top + sh / 2)
+            await asyncio.to_thread(inj.scroll, x, y, int(req.dx), int(req.dy))
+        elif act == "press":
+            if not req.keys:
+                raise HTTPException(status_code=400, detail="keys required")
+            await asyncio.to_thread(inj.press_combo, [k.lower() for k in req.keys])
+        elif act == "type":
+            if not req.text or len(req.text) > 500:
+                raise HTTPException(status_code=400, detail="text must be 1..500 chars")
+            for ch in req.text:
+                await asyncio.to_thread(inj.type_unicode_char, ch)
+        else:
+            raise HTTPException(status_code=400, detail=f"unsupported input action: {act}")
+
+        state.power.touch()
+        state.ledger.audit(actor=actor, action="manual_input", target=act, risk="low", outcome="ok", source_ip=ip)
+        return {"ok": True, "action": act}
+
     @app.post("/api/v1/transcribe")
     async def transcribe_only(request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
         wav = await request.body()
         if not wav:
             raise HTTPException(status_code=400, detail="Empty WAV audio")
+        # 1) Try local voice-ai-launcher if running; 2) fallback to built-in offline SenseVoice worker
         res = await state.launcher.transcribe_wav(wav)
+        if not res.get("ok") and state.asr.available():
+            msg = str(res.get("message") or "")
+            if "不可达" in msg or "尚未升级" in msg or not res.get("text"):
+                res = await state.asr.transcribe_wav(wav)
         state.ledger.audit(
             actor=actor,
             action="transcribe",
             target=f"{len(wav)} bytes",
             outcome="ok" if res.get("ok") else "failed",
             source_ip=ip,
+            detail={"text": str(res.get("text") or "")[:120]},
         )
         return res
 

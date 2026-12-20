@@ -1,0 +1,452 @@
+package com.freefall.pilot.net
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import com.freefall.pilot.data.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
+
+data class ApiResult<T>(
+    val ok: Boolean,
+    val code: Int,
+    val data: T? = null,
+    val message: String = "",
+    val confirmRequired: Boolean = false,
+)
+
+class PilotApi(private val store: PilotStore) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val wavMedia = "audio/wav".toMediaType()
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val streamClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS)
+        .build()
+
+    private fun reqBuilder(path: String): Request.Builder {
+        val base = store.baseUrl.trimEnd('/')
+        return Request.Builder()
+            .url("$base$path")
+            .header("X-Pilot-Token", store.deviceToken)
+    }
+
+    /** Parse scanned QR link like `http://192.168.0.103:8790/?invite=xxxx` */
+    fun parsePairQr(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme ?: return null
+        val host = uri.host ?: return null
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        val invite = uri.getQueryParameter("invite") ?: return null
+        if (invite.isBlank()) return null
+        return "$scheme://$host$portPart" to invite
+    }
+
+    suspend fun pair(baseUrl: String, invite: String): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val body = JSONObject()
+            .put("invite", invite.trim())
+            .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            .put("client", "android")
+        val req = Request.Builder()
+            .url("$cleanBase/api/v1/pair")
+            .post(body.toString().toRequestBody(jsonMedia))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok")) {
+                    val detail = obj?.optString("detail").orEmpty().ifBlank { "配对失败 (HTTP ${resp.code})" }
+                    return@withContext ApiResult(false, resp.code, message = detail)
+                }
+                val token = obj.optString("token")
+                val stopToken = obj.optString("stop_token")
+                val pcName = obj.optString("device_name", "Windows-PC")
+                if (token.isBlank()) {
+                    return@withContext ApiResult(false, resp.code, message = "服务端未返回 Android 设备令牌，请升级 PC 端 pilot")
+                }
+                store.baseUrl = cleanBase
+                store.deviceToken = token
+                store.stopToken = stopToken
+                store.deviceName = pcName
+                ApiResult(true, resp.code, data = pcName, message = "已配对 $pcName")
+            }
+        }.getOrElse { ApiResult(false, 0, message = "连接失败：${it.message}") }
+    }
+
+    suspend fun getStatus(): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(reqBuilder("/api/v1/status").get().build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "HTTP ${resp.code}")
+                }
+                val b = obj.optJSONObject("brain") ?: JSONObject()
+                val brain = BrainStatus(
+                    connected = b.optBoolean("connected"),
+                    mode = b.optString("mode", "dry-run"),
+                    driveConsent = b.optBoolean("drive_consent"),
+                    provider = b.optString("provider", ""),
+                    label = b.optString("label", ""),
+                    frameSeq = b.optInt("frame_seq", 0),
+                )
+                val agents = parseAgents(obj.optJSONArray("agents"))
+                val wakeApps = parseWakeApps(obj.optJSONArray("wake_apps"))
+                val confirms = parseConfirms(obj.optJSONArray("pending_confirms"))
+                val pcName = obj.optString("device_name", store.deviceName)
+                store.deviceName = pcName
+                ApiResult(
+                    true,
+                    resp.code,
+                    PilotStatus(
+                        deviceName = pcName,
+                        pinConfigured = obj.optBoolean("pin_configured"),
+                        publicTunnelMode = obj.optBoolean("public_tunnel_mode"),
+                        highRiskBlocked = obj.optBoolean("high_risk_blocked"),
+                        brain = brain,
+                        agents = agents,
+                        wakeApps = wakeApps,
+                        pendingConfirms = confirms,
+                    ),
+                )
+            }
+        }.getOrElse { ApiResult(false, 0, message = "网络异常：${it.message}") }
+    }
+
+    suspend fun getTasks(limit: Int = 40): ApiResult<List<TaskItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(reqBuilder("/api/v1/tasks?limit=$limit").get().build()).execute().use { resp ->
+                val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = "HTTP ${resp.code}")
+                }
+                ApiResult(true, resp.code, parseTasks(obj.optJSONArray("tasks")))
+            }
+        }.getOrElse { ApiResult(false, 0, message = it.message ?: "error") }
+    }
+
+    suspend fun wakeApp(appId: String): ApiResult<String> = postJson("/api/v1/wake/$appId", JSONObject()) { obj ->
+        val act = obj.optString("action")
+        val name = obj.optString("name", appId)
+        if (act == "focused") "已置顶 $name" else "正在唤醒 $name"
+    }
+
+    suspend fun submitTask(
+        agent: String,
+        text: String,
+        attachScreenshot: Boolean,
+        autoSend: Boolean,
+    ): ApiResult<Int> {
+        val body = JSONObject()
+            .put("agent", agent)
+            .put("text", text)
+            .put("attach_screenshot", attachScreenshot)
+            .put("auto_send", autoSend)
+        return postJson("/api/v1/tasks", body) { obj ->
+            obj.optJSONObject("task")?.optInt("local_id") ?: 0
+        }
+    }
+
+    suspend fun replyTask(localId: Int, answer: String, attachScreenshot: Boolean): ApiResult<Int> {
+        val body = JSONObject()
+            .put("answer", answer)
+            .put("attach_screenshot", attachScreenshot)
+        return postJson("/api/v1/tasks/$localId/reply", body) { obj ->
+            obj.optInt("new_local_id", 0)
+        }
+    }
+
+    suspend fun submitCommand(text: String): ApiResult<String> {
+        val body = JSONObject().put("text", text)
+        return postJson("/api/v1/commands", body) { obj ->
+            obj.optJSONObject("result")?.optString("message").orEmpty().ifBlank { "命令已执行" }
+        }
+    }
+
+    suspend fun resolveConfirm(confirmId: String, approved: Boolean, pin: String?): ApiResult<String> {
+        val body = JSONObject().put("approved", approved)
+        if (!pin.isNullOrBlank()) body.put("pin", pin)
+        return postJson("/api/v1/confirm/$confirmId", body) {
+            if (approved) "已批准执行" else "已拒绝"
+        }
+    }
+
+    suspend fun switchFreefallMode(mode: String): ApiResult<String> =
+        postJson("/api/v1/mode", JSONObject().put("mode", mode)) { "Freefall 已切至 $mode" }
+
+    suspend fun switchCodexSandbox(sandbox: String): ApiResult<String> =
+        postJson("/api/v1/codex/sandbox", JSONObject().put("sandbox", sandbox)) { "Codex 已切至 $sandbox" }
+
+    suspend fun sendTouchInput(
+        action: String,
+        nx: Float? = null,
+        ny: Float? = null,
+        dx: Int = 0,
+        dy: Int = 0,
+        keys: List<String> = emptyList(),
+        text: String = "",
+    ): ApiResult<Boolean> {
+        val body = JSONObject().put("action", action)
+        if (nx != null) body.put("nx", nx.toDouble())
+        if (ny != null) body.put("ny", ny.toDouble())
+        if (dx != 0) body.put("dx", dx)
+        if (dy != 0) body.put("dy", dy)
+        if (keys.isNotEmpty()) body.put("keys", JSONArray(keys))
+        if (text.isNotEmpty()) body.put("text", text)
+        return postJson("/api/v1/input", body) { true }
+    }
+
+    suspend fun emergencyStop(): ApiResult<String> = withContext(Dispatchers.IO) {
+        val base = store.baseUrl.trimEnd('/')
+        if (base.isBlank()) return@withContext ApiResult(false, 0, message = "未配对")
+        val builder = Request.Builder()
+            .url("$base/api/v1/stop")
+            .post("{}".toRequestBody(jsonMedia))
+        if (store.stopToken.isNotBlank()) {
+            builder.header("X-Stop-Token", store.stopToken)
+        } else {
+            builder.header("X-Pilot-Token", store.deviceToken)
+        }
+        runCatching {
+            client.newCall(builder.build()).execute().use { resp ->
+                val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "急停失败")
+                }
+                val via = obj?.optString("via", "ok") ?: "ok"
+                val ms = obj?.optInt("elapsed_ms", 0) ?: 0
+                ApiResult(true, resp.code, data = "$via (${ms}ms)", message = "已全局急停 ($via, ${ms}ms)")
+            }
+        }.getOrElse { ApiResult(false, 0, message = "急停请求失败：${it.message}") }
+    }
+
+    suspend fun transcribeWav(wavBytes: ByteArray): ApiResult<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = reqBuilder("/api/v1/transcribe")
+                .post(wavBytes.toRequestBody(wavMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "转写 HTTP ${resp.code}")
+                }
+                val ok = obj.optBoolean("ok")
+                val transcript = obj.optString("text", "")
+                val msg = obj.optString("message", "")
+                if (ok && transcript.isNotBlank()) {
+                    ApiResult(true, resp.code, data = transcript, message = "识别成功")
+                } else {
+                    ApiResult(false, resp.code, message = msg.ifBlank { "未听清，请重试" })
+                }
+            }
+        }.getOrElse { ApiResult(false, 0, message = "语音上传失败：${it.message}") }
+    }
+
+    suspend fun fetchSnapshot(): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(reqBuilder("/api/v1/screen.jpg?t=${System.currentTimeMillis()}").get().build())
+                .execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val bytes = resp.body?.bytes() ?: return@withContext null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+        }.getOrNull()
+    }
+
+    /** Reads multipart/x-mixed-replace MJPEG frames and invokes [onFrame] until cancelled. */
+    suspend fun streamMjpeg(onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
+        val req = reqBuilder("/api/v1/screen.mjpeg?t=${System.currentTimeMillis()}").get().build()
+        val call = streamClient.newCall(req)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext
+                val input = BufferedInputStream(resp.body?.byteStream() ?: return@withContext, 64 * 1024)
+                val buf = ByteArray(16 * 1024)
+                val frameOut = ByteArrayOutputStream(128 * 1024)
+                var inJpeg = false
+                var prev = -1
+                while (currentCoroutineContext().isActive) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    for (i in 0 until n) {
+                        val b = buf[i].toInt() and 0xFF
+                        if (!inJpeg) {
+                            if (prev == 0xFF && b == 0xD8) {
+                                frameOut.reset()
+                                frameOut.write(0xFF)
+                                frameOut.write(0xD8)
+                                inJpeg = true
+                            }
+                        } else {
+                            frameOut.write(b)
+                            if (prev == 0xFF && b == 0xD9) {
+                                val jpeg = frameOut.toByteArray()
+                                val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                                if (bmp != null) onFrame(bmp)
+                                inJpeg = false
+                            } else if (frameOut.size() > 4 * 1024 * 1024) {
+                                inJpeg = false
+                            }
+                        }
+                        prev = b
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Cancelled or disconnected cleanly
+        } finally {
+            call.cancel()
+        }
+    }
+
+    fun openSse(
+        lastEventId: String?,
+        onEvent: (type: String, id: String?, json: JSONObject?) -> Unit,
+        onClosed: () -> Unit,
+    ): EventSource {
+        val b = reqBuilder("/api/v1/events").header("Accept", "text/event-stream")
+        if (!lastEventId.isNullOrBlank()) b.header("Last-Event-ID", lastEventId)
+        return EventSources.createFactory(streamClient).newEventSource(
+            b.build(),
+            object : EventSourceListener() {
+                override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                    val obj = runCatching { JSONObject(data) }.getOrNull()
+                    onEvent(type ?: obj?.optString("type").orEmpty(), id, obj)
+                }
+
+                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    onClosed()
+                }
+
+                override fun onClosed(eventSource: EventSource) {
+                    onClosed()
+                }
+            },
+        )
+    }
+
+    private suspend fun <T> postJson(
+        path: String,
+        body: JSONObject,
+        parse: (JSONObject) -> T,
+    ): ApiResult<T> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = reqBuilder(path).post(body.toString().toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (resp.code == 409 && obj?.optBoolean("confirm_required") == true) {
+                    return@withContext ApiResult(
+                        ok = false,
+                        code = 409,
+                        confirmRequired = true,
+                        message = obj.optString("summary", "请在上方确认卡片二次确认"),
+                    )
+                }
+                if (!resp.isSuccessful || obj == null) {
+                    val msg = obj?.optString("detail").orEmpty()
+                        .ifBlank { obj?.optString("message").orEmpty() }
+                        .ifBlank { "HTTP ${resp.code}" }
+                    return@withContext ApiResult(false, resp.code, message = msg)
+                }
+                ApiResult(true, resp.code, data = parse(obj), message = obj.optString("message", ""))
+            }
+        }.getOrElse { ApiResult(false, 0, message = "请求失败：${it.message}") }
+    }
+
+    private fun parseWakeApps(arr: JSONArray?): List<WakeApp> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            WakeApp(
+                appId = o.optString("app_id"),
+                name = o.optString("name"),
+                shortLabel = o.optString("short_label"),
+                installed = o.optBoolean("installed"),
+                running = o.optBoolean("running"),
+            )
+        }
+    }
+
+    private fun parseAgents(arr: JSONArray?): List<AgentInfo> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            AgentInfo(
+                id = o.optString("id"),
+                name = o.optString("name"),
+                shortName = o.optString("short_name", o.optString("id")),
+                transport = o.optString("transport"),
+                available = o.optBoolean("available"),
+                running = o.optBoolean("running"),
+                sandbox = o.optString("sandbox", "workspace-write"),
+                mode = o.optString("mode", "dry-run"),
+                detail = o.optString("detail", ""),
+            )
+        }
+    }
+
+    private fun parseConfirms(arr: JSONArray?): List<ConfirmItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ConfirmItem(
+                confirmId = o.optString("confirm_id"),
+                kind = o.optString("kind"),
+                summary = o.optString("summary"),
+                status = o.optString("status"),
+                expiresAt = o.optDouble("expires_at"),
+                countdownS = o.optInt("countdown_s", 60),
+            )
+        }
+    }
+
+    private fun parseTasks(arr: JSONArray?): List<TaskItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val notesArr = o.optJSONArray("notes")
+            val notes = if (notesArr != null) (0 until notesArr.length()).map { notesArr.optString(it) } else emptyList()
+            TaskItem(
+                localId = o.optInt("local_id"),
+                agent = o.optString("agent", "freefall"),
+                sessionId = o.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
+                source = o.optString("source", "pilot"),
+                parentLocalId = if (o.isNull("parent_local_id")) null else o.optInt("parent_local_id"),
+                text = o.optString("text"),
+                mode = o.optString("mode"),
+                state = o.optString("state"),
+                outcome = o.optString("outcome").takeIf { it.isNotBlank() && it != "null" },
+                question = o.optString("question").takeIf { it.isNotBlank() && it != "null" },
+                reply = o.optString("reply").takeIf { it.isNotBlank() && it != "null" },
+                notes = notes,
+                answer = o.optString("answer").takeIf { it.isNotBlank() && it != "null" },
+                staleReason = o.optString("stale_reason").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+    }
+}

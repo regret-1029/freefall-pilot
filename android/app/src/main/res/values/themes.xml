@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.FreefallPilot" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#F7F6F3</item>
+        <item name="android:navigationBarColor">#F7F6F3</item>
+    </style>
+</resources>

@@ -23,6 +23,18 @@
       <div class="row" id="statusBar" style="font-size:13px;">加载中…</div>
     </div>
 
+    <div class="card" id="apkCard" style="display:none;">
+      <h2 style="margin:0 0 12px;font-size:16px;">0. 安装一加 / Android 原生 App（支持局域网语音 + 锁屏实况通知）</h2>
+      <div class="qr-box">
+        <img id="apkQrImg" alt="APK 下载二维码" />
+        <div style="flex:1;min-width:220px;">
+          <div style="font-size:13px;color:var(--muted);margin-bottom:6px;">手机浏览器扫码直接下载安装 APK（安装后用 App 内扫一扫扫下方配对码）：</div>
+          <div id="apkUrl" style="word-break:break-all;font-family:monospace;font-size:12px;margin-bottom:8px;"></div>
+          <div id="apkSize" style="font-size:12px;color:var(--muted);"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <h2 style="margin:0 0 12px;font-size:16px;">1. 手机扫码配对</h2>
       <div class="qr-box">
@@ -74,6 +86,15 @@
       const cf = t.url ? `Cloudflare HTTPS: ${t.url}（公网模式下高风险命令默认禁用）` : `Cloudflare 穿透未开启（${t.cloudflared_available ? "cloudflared 已就绪" : "未找到 cloudflared"}）`;
       $("tunnelInfo").innerHTML = `局域网：<code>${lan || "仅本机"}</code><br/>${ts}<br/>${cf}`;
       $("pinState").textContent = d.pin_configured ? "已配置 PIN" : "尚未设置 PIN（强烈建议设置）";
+
+      if (d.apk_available) {
+        const base = t.url || ((t.lan_ips && t.lan_ips.length) ? `http://${t.lan_ips[0]}:${d.port}` : `http://127.0.0.1:${d.port}`);
+        const apkLink = `${base}/app.apk`;
+        $("apkCard").style.display = "block";
+        $("apkUrl").textContent = apkLink;
+        $("apkSize").textContent = `安装包大小：${d.apk_size_mb} MB`;
+        $("apkQrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(apkLink)}&t=${Date.now()}`;
+      }
 
       const list = d.devices || [];
       if (!list.length) {
