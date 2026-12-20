@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>掌舵 · 本机配对与管理</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .grid { max-width: 780px; margin: 24px auto; padding: 0 16px; display: grid; gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 18px; }
+    .qr-box { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .qr-box img { width: 210px; height: 210px; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
+    code { background: var(--paper); padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    .dev-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="card">
+      <h1 style="margin:0 0 6px;">掌舵 · 本机配对中心</h1>
+      <p style="margin:0;color:var(--muted);font-size:13px;">仅限本机 <code>127.0.0.1</code> 访问。扫码生成 5 分钟一次性邀请码，配对后凭证写入 HttpOnly Cookie，URL 不留令牌。</p>
+      <div class="row" id="statusBar" style="font-size:13px;">加载中…</div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 12px;font-size:16px;">1. 手机扫码配对</h2>
+      <div class="qr-box">
+        <img id="qrImg" alt="配对二维码" />
+        <div style="flex:1;min-width:220px;">
+          <div style="font-size:13px;color:var(--muted);margin-bottom:6px;">配对地址（5 分钟内有效，用后即焚）：</div>
+          <div id="pairUrl" style="word-break:break-all;font-family:monospace;font-size:12px;margin-bottom:10px;"></div>
+          <div class="row">
+            <button id="regenBtn" class="send-pill" style="height:36px;padding:0 14px;font-size:13px;">重新生成二维码</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:16px;">2. 远程穿透与安全 PIN</h2>
+      <div id="tunnelInfo" style="font-size:13px;color:var(--muted);"></div>
+      <div class="row">
+        <button id="tunnelStartBtn" class="tool-chip">开启 Cloudflare HTTPS 穿透</button>
+        <button id="tunnelStopBtn" class="tool-chip">关闭穿透</button>
+      </div>
+      <div class="row" style="margin-top:14px;">
+        <input id="pinInput" type="password" class="composer-input" style="max-width:240px;" placeholder="设置 4-32 位高风险确认 PIN" />
+        <button id="pinBtn" class="tool-chip active">保存 PIN</button>
+        <span id="pinState" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:16px;">3. 已配对设备</h2>
+      <div id="deviceList" style="font-size:13px;color:var(--muted);">加载中…</div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    async function loadInfo() {
+      const r = await fetch("/api/v1/local-info");
+      const d = await r.json();
+      $("statusBar").innerHTML = `
+        <span>设备：<b>${d.device_name}</b></span>
+        <span>· Brain：<b>${d.brain.connected ? "已连 (" + d.brain.mode + ")" : "未连接"}</b></span>
+        <span>· 模型：<code>${d.brain.provider || "-"}</code></span>
+      `;
+      const t = d.tunnel;
+      const lan = (t.lan_ips || []).map((ip) => `http://${ip}:${d.port}/`).join(" / ");
+      const ts = t.tailscale?.connected ? `Tailscale: https://${t.tailscale.dns_name}` : "Tailscale 未连接";
+      const cf = t.url ? `Cloudflare HTTPS: ${t.url}（公网模式下高风险命令默认禁用）` : `Cloudflare 穿透未开启（${t.cloudflared_available ? "cloudflared 已就绪" : "未找到 cloudflared"}）`;
+      $("tunnelInfo").innerHTML = `局域网：<code>${lan || "仅本机"}</code><br/>${ts}<br/>${cf}`;
+      $("pinState").textContent = d.pin_configured ? "已配置 PIN" : "尚未设置 PIN（强烈建议设置）";
+
+      const list = d.devices || [];
+      if (!list.length) {
+        $("deviceList").textContent = "暂无已配对设备。";
+      } else {
+        $("deviceList").innerHTML = list.map((dev) => `
+          <div class="dev-row">
+            <span><b>${dev.name}</b> (<code>${dev.device_id}</code>) · ${dev.revoked ? "已吊销" : "有效"} · 最近活跃 ${dev.last_seen_ts}</span>
+            ${dev.revoked ? "" : `<button class="tool-chip" data-revoke="${dev.device_id}" style="color:var(--danger);">吊销</button>`}
+          </div>
+        `).join("");
+        $("deviceList").querySelectorAll("[data-revoke]").forEach((btn) => {
+          btn.onclick = async () => {
+            await fetch(`/api/v1/devices/${btn.getAttribute("data-revoke")}/revoke`, { method: "POST" });
+            loadInfo();
+          };
+        });
+      }
+    }
+
+    async function genInvite() {
+      const r = await fetch("/api/v1/invites", { method: "POST" });
+      const d = await r.json();
+      $("pairUrl").textContent = d.pair_url;
+      $("qrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(d.pair_url)}&t=${Date.now()}`;
+    }
+
+    $("regenBtn").onclick = genInvite;
+    $("tunnelStartBtn").onclick = async () => {
+      $("tunnelStartBtn").textContent = "正在启动穿透…";
+      await fetch("/api/v1/tunnel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start" }) });
+      $("tunnelStartBtn").textContent = "开启 Cloudflare HTTPS 穿透";
+      await loadInfo();
+      await genInvite();
+    };
+    $("tunnelStopBtn").onclick = async () => {
+      await fetch("/api/v1/tunnel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) });
+      await loadInfo();
+      await genInvite();
+    };
+    $("pinBtn").onclick = async () => {
+      const pin = $("pinInput").value.trim();
+      const r = await fetch("/api/v1/pin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+      const d = await r.json();
+      $("pinState").textContent = r.ok ? "PIN 已保存" : (d.detail || "保存失败");
+      $("pinInput").value = "";
+    };
+
+    loadInfo().then(genInvite);
+  </script>
+</body>
+</html>

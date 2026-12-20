@@ -1,0 +1,723 @@
+"""FastAPI control plane for freefall-pilot."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import secrets
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import qrcode
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .brain_client import BrainSupervisor, EventBus
+from .config import PilotConfig, save_config
+from .launcher_bridge import LauncherBridge
+from .ledger import Ledger
+from .notifier import Notifier
+from .power import PowerKeepAwake
+from .security import AuthRateLimiter, classify_command, constant_time_eq, hash_pin, verify_pin
+from .tunnel import TunnelManager
+from .win_input import CommandExecutor
+
+logger = logging.getLogger("pilot.server")
+WEB_DIR = Path(__file__).parent / "web"
+COOKIE_NAME = "pilot_session"
+
+
+class PairRequest(BaseModel):
+    invite: str
+    device_name: str = "Mobile Browser"
+
+
+class TaskCreateRequest(BaseModel):
+    text: str
+    mode: str | None = None
+    provider: str | None = None
+
+
+class TaskAnswerRequest(BaseModel):
+    answer: str
+
+
+class ConfirmActionRequest(BaseModel):
+    approved: bool = True
+    pin: str | None = None
+
+
+class ModeSwitchRequest(BaseModel):
+    mode: str
+
+
+class CommandRequest(BaseModel):
+    text: str
+
+
+class TunnelActionRequest(BaseModel):
+    action: str
+
+
+class SetPinRequest(BaseModel):
+    pin: str
+
+
+class PilotAppState:
+    def __init__(
+        self,
+        cfg: PilotConfig,
+        config_path: Path,
+        *,
+        spawn_brain: bool = True,
+        capture_fn: Any = None,
+    ) -> None:
+        self.cfg = cfg
+        self.config_path = config_path
+        self.ledger = Ledger(cfg.db_path())
+        self.bus = EventBus()
+        self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
+        self.tunnel = TunnelManager(cfg)
+        self.launcher = LauncherBridge(cfg)
+        self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
+        self.rate_limiter = AuthRateLimiter()
+        executor = CommandExecutor(open_app_callback=self.launcher.launch_indexed_app_sync)
+        self.brain = BrainSupervisor(
+            cfg,
+            self.ledger,
+            self.bus,
+            power=self.power,
+            executor=executor,
+            notify_callback=self.notifier.send,
+            capture_fn=capture_fn,
+            spawn_brain=spawn_brain,
+        )
+
+    def is_public_tunnel(self, request: Request) -> bool:
+        if self.cfg.public_tunnel_mode:
+            return True
+        if self.tunnel.active_public_url is not None:
+            # Requests coming through cloudflared include CF-Connecting-IP / X-Forwarded-Host
+            if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
+                return True
+            fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
+            if "trycloudflare.com" in fwd_host:
+                return True
+        return False
+
+
+def _client_ip(request: Request) -> str:
+    cf_ip = request.headers.get("cf-connecting-ip")
+    if cf_ip:
+        return cf_ip.strip()
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _is_loopback_request(request: Request) -> bool:
+    if request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for"):
+        return False
+    host = request.client.host if request.client else ""
+    return host in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    return proto == "https"
+
+
+def create_app(
+    cfg: PilotConfig,
+    config_path: Path,
+    *,
+    spawn_brain: bool = True,
+    capture_fn: Any = None,
+) -> FastAPI:
+    state = PilotAppState(cfg, config_path, spawn_brain=spawn_brain, capture_fn=capture_fn)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await state.brain.start()
+        try:
+            yield
+        finally:
+            state.tunnel.stop()
+            await state.brain.stop()
+            state.ledger.close()
+
+    app = FastAPI(title="freefall-pilot", version="0.1.0", lifespan=lifespan)
+    app.state.pilot = state
+
+    # -- Auth Helpers -------------------------------------------------------
+
+    def _check_rate_limit(request: Request) -> str:
+        ip = _client_ip(request)
+        locked, retry_s = state.rate_limiter.is_locked(ip)
+        if locked:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed attempts; retry in {retry_s}s",
+                headers={"Retry-After": str(retry_s)},
+            )
+        return ip
+
+    def _require_device_or_internal(request: Request, *, allow_internal: bool = False) -> tuple[str, str]:
+        """Returns (actor, source_ip) or raises 401/429."""
+        ip = _check_rate_limit(request)
+
+        # 1) Loopback internal token (for voice-ai-launcher local dispatch)
+        if allow_internal and _is_loopback_request(request):
+            internal_hdr = request.headers.get("x-pilot-internal", "")
+            if constant_time_eq(internal_hdr, state.cfg.get_internal_token()):
+                state.rate_limiter.record_success(ip)
+                return "local-launcher", ip
+
+        # 2) Paired device session cookie or header
+        raw_tok = request.cookies.get(COOKIE_NAME) or request.headers.get("x-pilot-token", "")
+        dev = state.ledger.authenticate_device(raw_tok)
+        if dev is not None:
+            state.rate_limiter.record_success(ip)
+            return f"device:{dev['device_id']}({dev['name']})", ip
+
+        # 3) Loopback convenience ONLY when explicitly passing internal token
+        if _is_loopback_request(request):
+            internal_hdr = request.headers.get("x-pilot-internal", "")
+            if constant_time_eq(internal_hdr, state.cfg.get_internal_token()):
+                state.rate_limiter.record_success(ip)
+                return "local-admin", ip
+
+        state.rate_limiter.record_failure(ip)
+        raise HTTPException(status_code=401, detail="Unauthorized: please pair device via /pair")
+
+    def _require_stop_auth(request: Request) -> tuple[str, str]:
+        """Accepts device auth, internal token, OR low-privilege stop-only token."""
+        ip = _check_rate_limit(request)
+        stop_hdr = request.headers.get("x-stop-token", "")
+        if constant_time_eq(stop_hdr, state.cfg.get_stop_token()):
+            state.rate_limiter.record_success(ip)
+            return "stop-token", ip
+        return _require_device_or_internal(request, allow_internal=True)
+
+    def _verify_pin_if_configured(pin: str | None, ip: str) -> None:
+        if not state.cfg.pin_hash:
+            return
+        if not verify_pin(pin or "", state.cfg.pin_salt, state.cfg.pin_hash):
+            state.rate_limiter.record_failure(ip)
+            raise HTTPException(status_code=403, detail="PIN 校验失败")
+        state.rate_limiter.record_success(ip)
+
+    # -- Static & Pages -----------------------------------------------------
+
+    if (WEB_DIR / "styles.css").exists():
+        app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index_page() -> Response:
+        idx = WEB_DIR / "index.html"
+        if not idx.exists():
+            return HTMLResponse("<h1>freefall-pilot</h1><p>Web UI missing.</p>", status_code=500)
+        return FileResponse(idx, media_type="text/html; charset=utf-8")
+
+    @app.get("/manifest.webmanifest")
+    async def manifest() -> Response:
+        return FileResponse(WEB_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/pair", response_class=HTMLResponse)
+    async def pair_page(request: Request) -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="/pair is only accessible locally on the PC")
+        return FileResponse(WEB_DIR / "pair.html", media_type="text/html; charset=utf-8")
+
+    # -- Pairing & Local Admin ----------------------------------------------
+
+    @app.post("/api/v1/invites")
+    async def create_invite(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            _require_device_or_internal(request)
+        code = secrets.token_urlsafe(18)
+        state.ledger.create_invite(code, ttl_s=300)
+        base = state.tunnel.preferred_base_url().rstrip("/")
+        pair_url = f"{base}/?invite={code}"
+        state.ledger.audit(actor="local-pc", action="create_invite", target="qr_invite", source_ip=_client_ip(request))
+        return {
+            "ok": True,
+            "invite": code,
+            "expires_in_s": 300,
+            "pair_url": pair_url,
+            "preferred_base_url": base,
+        }
+
+    @app.get("/api/v1/qr.png")
+    async def qr_png(request: Request, data: str = "") -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="QR endpoint is loopback-only")
+        if not data or len(data) > 1024:
+            raise HTTPException(status_code=400, detail="invalid QR payload")
+        img = qrcode.make(data, box_size=8, border=2)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return Response(content=buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/pair")
+    async def pair_device(req: PairRequest, request: Request) -> JSONResponse:
+        ip = _check_rate_limit(request)
+        if not state.ledger.consume_invite(req.invite.strip()):
+            state.rate_limiter.record_failure(ip)
+            state.ledger.audit(actor="anonymous", action="pair", target="invite", outcome="denied", source_ip=ip)
+            raise HTTPException(status_code=403, detail="配对码无效或已过期，请在电脑重新生成二维码")
+
+        state.rate_limiter.record_success(ip)
+        device_id = "dev_" + uuid.uuid4().hex[:10]
+        raw_token = secrets.token_urlsafe(32)
+        dev = state.ledger.register_device(device_id, req.device_name.strip() or "Mobile", raw_token)
+        state.ledger.audit(actor=f"device:{device_id}", action="pair", target=dev["name"], outcome="ok", source_ip=ip)
+
+        resp = JSONResponse({"ok": True, "device": dev})
+        resp.set_cookie(
+            key=COOKIE_NAME,
+            value=raw_token,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="strict",
+            max_age=60 * 60 * 24 * 30,
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/v1/pin")
+    async def set_pin(req: SetPinRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="PIN can only be set locally on the PC")
+        cleaned = req.pin.strip()
+        if len(cleaned) < 4 or len(cleaned) > 32:
+            raise HTTPException(status_code=400, detail="PIN 长度需为 4–32 位")
+        salt, h = hash_pin(cleaned)
+        state.cfg.pin_salt = salt
+        state.cfg.pin_hash = h
+        save_config(state.cfg, state.config_path)
+        state.ledger.audit(actor="local-pc", action="set_pin", target="pin", risk="high", outcome="ok")
+        return {"ok": True, "pin_configured": True}
+
+    @app.get("/api/v1/local-info")
+    async def local_info(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        return {
+            "device_name": state.cfg.device_name,
+            "port": state.cfg.port,
+            "brain": state.brain.status_snapshot(),
+            "tunnel": state.tunnel.info(),
+            "notifier": state.notifier.status(),
+            "pin_configured": bool(state.cfg.pin_hash),
+            "devices": state.ledger.list_devices(),
+        }
+
+    @app.post("/api/v1/tunnel")
+    async def control_tunnel(req: TunnelActionRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="Tunnel control is loopback-only")
+        if req.action == "start":
+            info = await asyncio.to_thread(state.tunnel.start_cloudflared)
+            state.ledger.audit(actor="local-pc", action="tunnel_start", target=str(info.get("url") or ""), risk="medium")
+            return {"ok": info["state"] == "running", "tunnel": info}
+        if req.action == "stop":
+            info = state.tunnel.stop()
+            state.ledger.audit(actor="local-pc", action="tunnel_stop", target="cloudflared")
+            return {"ok": True, "tunnel": info}
+        raise HTTPException(status_code=400, detail="action must be start or stop")
+
+    # -- Core Cockpit API (v4 §5 + real Freefall approval) ------------------
+
+    @app.get("/api/v1/status")
+    async def get_status(request: Request) -> dict[str, Any]:
+        actor, _ = _require_device_or_internal(request, allow_internal=True)
+        launcher_stat = await state.launcher.status()
+        public_tunnel = state.is_public_tunnel(request)
+        return {
+            "ok": True,
+            "actor": actor,
+            "device_name": state.cfg.device_name,
+            "brain": state.brain.status_snapshot(),
+            "launcher": launcher_stat,
+            "tunnel": state.tunnel.info(),
+            "notifier": state.notifier.status(),
+            "pin_configured": bool(state.cfg.pin_hash),
+            "public_tunnel_mode": public_tunnel,
+            "high_risk_blocked": public_tunnel and state.cfg.disable_high_risk_on_public_tunnel,
+            "https": _is_https_request(request),
+            "deep_links": {
+                "rustdesk": f"rustdesk://{state.cfg.rustdesk_id}" if state.cfg.rustdesk_id else "",
+                "moonlight": state.cfg.moonlight_host,
+            },
+            "active_tasks": state.ledger.list_active_pilot_tasks(),
+            "pending_confirms": state.ledger.list_pending_confirms(),
+        }
+
+    @app.post("/api/v1/mode")
+    async def switch_mode(req: ModeSwitchRequest, request: Request) -> JSONResponse:
+        actor, ip = _require_device_or_internal(request)
+        target = req.mode.strip().lower()
+        if target not in ("dry-run", "guide", "drive"):
+            raise HTTPException(status_code=400, detail="mode 仅支持 dry-run / guide / drive")
+
+        # Switching down to dry-run / guide is instant and safe
+        if target != "drive":
+            try:
+                res = await state.brain.set_mode(target, actor=actor, source_ip=ip)
+                return JSONResponse({"ok": True, **res})
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        # Switching UP to drive requires explicit confirmation (and blocked on public tunnel if configured)
+        if not state.cfg.allow_drive_mode:
+            raise HTTPException(status_code=403, detail="当前配置禁用了 drive 模式")
+        if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+            state.ledger.audit(actor=actor, action="mode_drive", target="drive", risk="high", outcome="blocked_public_tunnel", source_ip=ip)
+            raise HTTPException(status_code=403, detail="公网穿透模式下默认禁止开启 drive 操控模式")
+
+        cid = "mode_" + uuid.uuid4().hex[:12]
+        rec = state.ledger.create_confirm(
+            cid,
+            kind="mode",
+            summary="切换 Freefall 至 Drive 实操模式（允许真实点击/键盘注入，安全门仍保持开启）",
+            countdown_s=60,
+            detail={"target_mode": "drive"},
+        )
+        state.bus.publish(
+            "confirm.required",
+            confirm_id=cid,
+            kind="mode",
+            summary=rec["summary"],
+            countdown_s=60,
+            expires_at=rec["expires_at"],
+        )
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "confirm_required": True,
+                "confirm_id": cid,
+                "kind": "mode",
+                "summary": rec["summary"],
+                "pin_required": bool(state.cfg.pin_hash),
+                "expires_at": rec["expires_at"],
+            },
+        )
+
+    @app.post("/api/v1/tasks")
+    async def create_task(req: TaskCreateRequest, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request, allow_internal=True)
+        try:
+            rec = await state.brain.submit_task(
+                req.text,
+                mode=req.mode,
+                provider=req.provider,
+                actor=actor,
+                source_ip=ip,
+            )
+            return {"ok": True, "task": rec}
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/v1/tasks")
+    async def list_tasks(request: Request, limit: int = 50) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        return {"ok": True, "tasks": state.ledger.list_tasks(limit=limit)}
+
+    @app.get("/api/v1/tasks/{local_id}")
+    async def get_task(local_id: int, request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        rec = state.ledger.get_task(local_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="task not found")
+        return {"ok": True, "task": rec}
+
+    @app.post("/api/v1/tasks/{local_id}/answer")
+    async def answer_task(local_id: int, req: TaskAnswerRequest, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        try:
+            new_rec = await state.brain.answer_task(local_id, req.answer, actor=actor, source_ip=ip)
+            return {"ok": True, "new_local_id": new_rec["local_id"], "task": new_rec}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/v1/stop")
+    async def emergency_stop(request: Request) -> dict[str, Any]:
+        actor, ip = _require_stop_auth(request)
+        return await state.brain.emergency_stop(actor=actor, source_ip=ip)
+
+    @app.post("/api/v1/reconcile")
+    async def reconcile(request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        try:
+            res = await state.brain.reconcile_now()
+            return {"ok": True, **res}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    # -- Confirmations (Real Freefall + Pilot High-Risk Commands + Mode) ----
+
+    @app.get("/api/v1/confirms")
+    async def list_confirms(request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        return {
+            "ok": True,
+            "pin_required": bool(state.cfg.pin_hash),
+            "confirms": state.ledger.list_pending_confirms(),
+        }
+
+    @app.post("/api/v1/confirm/{confirm_id}")
+    async def resolve_confirm(confirm_id: str, req: ConfirmActionRequest, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        rec = state.ledger.get_confirm(confirm_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="confirm not found")
+        if rec["status"] != "pending":
+            raise HTTPException(status_code=409, detail=f"确认项已处于 {rec['status']} 状态")
+        if time.time() > float(rec["expires_at"]):
+            state.ledger.resolve_confirm(confirm_id, "expired", "timeout")
+            raise HTTPException(status_code=410, detail="确认已超时过期")
+
+        # Rejecting is always instant (no PIN needed); approving verifies PIN if configured.
+        if req.approved:
+            _verify_pin_if_configured(req.pin, ip)
+
+        kind = rec["kind"]
+        if kind == "freefall":
+            try:
+                updated = await state.brain.reply_freefall_confirm(
+                    confirm_id, req.approved, actor=actor, source_ip=ip
+                )
+                return {"ok": True, "confirm": updated}
+            except Exception as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        if kind == "mode":
+            if not req.approved:
+                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
+                state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="mode", status="rejected")
+                return {"ok": True, "confirm": updated}
+            target_mode = str((rec.get("detail") or {}).get("target_mode") or "drive")
+            res = await state.brain.set_mode(target_mode, actor=actor, source_ip=ip)
+            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
+            state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="mode", status="approved")
+            return {"ok": True, "confirm": updated, **res}
+
+        if kind == "command":
+            if not req.approved:
+                updated = state.ledger.resolve_confirm(confirm_id, "rejected", actor)
+                state.ledger.audit(actor=actor, action="command_confirm", target=rec["summary"], risk="high", outcome="rejected", source_ip=ip)
+                state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="command", status="rejected")
+                return {"ok": True, "confirm": updated}
+            cmd_text = str((rec.get("detail") or {}).get("text") or "")
+            updated = state.ledger.resolve_confirm(confirm_id, "approved", actor)
+            result = await state.launcher.execute_command(cmd_text, confirm=True)
+            state.ledger.audit(
+                actor=actor,
+                action="command_exec",
+                target=cmd_text,
+                risk="high",
+                outcome="ok" if result.get("ok") else "failed",
+                source_ip=ip,
+                detail={"confirm_id": confirm_id, "message": str(result.get("message") or "")[:200]},
+            )
+            state.bus.publish("confirm.resolved", confirm_id=confirm_id, kind="command", status="approved")
+            state.bus.publish("command.result", text=cmd_text, risk="high", result=result)
+            return {"ok": True, "confirm": updated, "result": result}
+
+        raise HTTPException(status_code=400, detail=f"unknown confirm kind: {kind}")
+
+    # -- System Commands & Transcription (voice-ai-launcher bridge) ---------
+
+    @app.post("/api/v1/commands")
+    async def run_system_command(req: CommandRequest, request: Request) -> JSONResponse:
+        actor, ip = _require_device_or_internal(request)
+        text = req.text.strip()
+        risk = classify_command(text)
+
+        if risk.level == "denied":
+            state.ledger.audit(actor=actor, action="command_denied", target=text, risk="denied", outcome=risk.rule, source_ip=ip)
+            raise HTTPException(status_code=403, detail=f"命令被安全黑名单拦截（{risk.rule}）")
+
+        if risk.level == "high":
+            if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+                state.ledger.audit(actor=actor, action="command_blocked_tunnel", target=text, risk="high", outcome="blocked", source_ip=ip)
+                raise HTTPException(status_code=403, detail="公网穿透模式下默认禁用高风险系统命令")
+            cid = "cmd_" + uuid.uuid4().hex[:12]
+            rec = state.ledger.create_confirm(
+                cid,
+                kind="command",
+                summary=f"高风险系统命令（{risk.rule}）：{text}",
+                countdown_s=60,
+                detail={"text": text, "rule": risk.rule},
+            )
+            state.bus.publish(
+                "confirm.required",
+                confirm_id=cid,
+                kind="command",
+                summary=rec["summary"],
+                countdown_s=60,
+                expires_at=rec["expires_at"],
+            )
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "confirm_required": True,
+                    "confirm_id": cid,
+                    "kind": "command",
+                    "rule": risk.rule,
+                    "preview": text,
+                    "summary": rec["summary"],
+                    "pin_required": bool(state.cfg.pin_hash),
+                    "expires_at": rec["expires_at"],
+                },
+            )
+
+        # Low-risk command executes immediately
+        result = await state.launcher.execute_command(text, confirm=False)
+        state.ledger.audit(
+            actor=actor,
+            action="command_exec",
+            target=text,
+            risk="low",
+            outcome="ok" if result.get("ok") else "failed",
+            source_ip=ip,
+            detail={"message": str(result.get("message") or "")[:200]},
+        )
+        state.bus.publish("command.result", text=text, risk="low", result=result)
+        return JSONResponse({"ok": bool(result.get("ok")), "risk": "low", "result": result})
+
+    @app.post("/api/v1/transcribe")
+    async def transcribe_only(request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        wav = await request.body()
+        if not wav:
+            raise HTTPException(status_code=400, detail="Empty WAV audio")
+        res = await state.launcher.transcribe_wav(wav)
+        state.ledger.audit(
+            actor=actor,
+            action="transcribe",
+            target=f"{len(wav)} bytes",
+            outcome="ok" if res.get("ok") else "failed",
+            source_ip=ip,
+        )
+        return res
+
+    # -- Screen Stream & SSE Events -----------------------------------------
+
+    @app.get("/api/v1/screen.jpg")
+    async def screen_jpg(request: Request) -> Response:
+        _require_device_or_internal(request, allow_internal=True)
+        state.power.touch()
+        frame = state.brain.latest_frame or await state.brain.push_single_frame()
+        if frame is None:
+            raise HTTPException(status_code=503, detail="No screen frame available")
+        return Response(
+            content=frame.jpeg,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store", "X-Frame-Seq": str(frame.seq)},
+        )
+
+    @app.get("/api/v1/screen.mjpeg")
+    async def screen_mjpeg(request: Request) -> StreamingResponse:
+        _require_device_or_internal(request)
+        lease_id = "mjpeg-" + uuid.uuid4().hex[:8]
+        state.power.acquire(lease_id)
+
+        async def _gen():
+            last_seq = -1
+            interval = max(0.2, 1.0 / max(1.0, state.cfg.capture_fps))
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    frame = state.brain.latest_frame
+                    if frame is not None and frame.seq != last_seq:
+                        last_seq = frame.seq
+                        head = (
+                            f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame.jpeg)}\r\n\r\n"
+                        ).encode("ascii")
+                        yield head + frame.jpeg + b"\r\n"
+                    await asyncio.sleep(interval)
+            finally:
+                state.power.release(lease_id)
+
+        return StreamingResponse(
+            _gen(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/events")
+    async def sse_events(request: Request) -> StreamingResponse:
+        _require_device_or_internal(request)
+        last_id_hdr = request.headers.get("last-event-id") or request.query_params.get("last_event_id")
+        last_id = int(last_id_hdr) if last_id_hdr and last_id_hdr.isdigit() else None
+        backlog, q = state.bus.subscribe(last_id)
+
+        async def _stream():
+            try:
+                for evt in backlog:
+                    yield f"id: {evt['seq']}\nevent: {evt['type']}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        evt = await asyncio.wait_for(q.get(), timeout=15.0)
+                        yield f"id: {evt['seq']}\nevent: {evt['type']}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                state.bus.unsubscribe(q)
+
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # -- Devices & Audit ----------------------------------------------------
+
+    @app.get("/api/v1/devices")
+    async def list_devices(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            _require_device_or_internal(request)
+        return {"ok": True, "devices": state.ledger.list_devices()}
+
+    @app.post("/api/v1/devices/{device_id}/revoke")
+    async def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
+        actor = "local-pc"
+        ip = _client_ip(request)
+        if not _is_loopback_request(request):
+            actor, ip = _require_device_or_internal(request)
+        ok = state.ledger.revoke_device(device_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="device not found")
+        state.ledger.audit(actor=actor, action="revoke_device", target=device_id, risk="high", outcome="ok", source_ip=ip)
+        return {"ok": True, "revoked": device_id}
+
+    @app.get("/api/v1/audit")
+    async def get_audit(request: Request, limit: int = 80) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            _require_device_or_internal(request)
+        return {"ok": True, "entries": state.ledger.list_audit(limit=limit)}
+
+    return app

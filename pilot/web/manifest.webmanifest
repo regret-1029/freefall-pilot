@@ -1,0 +1,9 @@
+{
+  "name": "掌舵 · Freefall Pilot",
+  "short_name": "掌舵 Pilot",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F6F3",
+  "theme_color": "#0B0B0C",
+  "description": "Freefall 桌面智能体手机驾驶舱：派任务、实况审批、回答续跑、急停、看屏幕"
+}

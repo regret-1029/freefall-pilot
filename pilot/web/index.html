@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#0B0B0C" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <title>掌舵 · Freefall Pilot</title>
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <h1>掌舵</h1>
+        <span class="sub">Freefall Pilot</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="themeBtn" class="icon-btn" title="切换明暗主题">◐</button>
+        <button id="refreshBtn" class="icon-btn" title="刷新状态">↻</button>
+        <button id="estopBtn" class="estop-btn">急停</button>
+      </div>
+    </header>
+
+    <section id="authGate" class="auth-box hidden">
+      <h2 style="margin:0 0 8px;font-size:18px;">尚未配对设备</h2>
+      <p id="authMsg" style="margin:0 0 14px;font-size:13px;color:var(--muted);">
+        请在电脑浏览器打开 <code>http://127.0.0.1:8790/pair</code> 扫描二维码完成配对。
+      </p>
+      <div style="display:flex;gap:8px;max-width:340px;margin:0 auto;">
+        <input id="manualInvite" class="composer-input" placeholder="或输入一次性配对码" />
+        <button id="manualPairBtn" class="send-pill">配对</button>
+      </div>
+    </section>
+
+    <div id="cockpit" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <!-- Dual selectors -->
+      <section class="selectors">
+        <div class="selector-pill">
+          <span id="modeDot" class="dot"></span>
+          <select id="modeSelect" aria-label="执行模式">
+            <option value="dry-run">Freefall · Dry-Run 预览</option>
+            <option value="guide">Freefall · Guide 仅引导</option>
+            <option value="drive">Freefall · Drive 实操</option>
+          </select>
+        </div>
+        <div class="selector-pill">
+          <span id="connDot" class="dot"></span>
+          <span id="deviceTitle" class="device-label">连接中…</span>
+        </div>
+      </section>
+
+      <!-- Live Activity / Approval / Needs-Input stack -->
+      <section id="liveStack" class="live-stack"></section>
+
+      <!-- Live screen viewport -->
+      <section class="screen-card">
+        <div class="screen-wrap">
+          <img id="screenImg" alt="PC 实时画面" />
+          <div id="screenBadge" class="screen-overlay">等待画面…</div>
+        </div>
+        <div class="screen-toolbar">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="streamToggleBtn" class="tool-chip active">实时流</button>
+            <button id="snapBtn" class="tool-chip">刷新单帧</button>
+            <button id="zoomBtn" class="tool-chip">放大</button>
+          </div>
+          <div id="deepLinks" style="display:flex;gap:6px;"></div>
+        </div>
+      </section>
+
+      <!-- Mode tabs: Freefall tasks vs System commands -->
+      <section class="tabs">
+        <button id="tabTask" class="tab-btn active">Freefall 任务</button>
+        <button id="tabCmd" class="tab-btn">系统遥控命令</button>
+      </section>
+
+      <section id="quickCmdPanel" class="quick-grid hidden">
+        <button class="tool-chip" data-cmd="音量加">音量 +</button>
+        <button class="tool-chip" data-cmd="音量减">音量 -</button>
+        <button class="tool-chip" data-cmd="静音">静音</button>
+        <button class="tool-chip" data-cmd="播放暂停">播放/暂停</button>
+        <button class="tool-chip" data-cmd="下一首">下一首</button>
+        <button class="tool-chip" data-cmd="截屏">截屏</button>
+        <button class="tool-chip" data-cmd="锁屏" style="color:var(--amber);">锁屏 (二次确认)</button>
+        <button class="tool-chip" data-cmd="关机" style="color:var(--danger);">关机 (二次确认)</button>
+      </section>
+
+      <!-- Task ledger -->
+      <div class="section-title">
+        <span>任务记录（含外部/异常对账）</span>
+        <button id="reconcileBtn" class="tool-chip" style="padding:3px 8px;">对账</button>
+      </div>
+      <section id="taskList" class="task-list"></section>
+    </div>
+  </main>
+
+  <footer id="composer" class="composer hidden">
+    <div class="composer-inner">
+      <button id="voiceBtn" class="voice-pill" title="按住说话（仅转写到输入框，不会自动执行）">语音</button>
+      <input id="inputBox" class="composer-input" placeholder="给 Freefall 下达任务…" autocomplete="off" />
+      <button id="sendBtn" class="send-pill">发送</button>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "device_name": "Windows-PC",
+  "host": "127.0.0.1",
+  "port": 8790,
+  "brain_port": 8769,
+  "default_mode": "dry-run",
+  "allow_drive_mode": true,
+  "enforce_confirmations": true,
+  "provider_override": null,
+  "capture_fps": 3.0,
+  "capture_max_edge": 1280,
+  "jpeg_quality": 60,
+  "launcher_url": "http://127.0.0.1:8787",
+  "public_tunnel_mode": false,
+  "disable_high_risk_on_public_tunnel": true,
+  "ntfy_url": "",
+  "ntfy_topic": "",
+  "allow_public_ntfy": false,
+  "keep_awake_on_active": true,
+  "keep_awake_idle_release_s": 600,
+  "rustdesk_id": "",
+  "moonlight_host": ""
+}
