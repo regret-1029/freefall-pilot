@@ -9,6 +9,7 @@ import com.freefall.pilot.data.PilotStatus
 import com.freefall.pilot.data.PilotStore
 import com.freefall.pilot.data.TaskItem
 import com.freefall.pilot.net.PilotApi
+import com.freefall.pilot.service.PilotEventRelay
 import com.freefall.pilot.service.PilotForegroundService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -18,17 +19,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.sse.EventSource
 
 data class PilotUiState(
     val isPaired: Boolean = false,
     val baseUrl: String = "",
+    val lanUrl: String = "",
+    val remoteUrl: String = "",
     val deviceName: String = "Windows-PC",
     val darkTheme: Boolean = false,
     val selectedTab: Int = 0, // 0 = AI Takeover, 1 = System Commands
     val selectedAgent: String = "codex",
     val attachScreenshot: Boolean = true,
-    val autoSendRelay: Boolean = false,
     val voiceAutoSend: Boolean = false,
     val touchControlEnabled: Boolean = false,
     val streaming: Boolean = true,
@@ -56,41 +57,71 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         PilotUiState(
             isPaired = store.isPaired,
             baseUrl = store.baseUrl,
+            lanUrl = store.lanUrl,
+            remoteUrl = store.remoteUrl,
             deviceName = store.deviceName,
             darkTheme = store.darkTheme,
             selectedAgent = store.selectedAgent,
             attachScreenshot = store.attachScreenshot,
-            autoSendRelay = store.autoSendRelay,
             voiceAutoSend = store.voiceAutoSend,
         ),
     )
     val ui: StateFlow<PilotUiState> = _ui.asStateFlow()
 
+    private var inForeground = false
     private var mjpegJob: Job? = null
-    private var sseSource: EventSource? = null
-    private var sseReconnectJob: Job? = null
-    private var lastEventId: String? = null
+    private var refreshDebounceJob: Job? = null
 
     init {
+        // Tick countdown timers only while in foreground with active confirms
         viewModelScope.launch {
             while (isActive) {
                 delay(1000)
-                if (_ui.value.status?.pendingConfirms?.isNotEmpty() == true) {
+                if (inForeground && _ui.value.status?.pendingConfirms?.isNotEmpty() == true) {
                     _ui.update { it.copy(nowSec = System.currentTimeMillis() / 1000) }
                 }
             }
         }
+        // Subscribe to single SSE relay owned by PilotForegroundService (zero duplicate sockets)
+        viewModelScope.launch {
+            PilotEventRelay.events.collect {
+                if (inForeground && store.isPaired) {
+                    scheduleDebouncedRefresh()
+                }
+            }
+        }
         if (store.isPaired) {
-            onPairedActive()
+            runCatching { PilotForegroundService.start(getApplication()) }
         }
     }
 
     override fun onCleared() {
         recorder.cancel()
         mjpegJob?.cancel()
-        sseReconnectJob?.cancel()
-        sseSource?.cancel()
+        refreshDebounceJob?.cancel()
         super.onCleared()
+    }
+
+    /** Called by MainActivity.onStart() / onStop() — pauses MJPEG in background to save battery & PC screen. */
+    fun onForegroundChanged(foreground: Boolean) {
+        inForeground = foreground
+        if (!store.isPaired) return
+        if (foreground) {
+            refreshAll()
+            if (_ui.value.streaming) startMjpegLoop() else refreshSnapshot()
+        } else {
+            mjpegJob?.cancel()
+            mjpegJob = null
+            if (_ui.value.isRecording) cancelVoiceRecording()
+        }
+    }
+
+    private fun scheduleDebouncedRefresh() {
+        refreshDebounceJob?.cancel()
+        refreshDebounceJob = viewModelScope.launch {
+            delay(350)
+            refreshAll()
+        }
     }
 
     fun showToast(msg: String) {
@@ -122,12 +153,6 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(attachScreenshot = next) }
     }
 
-    fun toggleAutoSendRelay() {
-        val next = !_ui.value.autoSendRelay
-        store.autoSendRelay = next
-        _ui.update { it.copy(autoSendRelay = next) }
-    }
-
     fun toggleVoiceAutoSend() {
         val next = !_ui.value.voiceAutoSend
         store.voiceAutoSend = next
@@ -135,10 +160,21 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         showToast(if (next) "语音模式：松手直接发送给当前智能体" else "语音模式：转写到输入框核对后再发")
     }
 
+    fun updateBackupUrls(lan: String, remote: String) {
+        store.lanUrl = lan
+        store.remoteUrl = remote
+        _ui.update { it.copy(lanUrl = store.lanUrl, remoteUrl = store.remoteUrl) }
+        showToast("已保存双地址容灾配置")
+    }
+
     fun toggleTouchControl() {
+        if (_ui.value.status?.highRiskBlocked == true && !_ui.value.touchControlEnabled) {
+            showToast("公网穿透模式下已禁用直接触控注入")
+            return
+        }
         val next = !_ui.value.touchControlEnabled
         _ui.update { it.copy(touchControlEnabled = next) }
-        showToast(if (next) "已开启屏幕触控：点画面=左键，长按=右键" else "已关闭屏幕触控")
+        showToast(if (next) "已开启精确触控：点画面=左键，长按=右键" else "已关闭触控点击")
     }
 
     fun toggleZoom() {
@@ -148,9 +184,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleStreaming() {
         val next = !_ui.value.streaming
         _ui.update { it.copy(streaming = next) }
-        if (next) startMjpegLoop() else {
+        if (next && inForeground) startMjpegLoop() else {
             mjpegJob?.cancel()
-            refreshSnapshot()
+            mjpegJob = null
+            if (inForeground) refreshSnapshot()
         }
     }
 
@@ -194,13 +231,19 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         isPaired = true,
                         baseUrl = store.baseUrl,
+                        lanUrl = store.lanUrl,
+                        remoteUrl = store.remoteUrl,
                         deviceName = store.deviceName,
                         pairingBusy = false,
                         pairingError = null,
                     )
                 }
                 showToast(res.message)
-                onPairedActive()
+                runCatching { PilotForegroundService.start(getApplication()) }
+                if (inForeground) {
+                    refreshAll()
+                    if (_ui.value.streaming) startMjpegLoop()
+                }
             } else {
                 _ui.update { it.copy(pairingBusy = false, pairingError = res.message) }
             }
@@ -209,8 +252,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unpair() {
         mjpegJob?.cancel()
-        sseReconnectJob?.cancel()
-        sseSource?.cancel()
+        mjpegJob = null
         PilotForegroundService.stop(getApplication())
         store.clearPairing()
         _ui.update {
@@ -222,13 +264,6 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 replyTargetId = null,
             )
         }
-    }
-
-    private fun onPairedActive() {
-        runCatching { PilotForegroundService.start(getApplication()) }
-        refreshAll()
-        if (_ui.value.streaming) startMjpegLoop() else refreshSnapshot()
-        connectSse()
     }
 
     // -- Live Data ----------------------------------------------------------
@@ -244,10 +279,17 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             }
             val tkRes = api.getTasks(40)
             _ui.update {
+                val st = stRes.data ?: it.status
+                // Ensure selectedAgent stays valid after trimming agents
+                val validIds = st?.agents?.map { a -> a.id }.orEmpty()
+                val agent = if (validIds.isNotEmpty() && it.selectedAgent !in validIds) validIds.first() else it.selectedAgent
                 it.copy(
-                    status = stRes.data ?: it.status,
-                    deviceName = stRes.data?.deviceName ?: it.deviceName,
+                    baseUrl = store.baseUrl,
+                    selectedAgent = agent,
+                    status = st,
+                    deviceName = st?.deviceName ?: it.deviceName,
                     tasks = tkRes.data ?: it.tasks,
+                    touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
                     nowSec = System.currentTimeMillis() / 1000,
                 )
             }
@@ -257,32 +299,15 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private fun startMjpegLoop() {
         mjpegJob?.cancel()
         mjpegJob = viewModelScope.launch {
-            while (isActive && store.isPaired && _ui.value.streaming) {
+            while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 api.streamMjpeg { bmp ->
-                    _ui.update { it.copy(screenBitmap = bmp) }
+                    if (inForeground) {
+                        _ui.update { it.copy(screenBitmap = bmp) }
+                    }
                 }
-                delay(1500)
+                if (inForeground) delay(1500)
             }
         }
-    }
-
-    private fun connectSse() {
-        sseSource?.cancel()
-        if (!store.isPaired) return
-        sseSource = api.openSse(
-            lastEventId = lastEventId,
-            onEvent = { _, id, _ ->
-                if (!id.isNullOrBlank()) lastEventId = id
-                refreshAll()
-            },
-            onClosed = {
-                sseReconnectJob?.cancel()
-                sseReconnectJob = viewModelScope.launch {
-                    delay(3000)
-                    if (store.isPaired) connectSse()
-                }
-            },
-        )
     }
 
     // -- Actions ------------------------------------------------------------
@@ -319,7 +344,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 agent = cur.selectedAgent,
                 text = text,
                 attachScreenshot = cur.selectedAgent == "codex" && cur.attachScreenshot,
-                autoSend = cur.autoSendRelay,
+                autoSend = false,
             )
             showToast(if (r.ok) "已交由 ${cur.selectedAgent} 执行 (#${r.data})" else r.message)
             refreshAll()
@@ -383,19 +408,22 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun sendScreenTap(nx: Float, ny: Float, rightClick: Boolean = false) {
         if (!_ui.value.touchControlEnabled) return
         viewModelScope.launch {
-            api.sendTouchInput(if (rightClick) "right_click" else "click", nx = nx, ny = ny)
+            val r = api.sendTouchInput(if (rightClick) "right_click" else "click", nx = nx, ny = ny)
+            if (!r.ok && r.code == 403) showToast(r.message)
         }
     }
 
     fun sendQuickKeys(keys: List<String>) {
         viewModelScope.launch {
-            api.sendTouchInput("press", keys = keys)
+            val r = api.sendTouchInput("press", keys = keys)
+            if (!r.ok && r.code == 403) showToast(r.message)
         }
     }
 
     fun sendScroll(dy: Int) {
         viewModelScope.launch {
-            api.sendTouchInput("scroll", dy = dy)
+            val r = api.sendTouchInput("scroll", dy = dy)
+            if (!r.ok && r.code == 403) showToast(r.message)
         }
     }
 

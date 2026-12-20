@@ -88,6 +88,7 @@ class PilotApi(private val store: PilotStore) {
                     return@withContext ApiResult(false, resp.code, message = "服务端未返回 Android 设备令牌，请升级 PC 端 pilot")
                 }
                 store.baseUrl = cleanBase
+                if (cleanBase.startsWith("https://")) store.remoteUrl = cleanBase else store.lanUrl = cleanBase
                 store.deviceToken = token
                 store.stopToken = stopToken
                 store.deviceName = pcName
@@ -96,7 +97,21 @@ class PilotApi(private val store: PilotStore) {
         }.getOrElse { ApiResult(false, 0, message = "连接失败：${it.message}") }
     }
 
-    suspend fun getStatus(): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
+    suspend fun getStatus(): ApiResult<PilotStatus> {
+        val first = fetchStatusOnce()
+        if (first.ok || first.code != 0) return first
+        // Network unreachable (code == 0): automatically try alternate URL (LAN <-> Remote HTTPS)
+        val alt = store.alternateUrl() ?: return first
+        val prev = store.baseUrl
+        store.baseUrl = alt
+        val second = fetchStatusOnce()
+        if (!second.ok && second.code == 0) {
+            store.baseUrl = prev
+        }
+        return second
+    }
+
+    private suspend fun fetchStatusOnce(): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
         runCatching {
             client.newCall(reqBuilder("/api/v1/status").get().build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()

@@ -108,10 +108,11 @@ def test_full_api_security_and_workflows(tmp_path: Path) -> None:
         ok_hi = client.post(f"/api/v1/confirm/{cid}", json={"approved": True, "pin": "258970"})
         assert ok_hi.status_code == 200 and ok_hi.json()["confirm"]["status"] == "approved"
 
-        # 10) Public tunnel mode hard-blocks high-risk commands and drive mode switch
+        # 10) Public tunnel mode hard-blocks high-risk commands, drive mode, AND direct /api/v1/input
         pilot.cfg.public_tunnel_mode = True
         assert client.post("/api/v1/commands", json={"text": "关机"}).status_code == 403
         assert client.post("/api/v1/mode", json={"mode": "drive"}).status_code == 403
+        assert client.post("/api/v1/input", json={"action": "press", "keys": ["win", "r"]}).status_code == 403
         pilot.cfg.public_tunnel_mode = False
 
         # 11) Switching to drive returns 409 confirm; rejecting needs NO PIN

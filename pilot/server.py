@@ -135,6 +135,43 @@ class PilotAppState:
             self.power,
             notify_callback=self.notifier.send,
         )
+        # Background-refreshed caches so /api/v1/status responds in <20ms instead of blocking 4s
+        self._cached_launcher: dict[str, Any] = {"online": False, "url": cfg.launcher_url}
+        self._cached_wake_apps: list[dict[str, Any]] = []
+        self._cached_tunnel: dict[str, Any] = {}
+        self._status_cache_task: asyncio.Task[Any] | None = None
+
+    async def refresh_caches_once(self) -> None:
+        launcher_stat, wake_list, tunnel_info = await asyncio.gather(
+            self.launcher.status(),
+            asyncio.to_thread(self.wake.list_apps),
+            asyncio.to_thread(self.tunnel.info),
+        )
+        self._cached_launcher = launcher_stat
+        self._cached_wake_apps = wake_list
+        self._cached_tunnel = tunnel_info
+
+    async def start_status_cache(self) -> None:
+        async def _loop() -> None:
+            while True:
+                try:
+                    await self.refresh_caches_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                await asyncio.sleep(6.0)
+
+        self._status_cache_task = asyncio.create_task(_loop(), name="status-cache-loop")
+
+    async def stop_status_cache(self) -> None:
+        if self._status_cache_task is not None:
+            self._status_cache_task.cancel()
+            try:
+                await self._status_cache_task
+            except asyncio.CancelledError:
+                pass
+            self._status_cache_task = None
 
     def is_public_tunnel(self, request: Request) -> bool:
         if self.cfg.public_tunnel_mode:
@@ -183,9 +220,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await state.brain.start()
+        await state.start_status_cache()
         try:
             yield
         finally:
+            await state.stop_status_cache()
             state.tunnel.stop()
             await state.asr.close()
             await state.brain.stop()
@@ -394,15 +433,16 @@ def create_app(
     @app.get("/api/v1/status")
     async def get_status(request: Request) -> dict[str, Any]:
         actor, _ = _require_device_or_internal(request, allow_internal=True)
-        launcher_stat = await state.launcher.status()
+        if not state._cached_wake_apps:
+            await state.refresh_caches_once()
         public_tunnel = state.is_public_tunnel(request)
         return {
             "ok": True,
             "actor": actor,
             "device_name": state.cfg.device_name,
             "brain": state.brain.status_snapshot(),
-            "launcher": launcher_stat,
-            "tunnel": state.tunnel.info(),
+            "launcher": state._cached_launcher,
+            "tunnel": state._cached_tunnel or state.tunnel.info(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
             "public_tunnel_mode": public_tunnel,
@@ -413,7 +453,7 @@ def create_app(
                 "moonlight": state.cfg.moonlight_host,
             },
             "agents": state.agents.list_agents(),
-            "wake_apps": state.wake.list_apps(),
+            "wake_apps": state._cached_wake_apps,
             "active_tasks": state.ledger.list_active_pilot_tasks(),
             "pending_confirms": state.ledger.list_pending_confirms(),
         }
@@ -435,6 +475,7 @@ def create_app(
             res = await asyncio.to_thread(state.wake.wake, app_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        asyncio.create_task(state.refresh_caches_once())
         state.ledger.audit(
             actor=actor,
             action="wake_app",
@@ -753,6 +794,9 @@ def create_app(
     @app.post("/api/v1/input")
     async def manual_touch_input(req: TouchInputRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
+        if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+            state.ledger.audit(actor=actor, action="manual_input_blocked", target=req.action, risk="high", outcome="blocked_public_tunnel", source_ip=ip)
+            raise HTTPException(status_code=403, detail="公网穿透模式下默认禁用直接键鼠注入（防止绕过安全门）")
         act = req.action.strip().lower()
         inj = state.executor.injector
         left, top, sw, sh = get_primary_display_geometry()

@@ -148,19 +148,13 @@ class AgentRouter:
         agy = discover_agy_bin(self.cfg.agy_bin)
         if agy:
             return "agy_cli", {"bin": str(agy)}
-        ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
-        csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-        if ls_addr and csrf:
-            return "conversation_api", {"address": ls_addr}
-        return "window_relay", {"hint": "可通过窗口接力发给 Antigravity，或安装 agy CLI / 在 Antigravity 内启动以启用原生会话派发"}
+        return "unavailable", {"hint": "需安装官方 agy.exe CLI 才支持可靠接管；当前请用顶部一键唤醒栏打开 Antigravity"}
 
     def list_agents(self) -> list[dict[str, Any]]:
         codex_bin = discover_codex_bin(self.cfg.codex_bin)
-        claude_bin = discover_claude_bin(self.cfg.claude_bin)
         agy_mode, agy_info = self._antigravity_transport()
-        wake_map = {w["app_id"]: w for w in self.wake.list_apps()}
 
-        return [
+        agents = [
             {
                 "id": "codex",
                 "name": "GPT / Codex（ChatGPT 订阅）",
@@ -171,27 +165,6 @@ class AgentRouter:
                 "supports_resume": True,
                 "sandbox": self.codex_sandbox,
                 "detail": str(codex_bin) if codex_bin else "未找到 codex.exe",
-            },
-            {
-                "id": "antigravity",
-                "name": "Antigravity（智能体接管）",
-                "short_name": "Antigravity",
-                "transport": agy_mode,
-                "available": True,
-                "running": bool((wake_map.get("antigravity") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": agy_mode == "conversation_api",
-                "detail": agy_info.get("bin") or agy_info.get("address") or agy_info.get("hint"),
-            },
-            {
-                "id": "claude",
-                "name": "Claude Code",
-                "short_name": "Claude Code",
-                "transport": "cli_stream",
-                "available": claude_bin is not None,
-                "supports_screenshot": False,
-                "supports_resume": True,
-                "detail": str(claude_bin) if claude_bin else "未找到 claude.exe",
             },
             {
                 "id": "freefall",
@@ -205,40 +178,19 @@ class AgentRouter:
                 "supports_resume": False,
                 "detail": f"{self.brain.provider or '-'} ({self.brain.mode})",
             },
-            {
-                "id": "dsh",
-                "name": "DeepSeek Harness（窗口接力）",
-                "short_name": "DeepSeek",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("dsh") or {}).get("installed")),
-                "running": bool((wake_map.get("dsh") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "唤醒/置顶 DSH Desktop 并粘贴指令",
-            },
-            {
-                "id": "workbuddy",
-                "name": "WorkBuddy（窗口接力）",
-                "short_name": "WorkBuddy",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("workbuddy") or {}).get("installed")),
-                "running": bool((wake_map.get("workbuddy") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "唤醒/置顶 WorkBuddy 并粘贴指令",
-            },
-            {
-                "id": "doubao",
-                "name": "豆包（窗口接力）",
-                "short_name": "豆包",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("doubao") or {}).get("installed")),
-                "running": bool((wake_map.get("doubao") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "唤醒/置顶豆包客户端并粘贴指令",
-            },
         ]
+        if agy_mode == "agy_cli":
+            agents.append({
+                "id": "antigravity",
+                "name": "Antigravity（agy CLI）",
+                "short_name": "Antigravity",
+                "transport": "agy_cli",
+                "available": True,
+                "supports_screenshot": False,
+                "supports_resume": False,
+                "detail": agy_info.get("bin", ""),
+            })
+        return agents
 
     # -- Dispatch -----------------------------------------------------------
 
@@ -279,31 +231,14 @@ class AgentRouter:
                 actor=actor,
                 source_ip=source_ip,
             )
-        if aid == "claude":
-            return await self._submit_claude(
-                cleaned,
-                parent_local_id=parent_local_id,
-                resume_session_id=resume_session_id,
-                actor=actor,
-                source_ip=source_ip,
-            )
         if aid == "antigravity":
             return await self._submit_antigravity(
                 cleaned,
-                auto_send=auto_send,
                 parent_local_id=parent_local_id,
                 actor=actor,
                 source_ip=source_ip,
             )
-        if aid in ("dsh", "workbuddy", "doubao"):
-            return await self._submit_gui_relay(
-                aid,
-                cleaned,
-                auto_send=auto_send,
-                actor=actor,
-                source_ip=source_ip,
-            )
-        raise ValueError(f"未知智能体适配器：{aid}")
+        raise ValueError(f"当前未启用该接管适配器：{aid}（桌面 AI 软件请使用顶部一键唤醒栏）")
 
     async def reply_task(
         self,
@@ -491,8 +426,10 @@ class AgentRouter:
                 self.bus.publish("task.completed", local_id=local_id, agent="codex", reply=reply_text[:400])
                 await self._notify("GPT / Codex · 本轮已完成", (reply_text or "任务完成")[:140], {"local_id": local_id, "kind": "completed"})
             else:
-                err_note = stderr_txt[-300:] if stderr_txt else f"codex exited with code {rc}"
-                notes.append(err_note)
+                json_errs = [n.removeprefix("error: ").strip() for n in notes if n.startswith("error: ")]
+                err_note = json_errs[-1] if json_errs else (stderr_txt[-300:] if stderr_txt else f"codex exited with code {rc}")
+                if stderr_txt and err_note not in stderr_txt:
+                    notes.append(stderr_txt[-200:])
                 self.ledger.update_task(
                     local_id,
                     session_id=thread_id,
@@ -628,77 +565,28 @@ class AgentRouter:
         self,
         text: str,
         *,
-        auto_send: bool,
         parent_local_id: int | None,
         actor: str,
         source_ip: str | None,
     ) -> dict[str, Any]:
         mode, info = self._antigravity_transport()
-        if mode == "conversation_api":
-            ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
-            csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
-            proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
-            rec = self.ledger.create_task(
-                text,
-                agent="antigravity",
-                mode="conversation_api",
-                provider="antigravity:pro",
-                parent_local_id=parent_local_id,
-                state="active",
-            )
-            local_id = rec["local_id"]
-            payload: dict[str, Any] = {
-                "title": f"手机任务 #{local_id}",
-                "model": "pro",
-                "tags": ["freefall-pilot"],
-                "prompt": [{"text": text}],
-            }
-            if proj_id:
-                payload["projectId"] = proj_id
-            headers = {
-                "Content-Type": "application/json",
-                "Connect-Protocol-Version": "1",
-                "x-antigravity-csrf-token": csrf,
-            }
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    f"http://{ls_addr}/product.v1.ConversationService/CreateConversation",
-                    headers=headers,
-                    json=payload,
-                )
-            if r.status_code >= 300:
-                self.ledger.update_task(local_id, state="failed", outcome="error", notes=[f"HTTP {r.status_code}: {r.text[:200]}"])
-                raise RuntimeError(f"Antigravity ConversationService error: HTTP {r.status_code}")
-            body = r.json()
-            conv = body.get("conversation") or {}
-            cid = str(conv.get("conversationId") or conv.get("id") or "")
-            self.ledger.update_task(local_id, session_id=cid, notes=[f"已创建 Antigravity 会话 {cid}"])
-            self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "conversation_id": cid})
-            self.bus.publish("task.created", local_id=local_id, agent="antigravity", session_id=cid, text=text)
-            if cid:
-                task = asyncio.create_task(self._poll_antigravity_conv(local_id, ls_addr, csrf, cid), name=f"agy-{local_id}")
-                self._running_tasks[local_id] = task
-            return self.ledger.get_task(local_id) or rec
-
-        if mode == "agy_cli":
-            exe = info["bin"]
-            rec = self.ledger.create_task(
-                text,
-                agent="antigravity",
-                mode="agy_cli",
-                provider="antigravity:agy",
-                parent_local_id=parent_local_id,
-                state="active",
-            )
-            local_id = rec["local_id"]
-            self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "mode": "agy_cli"})
-            self.bus.publish("task.created", local_id=local_id, agent="antigravity", text=text)
-            task = asyncio.create_task(self._run_agy_cli(local_id, exe, text), name=f"agy-cli-{local_id}")
-            self._running_tasks[local_id] = task
-            return rec
-
-        # Clean, honest Window Relay fallback
-        return await self._submit_gui_relay("antigravity", text, auto_send=auto_send, actor=actor, source_ip=source_ip)
+        if mode != "agy_cli":
+            raise RuntimeError("Antigravity 接管需要安装官方 agy.exe CLI（未安装时请使用顶部一键唤醒打开窗口）")
+        exe = info["bin"]
+        rec = self.ledger.create_task(
+            text,
+            agent="antigravity",
+            mode="agy_cli",
+            provider="antigravity:agy",
+            parent_local_id=parent_local_id,
+            state="active",
+        )
+        local_id = rec["local_id"]
+        self.ledger.audit(actor=actor, action="agent_submit", target=text, outcome="started", source_ip=source_ip, detail={"agent": "antigravity", "mode": "agy_cli"})
+        self.bus.publish("task.created", local_id=local_id, agent="antigravity", text=text)
+        task = asyncio.create_task(self._run_agy_cli(local_id, exe, text), name=f"agy-cli-{local_id}")
+        self._running_tasks[local_id] = task
+        return rec
 
     async def _poll_antigravity_conv(self, local_id: int, ls_addr: str, csrf: str, cid: str) -> None:
         headers = {

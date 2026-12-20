@@ -312,8 +312,12 @@ class WakeManager:
         except Exception as exc:
             return {"ok": False, "app_id": app_id, "name": spec.name, "message": str(exc)}
 
-    def relay_instruction(self, app_id: str, text: str, *, auto_send: bool = False) -> dict[str, Any]:
-        """Wake/focus desktop AI app, put instruction in clipboard, optionally paste & press Enter."""
+    def relay_instruction(self, app_id: str, text: str) -> dict[str, Any]:
+        """Safely wake/focus desktop AI app and copy instruction to clipboard ONLY.
+
+        Never blindly injects Ctrl+V + Enter because Windows may refuse SetForegroundWindow,
+        which would risk pasting and sending text into the wrong active application.
+        """
         spec = self.specs.get(app_id)
         if spec is None:
             raise KeyError(f"unknown app: {app_id}")
@@ -325,34 +329,12 @@ class WakeManager:
         if not wake_res.get("ok"):
             return wake_res
 
-        # If freshly launched, give window a brief moment to appear then focus it
-        if wake_res.get("action") == "launched":
-            deadline = time.monotonic() + 4.0
-            while time.monotonic() < deadline:
-                ok_f, _ = focus_window_by_keywords(spec.title_keywords)
-                if ok_f:
-                    break
-                time.sleep(0.25)
-
         copied = set_clipboard_text(cleaned)
-        sent = False
-        if copied and auto_send and sys.platform == "win32":
-            time.sleep(0.15)
-            self.injector.press_combo(["ctrl", "v"])
-            time.sleep(0.15)
-            self.injector.press_combo(["return"])
-            sent = True
-
         return {
             "ok": True,
             "app_id": app_id,
             "name": spec.name,
             "wake_action": wake_res.get("action"),
             "clipboard_copied": copied,
-            "pasted_and_sent": sent,
-            "message": (
-                f"已聚焦 {spec.name} 并粘贴发送指令"
-                if sent
-                else f"已唤醒/聚焦 {spec.name}，指令已写入剪贴板（未自动发送，可在屏幕窗核对后粘贴）"
-            ),
+            "message": f"已唤醒/聚焦 {spec.name}，文字已安全写入剪贴板（请确认窗口后手动粘贴）",
         }

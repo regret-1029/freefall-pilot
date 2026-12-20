@@ -19,8 +19,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        vm.refreshAll()
+    override fun onStart() {
+        super.onStart()
+        vm.onForegroundChanged(true)
+    }
+
+    override fun onStop() {
+        vm.onForegroundChanged(false)
+        super.onStop()
     }
 }

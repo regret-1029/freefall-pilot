@@ -105,7 +105,7 @@ fun PilotAppRoot(vm: PilotViewModel) {
 
 @Composable
 private fun PairingScreen(vm: PilotViewModel, state: PilotUiState) {
-    var manualUrl by remember { mutableStateOf(state.baseUrl.ifBlank { "http://192.168.0.103:8790" }) }
+    var manualUrl by remember { mutableStateOf(state.baseUrl.ifBlank { "" }) }
     var manualCode by remember { mutableStateOf("") }
 
     val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -173,7 +173,7 @@ private fun PairingScreen(vm: PilotViewModel, state: PilotUiState) {
                 OutlinedTextField(
                     value = manualUrl,
                     onValueChange = { manualUrl = it },
-                    label = { Text("电脑地址（局域网或 Cloudflare HTTPS）") },
+                    label = { Text("电脑地址（如 http://192.168.x.x:8790 或 https://...）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -372,6 +372,7 @@ private fun CockpitScreen(vm: PilotViewModel, state: PilotUiState) {
             state = state,
             onDismiss = { showSettings = false },
             onToggleVoiceAutoSend = vm::toggleVoiceAutoSend,
+            onSaveUrls = { lan, remote -> vm.updateBackupUrls(lan, remote) },
             onOpenBatterySettings = {
                 runCatching {
                     val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -594,22 +595,12 @@ private fun AgentOptionsRow(vm: PilotViewModel, state: PilotUiState) {
                 }
             }
             else -> {
-                if (ag.transport == "window_relay") {
-                    item {
-                        OptionPill(
-                            label = if (state.autoSendRelay) "✓ 自动 Ctrl+V + 回车" else "仅聚焦+复制剪贴板",
-                            active = state.autoSendRelay,
-                            onClick = vm::toggleAutoSendRelay,
-                        )
-                    }
-                } else {
-                    item {
-                        Text(
-                            "原生通道：${ag.transport}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                item {
+                    Text(
+                        "原生通道：${ag.transport}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -765,30 +756,49 @@ private fun ScreenViewportCard(vm: PilotViewModel, state: PilotUiState) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
+            val bmp = state.screenBitmap
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (state.zoomed) 320.dp else 210.dp)
                     .background(Color(0xFF0A0D14))
-                    .pointerInput(state.touchControlEnabled) {
-                        if (state.touchControlEnabled) {
+                    .pointerInput(state.touchControlEnabled, state.zoomed, bmp?.width, bmp?.height) {
+                        if (state.touchControlEnabled && bmp != null && bmp.width > 0 && bmp.height > 0) {
+                            fun mapTapToNormalized(x: Float, y: Float): Pair<Float, Float>? {
+                                val boxW = size.width.toFloat().coerceAtLeast(1f)
+                                val boxH = size.height.toFloat().coerceAtLeast(1f)
+                                val imgW = bmp.width.toFloat()
+                                val imgH = bmp.height.toFloat()
+                                val scale = if (state.zoomed) {
+                                    maxOf(boxW / imgW, boxH / imgH)
+                                } else {
+                                    minOf(boxW / imgW, boxH / imgH)
+                                }
+                                val dispW = imgW * scale
+                                val dispH = imgH * scale
+                                val offX = (boxW - dispW) / 2f
+                                val offY = (boxH - dispH) / 2f
+                                val nx = (x - offX) / dispW
+                                val ny = (y - offY) / dispH
+                                if (nx < 0f || nx > 1f || ny < 0f || ny > 1f) return null
+                                return nx to ny
+                            }
                             detectTapGestures(
                                 onTap = { offset ->
-                                    val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    vm.sendScreenTap(nx, ny, rightClick = false)
+                                    mapTapToNormalized(offset.x, offset.y)?.let { (nx, ny) ->
+                                        vm.sendScreenTap(nx, ny, rightClick = false)
+                                    }
                                 },
                                 onLongPress = { offset ->
-                                    val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    vm.sendScreenTap(nx, ny, rightClick = true)
+                                    mapTapToNormalized(offset.x, offset.y)?.let { (nx, ny) ->
+                                        vm.sendScreenTap(nx, ny, rightClick = true)
+                                    }
                                 },
                             )
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = state.screenBitmap
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -1098,15 +1108,43 @@ private fun SettingsDialog(
     state: PilotUiState,
     onDismiss: () -> Unit,
     onToggleVoiceAutoSend: () -> Unit,
+    onSaveUrls: (String, String) -> Unit,
     onOpenBatterySettings: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    var lan by remember(state.lanUrl) { mutableStateOf(state.lanUrl) }
+    var remote by remember(state.remoteUrl) { mutableStateOf(state.remoteUrl) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("驾驶舱设置") },
+        title = { Text("驾驶舱设置 · v0.2.1") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("连接地址：${state.baseUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("当前连接：${state.baseUrl}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Text("令牌已使用 Android Keystore AES-256-GCM 硬件加密存储", fontSize = 11.sp, color = PilotColors.Emerald)
+                OutlinedTextField(
+                    value = lan,
+                    onValueChange = { lan = it },
+                    label = { Text("局域网地址 (优先)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = remote,
+                    onValueChange = { remote = it },
+                    label = { Text("远程 HTTPS 地址 (Tailscale / 固定域名容灾)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { onSaveUrls(lan, remote) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                ) { Text("保存双地址容灾") }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

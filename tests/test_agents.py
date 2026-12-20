@@ -42,30 +42,27 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         code = client.post("/api/v1/invites").json()["invite"]
         assert client.post("/api/v1/pair", json={"invite": code, "device_name": "Phone"}).status_code == 200
 
-        # Agents & wake apps list
+        # Agents & wake apps list (trimmed strictly to verified programmatic engines)
         ag = client.get("/api/v1/agents").json()
         assert ag["ok"] is True
         ids = {a["id"] for a in ag["agents"]}
-        assert {"codex", "antigravity", "claude", "freefall", "dsh", "workbuddy", "doubao"} <= ids
+        assert {"codex", "freefall"} <= ids
+        assert "dsh" not in ids and "doubao" not in ids
 
         wk = client.get("/api/v1/wake").json()
         assert wk["ok"] is True
         wids = {w["app_id"] for w in wk["apps"]}
         assert {"antigravity", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch"} <= wids
 
-        # Mock wake & GUI relay so test does not pop up desktop windows
+        # Mock wake so test does not pop up desktop windows
         pilot.wake.wake = MagicMock(return_value={"ok": True, "app_id": "dsh", "name": "DeepSeek", "action": "focused"})
-        pilot.wake.relay_instruction = MagicMock(
-            return_value={"ok": True, "app_id": "dsh", "name": "DeepSeek", "clipboard_copied": True, "pasted_and_sent": False, "message": "ok"}
-        )
 
         wr = client.post("/api/v1/wake/dsh")
         assert wr.status_code == 200 and wr.json()["action"] == "focused"
 
-        gr = client.post("/api/v1/tasks", json={"agent": "dsh", "text": "帮我总结这段文字", "auto_send": False})
-        assert gr.status_code == 200
-        assert gr.json()["task"]["agent"] == "dsh"
-        assert gr.json()["task"]["mode"] == "window_relay_copy"
+        # Disabled/unverified GUI relay agents are rejected cleanly (400)
+        gr = client.post("/api/v1/tasks", json={"agent": "dsh", "text": "test"})
+        assert gr.status_code == 400
 
         # Codex sandbox upgrade requires 409 + PIN; blocked on public tunnel
         pilot.cfg.public_tunnel_mode = True
@@ -122,6 +119,8 @@ async def test_live_codex_cli_roundtrip_and_resume(tmp_path: Path) -> None:
             await asyncio.sleep(0.3)
 
         assert final1 is not None, "Codex task timed out"
+        if final1["state"] == "failed" and "usage limit" in (final1.get("reply") or "").lower():
+            pytest.skip(f"ChatGPT quota temporarily exhausted: {final1['reply']}")
         assert final1["state"] == "done", f"Codex failed: {final1}"
         assert "PILOT_ROUND1" in (final1["reply"] or "")
         assert final1["session_id"], "Expected Codex thread_id saved in session_id"

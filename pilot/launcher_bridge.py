@@ -41,7 +41,7 @@ class LauncherBridge:
 
     async def status(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
+            async with httpx.AsyncClient(timeout=0.5) as client:
                 r = await client.get(f"{self.base_url}/api/status", headers=self._headers())
                 if r.status_code == 200:
                     data = r.json()

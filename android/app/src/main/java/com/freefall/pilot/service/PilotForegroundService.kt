@@ -12,11 +12,24 @@ import com.freefall.pilot.R
 import com.freefall.pilot.data.PilotStore
 import com.freefall.pilot.net.PilotApi
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import okhttp3.sse.EventSource
 
+/** Single in-process SSE event relay so ViewModel never opens a duplicate socket. */
+object PilotEventRelay {
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
+    fun emit(type: String) {
+        _events.tryEmit(type)
+    }
+}
+
 /**
- * Keeps SSE connection alive and drives Android 16 Live Updates (Notification.ProgressStyle)
- * + high-priority approval/needs-input alerts with a one-tap Emergency Stop button.
+ * Keeps ONE single SSE connection alive across the whole app and drives
+ * Android 16 progress/ongoing notifications + high-priority approval alerts with one-tap E-Stop.
  */
 class PilotForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -67,6 +80,7 @@ class PilotForegroundService : Service() {
             lastEventId = lastEventId,
             onEvent = { type, id, obj ->
                 if (!id.isNullOrBlank()) lastEventId = id
+                PilotEventRelay.emit(type)
                 val agent = obj?.optString("agent").orEmpty().ifBlank { "Freefall" }
                 val text = obj?.optString("text").orEmpty()
                 val summary = obj?.optString("summary").orEmpty()
@@ -168,7 +182,7 @@ class PilotForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Android 16 (API 36+) Native Live Updates via Notification.ProgressStyle
+        // Android 16 (API 36+) ProgressStyle + promoted ongoing request when available
         if (Build.VERSION.SDK_INT >= 36) {
             val builder = Notification.Builder(this, CHANNEL_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_pilot)
@@ -180,6 +194,10 @@ class PilotForegroundService : Service() {
                 .setContentIntent(openIntent)
                 .addAction(Notification.Action.Builder(null, "急停", stopIntent).build())
 
+            runCatching {
+                val m = builder.javaClass.getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                m.invoke(builder, true)
+            }
             if (progress in 0..100) {
                 val style = Notification.ProgressStyle()
                     .setProgress(progress)
@@ -206,8 +224,8 @@ class PilotForegroundService : Service() {
 
     private fun ensureChannels() {
         val nm = getSystemService(NotificationManager::class.java)
-        val liveCh = NotificationChannel(CHANNEL_LIVE, "实况任务状态", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "锁屏与状态栏持续显示 PC 智能体连接与任务进度"
+        val liveCh = NotificationChannel(CHANNEL_LIVE, "任务进度与急停通知", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "后台维持单路 SSE 连接，持续显示任务进度与急停按钮"
             setShowBadge(false)
         }
         val alertCh = NotificationChannel(CHANNEL_ALERTS, "审批与回复提醒", NotificationManager.IMPORTANCE_HIGH).apply {
