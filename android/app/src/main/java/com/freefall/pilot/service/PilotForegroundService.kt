@@ -97,15 +97,23 @@ class PilotForegroundService : Service() {
                 val question = obj?.optString("question").orEmpty()
 
                 when (type) {
-                    "task.created", "task.running" -> updateLive(
+                    "task.created" -> updateLive(
+                        title = "指令已送达 · ${store.deviceName}",
+                        text = "$agent 正在接手：${text.take(80)}",
+                        progress = 20,
+                        accentColor = COLOR_AZURE,
+                        useTimer = true,
+                    )
+                    "task.running" -> updateLive(
                         title = "$agent · 执行中",
                         text = text.ifBlank { "任务正在电脑上执行…" },
-                        progress = 45,
+                        progress = 55,
                         accentColor = COLOR_EMERALD,
+                        useTimer = true,
                     )
                     "confirm.required" -> {
                         val body = summary.ifBlank { "敏感操作需要你在手机批准" }
-                        updateLive("$agent · 需要你审批操作", body, progress = 70, accentColor = COLOR_AMBER)
+                        updateLive("$agent · 需要你审批操作", body, progress = 75, accentColor = COLOR_AMBER)
                         postUrgentAlert("$agent · 需要你审批操作", body)
                     }
                     "task.needs_input" -> {
@@ -118,6 +126,12 @@ class PilotForegroundService : Service() {
                         updateLive("本轮回复已完成 · $agent", body.take(120), progress = 100, accentColor = COLOR_EMERALD)
                         postUrgentAlert("$agent · 本轮回复已完成", body.take(120))
                     }
+                    "window.ready" -> {
+                        val winTitle = obj?.optString("title").orEmpty().ifBlank { "关注的窗口" }
+                        val body = obj?.optString("message").orEmpty().ifBlank { "内容已更新完成，点开查看最新画面" }
+                        updateLive("本轮更新已完成 · $winTitle", body, progress = 100, accentColor = COLOR_EMERALD)
+                        postUrgentAlert("$winTitle · 回复已更新完成", body)
+                    }
                     "stop.result", "task.stopped" -> updateLive(
                         title = "已急停 / 已停止",
                         text = "电脑智能体任务已中止",
@@ -125,14 +139,14 @@ class PilotForegroundService : Service() {
                         accentColor = COLOR_DANGER,
                     )
                     "freefall.down" -> updateLive(
-                        title = "PC 连接中断 · ${store.deviceName}",
+                        title = "电脑连接中断 · ${store.deviceName}",
                         text = "正在等待重连…",
                         progress = -1,
                         accentColor = COLOR_DANGER,
                     )
                     "freefall.up" -> updateLive(
                         title = "已连接 · ${store.deviceName}",
-                        text = "Freefall 与多大脑驾驶舱在线",
+                        text = "电脑在线，随时可语音指挥",
                         progress = -1,
                         accentColor = COLOR_EMERALD,
                     )
@@ -153,9 +167,15 @@ class PilotForegroundService : Service() {
         }
     }
 
-    private fun updateLive(title: String, text: String, progress: Int, accentColor: Int) {
+    private fun updateLive(
+        title: String,
+        text: String,
+        progress: Int,
+        accentColor: Int,
+        useTimer: Boolean = false,
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(LIVE_NOTIF_ID, buildLiveNotification(title, text, progress, accentColor))
+        nm.notify(LIVE_NOTIF_ID, buildLiveNotification(title, text, progress, accentColor, useTimer))
     }
 
     private fun postUrgentAlert(title: String, text: String) {
@@ -181,7 +201,13 @@ class PilotForegroundService : Service() {
         getSystemService(NotificationManager::class.java).notify(ALERT_NOTIF_ID, notif)
     }
 
-    private fun buildLiveNotification(title: String, text: String, progress: Int, accentColor: Int): Notification {
+    private fun buildLiveNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        accentColor: Int,
+        useTimer: Boolean = false,
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 1, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -191,7 +217,7 @@ class PilotForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Android 16 (API 36+) ProgressStyle + promoted ongoing request when available
+        // Android 16 (API 36+) ProgressStyle + promoted ongoing + live chronometer timer (Sharkode style)
         if (Build.VERSION.SDK_INT >= 36) {
             val builder = Notification.Builder(this, CHANNEL_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_pilot)
@@ -200,6 +226,9 @@ class PilotForegroundService : Service() {
                 .setColor(accentColor)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setShowWhen(useTimer)
+                .setUsesChronometer(useTimer)
+                .setWhen(System.currentTimeMillis())
                 .setContentIntent(openIntent)
                 .addAction(Notification.Action.Builder(null, "急停", stopIntent).build())
 
@@ -223,6 +252,9 @@ class PilotForegroundService : Service() {
             .setColor(accentColor)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(useTimer)
+            .setUsesChronometer(useTimer)
+            .setWhen(System.currentTimeMillis())
             .setContentIntent(openIntent)
             .addAction(0, "急停", stopIntent)
         if (progress in 0..100) {
@@ -251,6 +283,7 @@ class PilotForegroundService : Service() {
         const val LIVE_NOTIF_ID = 1001
         const val ALERT_NOTIF_ID = 1002
         val COLOR_EMERALD = Color.parseColor("#10B981")
+        val COLOR_AZURE = Color.parseColor("#3B82F6")
         val COLOR_AMBER = Color.parseColor("#F59E0B")
         val COLOR_DANGER = Color.parseColor("#EF4444")
 

@@ -19,6 +19,7 @@ import httpx
 
 from .brain_client import BrainSupervisor, EventBus
 from .config import PilotConfig
+from .desktop_actions import try_instant_desktop_action, wrap_antigravity_prompt
 from .ledger import Ledger
 from .power import PowerKeepAwake
 from .wake import WakeManager
@@ -246,6 +247,41 @@ class AgentRouter:
             raise ValueError("任务内容不能为空")
 
         aid = (agent or self.cfg.default_agent or "codex").strip().lower()
+
+        # Instant 0.1s real-Windows-desktop fast-path for unambiguous open-website / open-app / search
+        if parent_local_id is None and resume_session_id is None and aid in ("antigravity", "codex", "freefall"):
+            fast = await asyncio.to_thread(
+                try_instant_desktop_action,
+                cleaned,
+                launcher_dir=Path(self.cfg.launcher_dir),
+                execute=True,
+            )
+            if fast is not None:
+                rec = self.ledger.create_task(
+                    cleaned,
+                    agent=aid,
+                    mode="极速直达",
+                    provider=f"desktop:{fast['kind']}",
+                    state="done",
+                )
+                rec = self.ledger.update_task(
+                    rec["local_id"],
+                    outcome="completed",
+                    reply=fast["reply"],
+                ) or rec
+                self.ledger.audit(
+                    actor=actor,
+                    action="instant_desktop",
+                    target=cleaned,
+                    risk="low",
+                    outcome="ok",
+                    source_ip=source_ip,
+                    detail=fast,
+                )
+                self.bus.publish("task.completed", local_id=rec["local_id"], agent=aid, reply=fast["reply"])
+                await self._notify("已直接在电脑打开", fast["reply"], {"local_id": rec["local_id"], "kind": "completed"})
+                return rec
+
         if aid == "freefall":
             return await self.brain.submit_task(
                 cleaned,
@@ -527,7 +563,7 @@ class AgentRouter:
                 "title": f"手机任务 #{local_id}",
                 "model": "pro",
                 "tags": ["freefall-pilot"],
-                "prompt": [{"text": text}],
+                "prompt": [{"text": wrap_antigravity_prompt(text)}],
             }
             if proj_id:
                 payload["projectId"] = proj_id
@@ -658,7 +694,7 @@ class AgentRouter:
         workdir = Path(self.cfg.agent_workdir) if Path(self.cfg.agent_workdir).exists() else Path.home()
         try:
             proc = await asyncio.create_subprocess_exec(
-                exe, "run", "--mode", "accept-edits", text,
+                exe, "run", "--mode", "accept-edits", wrap_antigravity_prompt(text),
                 cwd=str(workdir),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,

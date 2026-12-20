@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from PIL import Image
 import websockets
 from websockets.exceptions import ConnectionClosed
 
@@ -37,6 +39,7 @@ from .win_input import (
     CommandExecutor,
     KillSwitch,
     capture_screen_jpeg,
+    focus_window_by_hwnd,
     get_primary_display_geometry,
 )
 
@@ -145,12 +148,81 @@ class BrainSupervisor:
         self._pending_confirm_ids: set[str] = set()
         self._last_dispatched_local_id: int | None = None
 
+        # Sharkode-style viewport targeting, adaptive FPS & "Watch Window" change detector
+        self.viewport_hwnd: int | None = None
+        self.viewport_title: str = "整块电脑屏幕"
+        self.active_mjpeg_viewers: int = 0
+        self.watch_active: bool = False
+        self._watch_prev_thumb: bytes | None = None
+        self._watch_saw_motion: bool = False
+        self._watch_last_motion_ts: float = 0.0
+        self._watch_last_check_ts: float = 0.0
+
     def _default_capture(self, seq: int) -> CapturedFrame:
         return capture_screen_jpeg(
             seq,
             max_edge=self.cfg.capture_max_edge,
             jpeg_quality=self.cfg.jpeg_quality,
+            target_hwnd=self.viewport_hwnd,
+            draw_cursor=True,
         )
+
+    def set_viewport(self, hwnd: int | None, title: str | None = None, *, focus: bool = True) -> dict[str, Any]:
+        if not hwnd:
+            self.viewport_hwnd = None
+            self.viewport_title = "整块电脑屏幕"
+            self._watch_prev_thumb = None
+            return {"hwnd": None, "title": self.viewport_title}
+        real_title = title or f"窗口 #{hwnd}"
+        if focus:
+            ok, focused_title = focus_window_by_hwnd(int(hwnd))
+            if focused_title:
+                real_title = focused_title
+            elif not ok:
+                self.viewport_hwnd = None
+                self.viewport_title = "整块电脑屏幕"
+                return {"hwnd": None, "title": self.viewport_title, "fallback": True}
+        self.viewport_hwnd = int(hwnd)
+        self.viewport_title = real_title[:48]
+        self._watch_prev_thumb = None
+        return {"hwnd": self.viewport_hwnd, "title": self.viewport_title}
+
+    def set_watch(self, enabled: bool) -> dict[str, Any]:
+        self.watch_active = bool(enabled)
+        self._watch_prev_thumb = None
+        self._watch_saw_motion = False
+        self._watch_last_motion_ts = time.monotonic()
+        self._watch_last_check_ts = 0.0
+        return {"watch_active": self.watch_active, "title": self.viewport_title}
+
+    def _tick_window_watch(self, frame: CapturedFrame) -> tuple[bool, str]:
+        """Lightweight 32x20 luma diff: fires once when watched window stops updating after motion."""
+        if not self.watch_active:
+            return False, ""
+        now = time.monotonic()
+        if now - self._watch_last_check_ts < 1.0:
+            return False, ""
+        self._watch_last_check_ts = now
+        try:
+            im = Image.open(io.BytesIO(frame.jpeg)).convert("L").resize((32, 20), Image.Resampling.BILINEAR)
+            cur = im.tobytes()
+        except Exception:
+            return False, ""
+        prev = self._watch_prev_thumb
+        self._watch_prev_thumb = cur
+        if prev is None or len(prev) != len(cur):
+            return False, ""
+        mean_diff = sum(abs(a - b) for a, b in zip(cur, prev)) / float(len(cur))
+        if mean_diff > 2.8:
+            self._watch_saw_motion = True
+            self._watch_last_motion_ts = now
+            return False, ""
+        if self._watch_saw_motion and (now - self._watch_last_motion_ts) >= 4.0:
+            self.watch_active = False
+            self._watch_saw_motion = False
+            self._watch_prev_thumb = None
+            return True, self.viewport_title
+        return False, ""
 
     def _control_file(self) -> Path:
         return Path.home() / ".freefall" / f"control-{self.cfg.brain_port}.json"
@@ -175,6 +247,9 @@ class BrainSupervisor:
             "last_error": self.last_error,
             "keep_awake": self.power.is_active,
             "pending_confirms": len(self.ledger.list_pending_confirms()),
+            "viewport_hwnd": self.viewport_hwnd,
+            "viewport_title": self.viewport_title,
+            "watch_active": self.watch_active,
         }
 
     # -- Lifecycle ----------------------------------------------------------
@@ -445,10 +520,16 @@ class BrainSupervisor:
                 await self._ws_send_frame(frame)
             except Exception:
                 pass
+        if self.watch_active:
+            ready, title = self._tick_window_watch(frame)
+            if ready:
+                msg = f"「{title}」内容已更新完成，点开查看最新画面"
+                self.bus.publish("window.ready", title=title, message=msg)
+                await self._emit_notify(f"{title} · 本轮更新已完成", msg, {"kind": "window_ready"})
         return frame
 
     async def _frame_loop(self) -> None:
-        interval = max(0.15, 1.0 / max(0.5, self.cfg.capture_fps))
+        base_interval = max(0.15, 1.0 / max(0.5, self.cfg.capture_fps))
         while self._running:
             try:
                 await self.push_single_frame()
@@ -457,7 +538,13 @@ class BrainSupervisor:
                 raise
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
-            await asyncio.sleep(interval)
+            # Adaptive FPS: crisp ~8 FPS while a phone is streaming, idle 1.2s when nobody is watching
+            if self.active_mjpeg_viewers > 0:
+                await asyncio.sleep(0.12)
+            elif self.watch_active:
+                await asyncio.sleep(0.8)
+            else:
+                await asyncio.sleep(max(base_interval, 1.0))
 
     async def _reconcile_loop(self) -> None:
         while self._running:

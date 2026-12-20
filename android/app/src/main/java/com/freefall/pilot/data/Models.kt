@@ -8,6 +8,14 @@ data class WakeApp(
     val running: Boolean,
 )
 
+data class DesktopWindow(
+    val hwnd: Long,
+    val title: String,
+    val process: String,
+    val minimized: Boolean = false,
+    val foreground: Boolean = false,
+)
+
 data class AgentInfo(
     val id: String,
     val name: String,
@@ -45,6 +53,7 @@ data class TaskItem(
     val notes: List<String>,
     val answer: String?,
     val staleReason: String?,
+    val createdTs: String = "",
 )
 
 data class BrainStatus(
@@ -54,6 +63,9 @@ data class BrainStatus(
     val provider: String,
     val label: String,
     val frameSeq: Int,
+    val viewportHwnd: Long? = null,
+    val viewportTitle: String = "整块电脑屏幕",
+    val watchActive: Boolean = false,
 )
 
 data class PilotStatus(

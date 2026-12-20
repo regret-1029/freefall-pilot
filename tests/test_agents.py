@@ -187,8 +187,9 @@ async def test_live_codex_cli_roundtrip_and_resume(tmp_path: Path) -> None:
             await asyncio.sleep(0.3)
 
         assert final1 is not None, "Codex task timed out"
-        if final1["state"] == "failed" and "usage limit" in (final1.get("reply") or "").lower():
-            pytest.skip(f"ChatGPT quota temporarily exhausted: {final1['reply']}")
+        reply_low = (final1.get("reply") or "").lower()
+        if final1["state"] == "failed" and ("usage limit" in reply_low or "not logged in" in reply_low):
+            pytest.skip(f"ChatGPT Codex unavailable right now: {final1['reply']}")
         assert final1["state"] == "done", f"Codex failed: {final1}"
         assert "PILOT_ROUND1" in (final1["reply"] or "")
         assert final1["session_id"], "Expected Codex thread_id saved in session_id"

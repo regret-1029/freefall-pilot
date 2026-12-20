@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class ApiResult<T>(
@@ -120,6 +121,7 @@ class PilotApi(private val store: PilotStore) {
                     return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "HTTP ${resp.code}")
                 }
                 val b = obj.optJSONObject("brain") ?: JSONObject()
+                val vpHwnd = if (b.isNull("viewport_hwnd")) null else b.optLong("viewport_hwnd", 0L).takeIf { it > 0L }
                 val brain = BrainStatus(
                     connected = b.optBoolean("connected"),
                     mode = b.optString("mode", "dry-run"),
@@ -127,6 +129,9 @@ class PilotApi(private val store: PilotStore) {
                     provider = b.optString("provider", ""),
                     label = b.optString("label", ""),
                     frameSeq = b.optInt("frame_seq", 0),
+                    viewportHwnd = vpHwnd,
+                    viewportTitle = b.optString("viewport_title", "整块电脑屏幕").ifBlank { "整块电脑屏幕" },
+                    watchActive = b.optBoolean("watch_active", false),
                 )
                 val agents = parseAgents(obj.optJSONArray("agents"))
                 val wakeApps = parseWakeApps(obj.optJSONArray("wake_apps"))
@@ -232,6 +237,7 @@ class PilotApi(private val store: PilotStore) {
         dy: Int = 0,
         keys: List<String> = emptyList(),
         text: String = "",
+        button: String = "left",
     ): ApiResult<Boolean> {
         val body = JSONObject().put("action", action)
         if (nx != null) body.put("nx", nx.toDouble())
@@ -240,7 +246,76 @@ class PilotApi(private val store: PilotStore) {
         if (dy != 0) body.put("dy", dy)
         if (keys.isNotEmpty()) body.put("keys", JSONArray(keys))
         if (text.isNotEmpty()) body.put("text", text)
+        if (button != "left") body.put("button", button)
         return postJson("/api/v1/input", body) { true }
+    }
+
+    suspend fun getWindows(): ApiResult<List<DesktopWindow>> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(reqBuilder("/api/v1/windows").get().build()).execute().use { resp ->
+                val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = "HTTP ${resp.code}")
+                }
+                val arr = obj.optJSONArray("windows")
+                val list = if (arr != null) {
+                    (0 until arr.length()).map { i ->
+                        val o = arr.getJSONObject(i)
+                        DesktopWindow(
+                            hwnd = o.optLong("hwnd"),
+                            title = o.optString("title"),
+                            process = o.optString("process"),
+                            minimized = o.optBoolean("minimized"),
+                            foreground = o.optBoolean("foreground"),
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                ApiResult(true, resp.code, list)
+            }
+        }.getOrElse { ApiResult(false, 0, message = it.message ?: "获取窗口失败") }
+    }
+
+    suspend fun setViewport(
+        hwnd: Long?,
+        title: String? = null,
+        includeHwnd: Boolean = true,
+        watch: Boolean? = null,
+    ): ApiResult<String> {
+        val body = JSONObject()
+        if (includeHwnd) {
+            if (hwnd == null) body.put("hwnd", JSONObject.NULL) else body.put("hwnd", hwnd)
+            if (!title.isNullOrBlank()) body.put("title", title)
+            body.put("focus", true)
+        }
+        if (watch != null) body.put("watch", watch)
+        return postJson("/api/v1/viewport", body) { obj ->
+            obj.optString("title", "整块电脑屏幕")
+        }
+    }
+
+    suspend fun uploadFile(
+        filename: String,
+        bytes: ByteArray,
+        autoPaste: Boolean = true,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encodedName = URLEncoder.encode(filename, "UTF-8")
+            val req = reqBuilder("/api/v1/upload")
+                .header("X-Filename", encodedName)
+                .header("X-Auto-Paste", if (autoPaste) "true" else "false")
+                .post(bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "上传失败 (${resp.code})")
+                }
+                ApiResult(true, resp.code, data = obj.optString("message", "已传到电脑"), message = obj.optString("message", "已传到电脑"))
+            }
+        }.getOrElse { ApiResult(false, 0, message = "上传失败：${it.message}") }
     }
 
     suspend fun emergencyStop(): ApiResult<String> = withContext(Dispatchers.IO) {
@@ -471,6 +546,7 @@ class PilotApi(private val store: PilotStore) {
                 notes = notes,
                 answer = o.optString("answer").takeIf { it.isNotBlank() && it != "null" },
                 staleReason = o.optString("stale_reason").takeIf { it.isNotBlank() && it != "null" },
+                createdTs = o.optString("created_ts", ""),
             )
         }
     }

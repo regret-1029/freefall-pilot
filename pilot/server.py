@@ -8,6 +8,7 @@ import json
 import logging
 import secrets
 import time
+import urllib.parse
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,8 +30,13 @@ from .notifier import Notifier
 from .power import PowerKeepAwake
 from .security import AuthRateLimiter, classify_command, constant_time_eq, hash_pin, verify_pin
 from .tunnel import TunnelManager
-from .wake import WakeManager
-from .win_input import CommandExecutor, get_primary_display_geometry
+from .wake import WakeManager, set_clipboard_text
+from .win_input import (
+    CommandExecutor,
+    get_primary_display_geometry,
+    list_visible_windows,
+    set_clipboard_files,
+)
 
 logger = logging.getLogger("pilot.server")
 WEB_DIR = Path(__file__).parent / "web"
@@ -45,13 +51,21 @@ class PairRequest(BaseModel):
 
 
 class TouchInputRequest(BaseModel):
-    action: str  # click | double | right_click | move | scroll | press | type
-    nx: float | None = None  # normalized 0.0..1.0 X on primary screen
-    ny: float | None = None  # normalized 0.0..1.0 Y on primary screen
+    action: str  # click | double | right_click | move | move_rel | click_here | double_here | right_click_here | mouse_down_here | mouse_up_here | scroll | scroll_here | press | type | paste_text
+    nx: float | None = None  # normalized 0.0..1.0 X on current viewport
+    ny: float | None = None  # normalized 0.0..1.0 Y on current viewport
     dx: int = 0
     dy: int = 0
     keys: list[str] = []
     text: str = ""
+    button: str = "left"
+
+
+class ViewportRequest(BaseModel):
+    hwnd: int | None = None
+    title: str | None = None
+    focus: bool = True
+    watch: bool | None = None
 
 
 class TaskCreateRequest(BaseModel):
@@ -791,6 +805,83 @@ def create_app(
         state.bus.publish("command.result", text=text, risk="low", result=result)
         return JSONResponse({"ok": bool(result.get("ok")), "risk": "low", "result": result})
 
+    @app.get("/api/v1/windows")
+    async def list_windows(request: Request) -> dict[str, Any]:
+        _require_device_or_internal(request, allow_internal=True)
+        wins = await asyncio.to_thread(list_visible_windows)
+        return {
+            "ok": True,
+            "viewport_hwnd": state.brain.viewport_hwnd,
+            "viewport_title": state.brain.viewport_title,
+            "watch_active": state.brain.watch_active,
+            "windows": wins,
+        }
+
+    @app.post("/api/v1/viewport")
+    async def set_viewport(req: ViewportRequest, request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        res: dict[str, Any] = {
+            "hwnd": state.brain.viewport_hwnd,
+            "title": state.brain.viewport_title,
+            "watch_active": state.brain.watch_active,
+        }
+        if "hwnd" in req.model_fields_set:
+            vp = await asyncio.to_thread(state.brain.set_viewport, req.hwnd, req.title, focus=req.focus)
+            res.update(vp)
+            await state.brain.push_single_frame()
+        if req.watch is not None:
+            w = state.brain.set_watch(req.watch)
+            res.update(w)
+        state.ledger.audit(actor=actor, action="viewport", target=str(res.get("title")), risk="low", outcome="ok", source_ip=ip)
+        state.bus.publish("viewport.updated", **res)
+        return {"ok": True, **res}
+
+    @app.post("/api/v1/upload")
+    async def upload_file_to_pc(request: Request) -> dict[str, Any]:
+        actor, ip = _require_device_or_internal(request)
+        auto_paste = request.headers.get("x-auto-paste", "true").strip().lower() in ("1", "true", "yes")
+        if auto_paste and state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+            auto_paste = False
+        raw = await request.body()
+        if not raw:
+            raise HTTPException(status_code=400, detail="上传文件不能为空")
+        if len(raw) > 30 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="单个文件不能超过 30MB")
+
+        raw_name = urllib.parse.unquote(request.headers.get("x-filename", "upload.bin")).strip()
+        safe_name = Path(raw_name).name.replace("..", "_")
+        safe_name = "".join(ch if ch not in '<>:"/\\|?*\r\n' else "_" for ch in safe_name) or "upload.bin"
+
+        upload_dir = Path.home() / "Downloads" / "PilotUploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%H%M%S")
+        dest = upload_dir / f"{stamp}_{safe_name}"
+        await asyncio.to_thread(dest.write_bytes, raw)
+
+        copied = await asyncio.to_thread(set_clipboard_files, [dest])
+        pasted = False
+        if copied and auto_paste:
+            await asyncio.sleep(0.08)
+            await asyncio.to_thread(state.executor.injector.press_combo, ["ctrl", "v"])
+            pasted = True
+
+        state.power.touch()
+        state.ledger.audit(
+            actor=actor,
+            action="upload_file",
+            target=f"{safe_name} ({len(raw)}B)",
+            risk="low",
+            outcome="ok",
+            source_ip=ip,
+            detail={"path": str(dest), "copied": copied, "pasted": pasted},
+        )
+        msg = (
+            f"已传到电脑并自动粘贴：{safe_name}"
+            if pasted
+            else f"已保存到电脑「下载/PilotUploads」并复制：{safe_name}"
+        )
+        return {"ok": True, "filename": safe_name, "path": str(dest), "copied": copied, "pasted": pasted, "message": msg}
+
     @app.post("/api/v1/input")
     async def manual_touch_input(req: TouchInputRequest, request: Request) -> dict[str, Any]:
         actor, ip = _require_device_or_internal(request)
@@ -799,7 +890,11 @@ def create_app(
             raise HTTPException(status_code=403, detail="公网穿透模式下默认禁用直接键鼠注入（防止绕过安全门）")
         act = req.action.strip().lower()
         inj = state.executor.injector
-        left, top, sw, sh = get_primary_display_geometry()
+        frame = state.brain.latest_frame
+        if frame is not None and frame.screen_width > 0 and frame.screen_height > 0:
+            left, top, sw, sh = frame.screen_left, frame.screen_top, frame.screen_width, frame.screen_height
+        else:
+            left, top, sw, sh = get_primary_display_geometry()
 
         def _xy() -> tuple[float, float]:
             if req.nx is None or req.ny is None:
@@ -820,6 +915,23 @@ def create_app(
         elif act == "move":
             x, y = _xy()
             await asyncio.to_thread(inj.move, x, y)
+        elif act == "move_rel":
+            await asyncio.to_thread(inj.move_rel, int(req.dx), int(req.dy))
+        elif act == "click_here":
+            btn = req.button if req.button in ("left", "right", "middle") else "left"
+            await asyncio.to_thread(inj.click_here, btn, 1)
+        elif act == "double_here":
+            await asyncio.to_thread(inj.click_here, "left", 2)
+        elif act == "right_click_here":
+            await asyncio.to_thread(inj.click_here, "right", 1)
+        elif act == "mouse_down_here":
+            btn = req.button if req.button in ("left", "right", "middle") else "left"
+            await asyncio.to_thread(inj.mouse_down_here, btn)
+        elif act == "mouse_up_here":
+            btn = req.button if req.button in ("left", "right", "middle") else "left"
+            await asyncio.to_thread(inj.mouse_up_here, btn)
+        elif act == "scroll_here":
+            await asyncio.to_thread(inj.scroll_here, int(req.dx), int(req.dy))
         elif act == "scroll":
             x, y = _xy() if (req.nx is not None and req.ny is not None) else (left + sw / 2, top + sh / 2)
             await asyncio.to_thread(inj.scroll, x, y, int(req.dx), int(req.dy))
@@ -832,11 +944,22 @@ def create_app(
                 raise HTTPException(status_code=400, detail="text must be 1..500 chars")
             for ch in req.text:
                 await asyncio.to_thread(inj.type_unicode_char, ch)
+        elif act == "paste_text":
+            if not req.text or len(req.text) > 2000:
+                raise HTTPException(status_code=400, detail="text must be 1..2000 chars")
+            ok_cp = await asyncio.to_thread(set_clipboard_text, req.text)
+            if ok_cp:
+                await asyncio.sleep(0.05)
+                await asyncio.to_thread(inj.press_combo, ["ctrl", "v"])
+            else:
+                for ch in req.text[:500]:
+                    await asyncio.to_thread(inj.type_unicode_char, ch)
         else:
             raise HTTPException(status_code=400, detail=f"unsupported input action: {act}")
 
         state.power.touch()
-        state.ledger.audit(actor=actor, action="manual_input", target=act, risk="low", outcome="ok", source_ip=ip)
+        if act != "move_rel":
+            state.ledger.audit(actor=actor, action="manual_input", target=act, risk="low", outcome="ok", source_ip=ip)
         return {"ok": True, "action": act}
 
     @app.post("/api/v1/transcribe")
@@ -881,10 +1004,10 @@ def create_app(
         _require_device_or_internal(request)
         lease_id = "mjpeg-" + uuid.uuid4().hex[:8]
         state.power.acquire(lease_id)
+        state.brain.active_mjpeg_viewers += 1
 
         async def _gen():
             last_seq = -1
-            interval = max(0.2, 1.0 / max(1.0, state.cfg.capture_fps))
             try:
                 while True:
                     if await request.is_disconnected():
@@ -896,8 +1019,9 @@ def create_app(
                             f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame.jpeg)}\r\n\r\n"
                         ).encode("ascii")
                         yield head + frame.jpeg + b"\r\n"
-                    await asyncio.sleep(interval)
+                    await asyncio.sleep(0.11)
             finally:
+                state.brain.active_mjpeg_viewers = max(0, state.brain.active_mjpeg_viewers - 1)
                 state.power.release(lease_id)
 
         return StreamingResponse(
