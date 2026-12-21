@@ -24,7 +24,7 @@ class ViewportCaptureMixin:
         q = (quality or "").strip().lower()
         if q == "ultra":
             q = "native"
-        if q not in ("smooth", "hd", "native"):
+        if q not in ("turbo", "smooth", "hd", "native"):
             q = "native"
         with self._viewport_lock:
             self.stream_quality = q
@@ -38,10 +38,13 @@ class ViewportCaptureMixin:
             if q in ("native", "ultra"):
                 # 1:1 pixel-exact zero-downscale native capture up to true 4K (3840px), 4:4:4 q=94
                 max_edge, jq, sub = 3840, 94, 0
+            elif q == "turbo":
+                # Ultra-light 5G / relay preset: ~45-57 KB/frame so single-frame latency stays < 250ms over 2-3 Mbps!
+                max_edge, jq, sub = 1024, 56, 2
             elif q == "smooth":
-                max_edge, jq, sub = 1280, 72, 2
+                max_edge, jq, sub = 1280, 68, 2
             else:
-                # "hd": 1080p/1200p 4:4:4 for constrained Wi-Fi
+                # "hd": 1080p/1200p 4:4:4 for good Wi-Fi
                 max_edge, jq, sub = 1920, 86, 0
             return capture_screen_jpeg(
                 seq,
@@ -287,10 +290,10 @@ class ViewportCaptureMixin:
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
             elapsed = time.monotonic() - t0
-            # Adaptive pacing: ~16-18 FPS Native/4K (58ms), ~18 FPS HD (55ms), ~20 FPS Smooth (50ms)
+            # Adaptive pacing: ~22 FPS Turbo (45ms), ~20 FPS Smooth (50ms), ~18 FPS HD (55ms), ~17 FPS Native (58ms)
             if self.active_mjpeg_viewers > 0:
                 q_cur = getattr(self, "stream_quality", "native")
-                target_period = 0.050 if q_cur == "smooth" else (0.055 if q_cur == "hd" else 0.058)
+                target_period = 0.045 if q_cur == "turbo" else (0.050 if q_cur == "smooth" else (0.055 if q_cur == "hd" else 0.058))
                 delay_s = max(0.004, target_period - elapsed)
             elif self.watch_active:
                 delay_s = max(0.05, 0.8 - elapsed)

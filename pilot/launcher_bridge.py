@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,9 @@ from .config import PilotConfig
 
 logger = logging.getLogger("pilot.launcher_bridge")
 
+_FAST_TIMEOUT = httpx.Timeout(connect=0.25, read=15.0, write=5.0, pool=1.0)
+_STATUS_TIMEOUT = httpx.Timeout(connect=0.25, read=0.5, write=0.5, pool=0.5)
+
 
 class LauncherBridge:
     """Proxies vetted system commands, transcription, and app launches to voice-ai-launcher."""
@@ -24,6 +28,8 @@ class LauncherBridge:
         self.cfg = cfg
         self.base_url = cfg.launcher_url.rstrip("/")
         self.launcher_dir = Path(cfg.launcher_dir)
+        self._last_online: bool | None = None
+        self._last_check_ts: float = 0.0
 
     def _read_launcher_token(self) -> str:
         cfg_path = self.launcher_dir / "config.json"
@@ -39,43 +45,63 @@ class LauncherBridge:
         tok = self._read_launcher_token()
         return {"X-Token": tok} if tok else {}
 
+    def _is_known_offline(self) -> bool:
+        return self._last_online is False and (time.monotonic() - self._last_check_ts) < 15.0
+
     async def status(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=0.5) as client:
+            async with httpx.AsyncClient(timeout=_STATUS_TIMEOUT) as client:
                 r = await client.get(f"{self.base_url}/api/status", headers=self._headers())
+                self._last_check_ts = time.monotonic()
                 if r.status_code == 200:
+                    self._last_online = True
                     data = r.json()
                     return {"online": True, "url": self.base_url, "detail": data}
+                self._last_online = False
                 return {"online": False, "url": self.base_url, "status_code": r.status_code}
         except Exception as exc:
+            self._last_check_ts = time.monotonic()
+            self._last_online = False
             return {"online": False, "url": self.base_url, "error": str(exc)}
 
     async def execute_command(self, text: str, *, confirm: bool = True) -> dict[str, Any]:
         """Forward an already risk-vetted command to voice-ai-launcher /api/command."""
+        if self._is_known_offline():
+            return {"ok": False, "message": f"voice-ai-launcher 不可达（{self.base_url}）：offline-cached"}
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=_FAST_TIMEOUT) as client:
                 r = await client.post(
                     f"{self.base_url}/api/command",
                     headers=self._headers(),
                     json={"text": text, "confirm": confirm},
                 )
+                self._last_online = True
+                self._last_check_ts = time.monotonic()
                 return r.json()
         except Exception as exc:
+            self._last_online = False
+            self._last_check_ts = time.monotonic()
             return {"ok": False, "message": f"voice-ai-launcher 不可达（{self.base_url}）：{exc}"}
 
     async def transcribe_wav(self, wav_bytes: bytes) -> dict[str, Any]:
         """Call transcribe-only endpoint on voice-ai-launcher (NEVER auto-executes)."""
+        if self._is_known_offline():
+            return {"ok": False, "message": "语音转写服务不可达：offline-cached"}
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=_FAST_TIMEOUT) as client:
                 r = await client.post(
                     f"{self.base_url}/api/transcribe",
                     headers={**self._headers(), "Content-Type": "audio/wav"},
                     content=wav_bytes,
                 )
+                self._last_online = True
+                self._last_check_ts = time.monotonic()
                 if r.status_code == 404:
                     return {"ok": False, "message": "voice-ai-launcher 尚未升级 /api/transcribe"}
                 return r.json()
         except Exception as exc:
+            self._last_online = False
+            self._last_check_ts = time.monotonic()
             return {"ok": False, "message": f"语音转写服务不可达：{exc}"}
 
     def launch_indexed_app_sync(self, query: str) -> tuple[bool, str]:

@@ -59,6 +59,7 @@ private fun qualityShortLabel(q: String, bmp: Bitmap? = null): String = when (q)
         bmp != null && bmp.height >= 1000 -> "原画${bmp.height}p"
         else -> "原画4K"
     }
+    "turbo" -> "极速5G"
     "smooth" -> "流畅"
     else -> "1080p"
 }

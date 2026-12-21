@@ -67,9 +67,16 @@ def create_app(
     async def lifespan(app: FastAPI):
         await state.brain.start()
         await state.start_status_cache()
+        prewarm_task = None
+        if spawn_brain and state.asr.available():
+            import asyncio as _aio
+
+            prewarm_task = _aio.create_task(state.asr.prewarm(), name="asr-prewarm")
         try:
             yield
         finally:
+            if prewarm_task is not None and not prewarm_task.done():
+                prewarm_task.cancel()
             await state.agents.shutdown()
             await state.stop_status_cache()
             state.tunnel.stop()

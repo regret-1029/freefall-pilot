@@ -478,4 +478,30 @@ class PilotApiTest {
         assertTrue(pr.ok)
         assertEquals("http://100.88.1.5:8790", store.remoteUrl)
     }
+
+    @Test
+    fun transcribeAndExecuteWav_executesInSingleRoundTrip() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "text": "调大音量",
+                  "executed": true,
+                  "exec_ok": true,
+                  "exec_message": "已调大电脑音量",
+                  "elapsed_ms": 148
+                }
+                """.trimIndent(),
+            ),
+        )
+        val res = api.transcribeAndExecuteWav("RIFFTEST".toByteArray())
+        assertTrue(res.ok)
+        assertEquals("调大音量", res.data?.transcript)
+        assertTrue(res.data?.executed == true)
+        assertEquals("已调大电脑音量", res.data?.execMessage)
+        assertEquals(148, res.data?.elapsedMs)
+        val req = server.takeRequest()
+        assertEquals("/api/v1/transcribe?execute=1", req.path)
+    }
 }

@@ -14,6 +14,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
+from ..desktop_actions import execute_builtin_voice_command
+from ..security import classify_command
 from ..stop_gate import ControlLockedError
 from ..wake import set_clipboard_text as _default_set_clipboard_text
 from ..win32_screen import foreground_uipi_blocked, get_cursor_pos
@@ -358,7 +360,8 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             inj.release_all()
 
     @app.post("/api/v1/transcribe")
-    async def transcribe_only(request: Request) -> dict[str, Any]:
+    async def transcribe_only(request: Request, execute: int = 0) -> dict[str, Any]:
+        t0 = time.perf_counter()
         actor, ip = auth.require_device_or_internal(request)
         wav = await request.body()
         if not wav:
@@ -375,15 +378,142 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                 "asr_unavailable": True,
                 "message": "电脑端未装离线语音模型，可改用手机自带语音输入",
             }
+        transcript = str(res.get("text") or "").strip()
+        executed_payload: dict[str, Any] = {}
+        if execute and res.get("ok") and transcript:
+            try:
+                gen = state.stop_gate.snapshot()
+            except ControlLockedError as exc:
+                executed_payload = {"executed": False, "exec_ok": False, "exec_message": str(exc)}
+            else:
+                risk = classify_command(transcript)
+                if risk.level == "denied":
+                    executed_payload = {
+                        "executed": False,
+                        "exec_ok": False,
+                        "exec_message": f"命令被安全黑名单拦截（{risk.rule}）",
+                    }
+                elif risk.level == "high":
+                    if state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel:
+                        executed_payload = {
+                            "executed": False,
+                            "exec_ok": False,
+                            "exec_message": "公网模式下已禁止高危语音命令，请改用内网或组网连接",
+                        }
+                    else:
+                        cid = "cmd_" + uuid.uuid4().hex[:12]
+                        rec = state.ledger.create_confirm(
+                            cid,
+                            kind="command",
+                            summary=f"高风险系统命令（{risk.rule}）：{transcript}",
+                            countdown_s=60,
+                            detail={"text": transcript, "rule": risk.rule},
+                            generation=gen,
+                        )
+                        state.bus.publish(
+                            "confirm.required",
+                            confirm_id=cid,
+                            kind="command",
+                            summary=rec["summary"],
+                            countdown_s=60,
+                            expires_at=rec["expires_at"],
+                        )
+                        executed_payload = {
+                            "executed": False,
+                            "confirm_required": True,
+                            "confirm_id": cid,
+                            "exec_message": "请在确认卡片中核对电脑操作",
+                        }
+                else:
+                    cmd_res = await state.launcher.execute_command(transcript, confirm=False)
+                    if not cmd_res.get("ok") and "不可达" in str(cmd_res.get("message") or ""):
+                        builtin = await asyncio.to_thread(
+                            execute_builtin_voice_command,
+                            transcript,
+                            injector=state.executor.injector,
+                            stop_gate=state.stop_gate,
+                            generation=gen,
+                            launcher_dir=Path(state.cfg.launcher_dir),
+                            set_clipboard_fn=_default_set_clipboard_text,
+                            allow_high_risk=False,
+                        )
+                        if builtin is not None:
+                            cmd_res = builtin
+                        else:
+                            cmd_res = {
+                                "ok": False,
+                                "message": f"已听清「{transcript[:30]}」（非内置直控命令，可切到 AI 助手执行）",
+                            }
+                    state.power.touch()
+                    state.brain.request_immediate_frame()
+                    state.bus.publish("command.result", text=transcript, risk="low", result=cmd_res)
+                    executed_payload = {
+                        "executed": True,
+                        "exec_ok": bool(cmd_res.get("ok")),
+                        "exec_message": str(cmd_res.get("message") or "已执行"),
+                    }
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         state.ledger.audit(
             actor=actor,
-            action="transcribe",
-            target=f"{len(wav)} bytes",
+            action="voice_command" if execute else "transcribe",
+            target=f"{len(wav)}B/{elapsed_ms}ms",
             outcome="ok" if res.get("ok") else "failed",
             source_ip=ip,
-            detail={"text": str(res.get("text") or "")[:120]},
+            detail={"text": transcript[:120], **executed_payload},
         )
-        return res
+        return {**res, **executed_payload, "elapsed_ms": elapsed_ms}
+
+    @app.websocket("/api/v1/screen/ws")
+    async def screen_ws(ws: WebSocket) -> None:
+        """Zero-bufferbloat 1-frame-in-flight binary JPEG WebSocket stream with client ACK flow control.
+
+        Eliminates TCP send-buffer frame buildup on 5G/relay links: the server sends at most ONE
+        frame in flight, waits for the client's 1-byte ACK, then jumps straight to the newest frame.
+        """
+        raw_tok = ws.cookies.get(COOKIE_NAME) or ws.headers.get("x-pilot-token", "") or ws.query_params.get("token", "")
+        dev = state.ledger.authenticate_device(raw_tok)
+        if dev is None:
+            await ws.close(code=4401)
+            return
+        q_init = (ws.query_params.get("quality") or "").strip().lower()
+        if q_init in ("turbo", "smooth", "hd", "ultra", "native"):
+            state.brain.set_stream_quality(q_init)
+        await ws.accept()
+
+        lease_id = "scrws-" + uuid.uuid4().hex[:8]
+        state.power.acquire(lease_id)
+        state.brain.active_mjpeg_viewers += 1
+        last_seq = -1
+        try:
+            while True:
+                if state.brain.viewport_status != "ok":
+                    await asyncio.sleep(0.25)
+                    continue
+                # Grab the latest frame (or wait with zero polling lag until a fresh one lands)
+                frame = state.brain.latest_frame
+                if frame is None or frame.seq == last_seq:
+                    frame = await state.brain.wait_next_frame(last_seq, timeout=0.5)
+                if frame is None or frame.seq == last_seq:
+                    continue
+                last_seq = frame.seq
+                await ws.send_bytes(frame.jpeg)
+                # Backpressure barrier: wait for client's 1-byte ACK before sending next latest frame
+                try:
+                    ack = await asyncio.wait_for(ws.receive_text(), timeout=2.0)
+                    if ack.startswith("q:"):
+                        nq = ack[2:].strip().lower()
+                        if nq in ("turbo", "smooth", "hd", "ultra", "native"):
+                            state.brain.set_stream_quality(nq)
+                except TimeoutError:
+                    # Client stalled transiently; check socket liveness by continuing or dropping on send error
+                    pass
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            state.brain.active_mjpeg_viewers = max(0, state.brain.active_mjpeg_viewers - 1)
+            state.power.release(lease_id)
 
     @app.get("/api/v1/screen.jpg")
     async def screen_jpg(request: Request) -> Response:
@@ -408,7 +538,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
     @app.get("/api/v1/screen.mjpeg")
     async def screen_mjpeg(request: Request, quality: str | None = None) -> StreamingResponse:
         auth.require_device_or_internal(request)
-        if quality in ("smooth", "hd", "ultra"):
+        if quality in ("turbo", "smooth", "hd", "ultra", "native"):
             state.brain.set_stream_quality(quality)
         lease_id = "mjpeg-" + uuid.uuid4().hex[:8]
         state.power.acquire(lease_id)

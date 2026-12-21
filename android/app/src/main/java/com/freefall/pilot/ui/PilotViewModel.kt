@@ -311,7 +311,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setStreamQuality(quality: String, silent: Boolean = false) {
         val q = when (quality.lowercase()) {
-            "smooth", "hd" -> quality.lowercase()
+            "turbo", "smooth", "hd" -> quality.lowercase()
             else -> "native"
         }
         val changed = _ui.value.streamQuality != q
@@ -319,6 +319,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (!silent) {
             val label = when (q) {
                 "native" -> "原画/4K 零缩放 4:4:4"
+                "turbo" -> "极速5G（超低延迟 <0.5s）"
                 "smooth" -> "流畅低带宽"
                 else -> "高清 1080p 4:4:4"
             }
@@ -340,6 +341,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         val next = when (_ui.value.streamQuality) {
             "native" -> "hd"
             "hd" -> "smooth"
+            "smooth" -> "turbo"
             else -> "native"
         }
         setStreamQuality(next)
@@ -350,7 +352,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (enabled) {
             preFullscreenQuality = _ui.value.streamQuality
             _ui.update { it.copy(fullscreen = true) }
-            if (_ui.value.streamQuality != "native") {
+            // Keep ultra-low-latency 5G preset when on remote link; upgrade to 1:1 native on LAN Wi-Fi
+            if (!_ui.value.usingRemoteLink && _ui.value.streamQuality != "native") {
                 setStreamQuality("native", silent = true)
             }
             ensureInputSocket()
@@ -536,10 +539,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     startMjpegLoop()
                 }
             }
-            if (!prevRemote && nowRemote && _ui.value.streamQuality == "native") {
+            if (!prevRemote && nowRemote && _ui.value.streamQuality != "turbo") {
                 autoDowngradedForRemote = true
-                setStreamQuality("hd", silent = true)
-                showToast("已切至远程组网，画质自动调至 1080p 保证流畅（顶部可随时切回原画）")
+                setStreamQuality("turbo", silent = true)
+                showToast("已切至 5G 远程，画质自动切为「极速5G」确保延迟 <0.5s（顶部可手动切高清）")
             } else if (prevRemote && !nowRemote && autoDowngradedForRemote) {
                 autoDowngradedForRemote = false
                 setStreamQuality("native", silent = true)
@@ -555,14 +558,21 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 val q = _ui.value.streamQuality
                 mjpegBaseUrl = store.baseUrl
-                api.streamMjpeg(quality = q) { bmp ->
+                val wsOpened = api.streamScreenWs(quality = q) { bmp ->
                     if (isActive && inForeground) {
                         _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
                     }
                 }
+                if (!wsOpened && isActive && inForeground && store.isPaired && _ui.value.streaming) {
+                    api.streamMjpeg(quality = q) { bmp ->
+                        if (isActive && inForeground) {
+                            _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
+                        }
+                    }
+                }
                 if (isActive && inForeground) {
                     _ui.update { it.copy(streamInterrupted = true) }
-                    delay(1500)
+                    delay(1200)
                 }
             }
         }
@@ -1249,14 +1259,47 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 showToast("说话时间太短，请按住多说一会")
                 return@launch
             }
+            if (pcDirect) {
+                // Single-round-trip voice command: transcribe + execute in ONE HTTP request (<0.4s!)
+                val res = api.transcribeAndExecuteWav(wav)
+                if (!isActive) return@launch
+                _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
+                val data = res.data
+                if (res.ok && data != null) {
+                    when {
+                        data.confirmRequired -> {
+                            showToast("「${data.transcript}」需在确认卡片中核对")
+                            refreshAll()
+                        }
+                        data.executed -> {
+                            showToast(data.execMessage.ifBlank { "已执行：${data.transcript}" })
+                            if (!data.execOk) refreshAll()
+                        }
+                        else -> {
+                            // Older PC server without ?execute=1 support: fallback cleanly
+                            sendSystemCommand(data.transcript)
+                        }
+                    }
+                } else if (res.confirmRequired) {
+                    _ui.update {
+                        it.copy(
+                            phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
+                            phoneVoiceFallbackPcDirect = true,
+                        )
+                    }
+                    showToast("电脑未装离线语音模型，已自动唤起手机语音识别")
+                } else {
+                    showToast(res.message)
+                }
+                return@launch
+            }
+
             val res = api.transcribeWav(wav)
             if (!isActive) return@launch
             _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
             if (res.ok && !res.data.isNullOrBlank()) {
                 val transcript = res.data.trim()
-                if (pcDirect) {
-                    sendSystemCommand(transcript)
-                } else if (_ui.value.voiceAutoSend) {
+                if (_ui.value.voiceAutoSend) {
                     submitInput(overrideText = transcript)
                 } else {
                     updateInput(transcript)
@@ -1266,7 +1309,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update {
                     it.copy(
                         phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
-                        phoneVoiceFallbackPcDirect = pcDirect,
+                        phoneVoiceFallbackPcDirect = false,
                     )
                 }
                 showToast("电脑未装离线语音模型，已自动唤起手机语音识别")

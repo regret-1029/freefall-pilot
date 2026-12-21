@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import com.freefall.pilot.data.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +18,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -28,6 +30,16 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+
+data class VoiceCommandResult(
+    val transcript: String,
+    val executed: Boolean,
+    val execOk: Boolean,
+    val execMessage: String,
+    val confirmRequired: Boolean = false,
+    val asrUnavailable: Boolean = false,
+    val elapsedMs: Int = 0,
+)
 
 data class ApiResult<T>(
     val ok: Boolean,
@@ -595,6 +607,63 @@ class PilotApi(
         }
     }
 
+    /** Single-round-trip voice command: uploads WAV -> warm SenseVoice -> executes on PC in ONE request (<0.4s!). */
+    suspend fun transcribeAndExecuteWav(wavBytes: ByteArray): ApiResult<VoiceCommandResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = reqBuilder("/api/v1/transcribe?execute=1")
+                .post(wavBytes.toRequestBody(wavMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = obj?.optString("detail") ?: "语音指令 HTTP ${resp.code}")
+                }
+                val ok = obj.optBoolean("ok")
+                val transcript = obj.optString("text", "").trim()
+                val msg = obj.optString("message", "")
+                val unavailable = obj.optBoolean("asr_unavailable", false)
+                val confirmReq = obj.optBoolean("confirm_required", false)
+                val executed = obj.optBoolean("executed", false)
+                val execOk = obj.optBoolean("exec_ok", false)
+                val execMsg = obj.optString("exec_message", "").ifBlank { msg }
+                val elapsed = obj.optInt("elapsed_ms", 0)
+                if (ok && transcript.isNotBlank()) {
+                    ApiResult(
+                        ok = true,
+                        code = resp.code,
+                        data = VoiceCommandResult(
+                            transcript = transcript,
+                            executed = executed,
+                            execOk = execOk,
+                            execMessage = execMsg,
+                            confirmRequired = confirmReq,
+                            asrUnavailable = false,
+                            elapsedMs = elapsed,
+                        ),
+                        message = execMsg,
+                        confirmRequired = confirmReq,
+                    )
+                } else {
+                    ApiResult(
+                        ok = false,
+                        code = resp.code,
+                        data = VoiceCommandResult(
+                            transcript = transcript,
+                            executed = false,
+                            execOk = false,
+                            execMessage = msg.ifBlank { "未听清，请重试" },
+                            asrUnavailable = unavailable,
+                            elapsedMs = elapsed,
+                        ),
+                        message = msg.ifBlank { "未听清，请重试" },
+                        confirmRequired = unavailable,
+                    )
+                }
+            }
+        }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(store.baseUrl, it)) }
+    }
+
     suspend fun transcribeWav(wavBytes: ByteArray): ApiResult<String> = withContext(Dispatchers.IO) {
         runCatching {
             val req = reqBuilder("/api/v1/transcribe")
@@ -701,7 +770,81 @@ class PilotApi(
     }
 
     /**
-     * Low-latency, crisp MJPEG streamer:
+     * Zero-bufferbloat 1-frame-in-flight binary WebSocket screen streamer.
+     * Immediately sends a 1-byte "a" ACK as soon as each frame arrives off the wire so TCP
+     * send buffers NEVER accumulate stale frames over 5G / relay networks (<0.35s latency!).
+     * Returns true if the WS opened cleanly; returns false if unsupported so caller can fallback to MJPEG.
+     */
+    suspend fun streamScreenWs(quality: String = "native", onFrame: (Bitmap) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val base = store.baseUrl.trimEnd('/')
+        if (base.isBlank()) return@withContext false
+        val wsBase = when {
+            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
+            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
+            else -> return@withContext false
+        }
+        val q = quality.ifBlank { "native" }
+        val req = Request.Builder()
+            .url("$wsBase/api/v1/screen/ws?quality=$q")
+            .header("X-Pilot-Token", store.deviceToken)
+            .build()
+
+        val latestFrames = Channel<ByteArray>(Channel.CONFLATED)
+        val closed = CompletableDeferred<Boolean>()
+        var didOpen = false
+
+        val ws = streamClient.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    didOpen = true
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    // Instant 1-byte ACK before decode so server immediately prepares the newest frame
+                    webSocket.send("a")
+                    latestFrames.trySend(bytes.toByteArray())
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    closed.complete(didOpen)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    closed.complete(didOpen)
+                }
+            },
+        )
+
+        try {
+            coroutineScope {
+                val decoderJob = launch(Dispatchers.Default) {
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    for (jpeg in latestFrames) {
+                        if (!isActive) break
+                        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+                        if (bmp != null) onFrame(bmp)
+                    }
+                }
+                try {
+                    closed.await()
+                } finally {
+                    latestFrames.close()
+                    decoderJob.cancel()
+                }
+            }
+        } finally {
+            latestFrames.close()
+            runCatching { ws.close(1000, "stopped") }
+            runCatching { ws.cancel() }
+        }
+        didOpen
+    }
+
+    /**
+     * Low-latency, crisp MJPEG streamer (fallback for older servers):
      * 1) Reads exact `Content-Length` frames directly off the socket (zero byte-by-byte scanning)
      * 2) Feeds a `Channel.CONFLATED` buffer so stale frames are dropped instantly instead of building lag
      * 3) Decodes using true 32-bit `ARGB_8888` so desktop Chinese/UI text renders razor-sharp

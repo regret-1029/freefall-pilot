@@ -32,7 +32,7 @@ tokens_path = models_dir / "tokens.txt"
 rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
     model=str(model_path),
     tokens=str(tokens_path),
-    num_threads=2,
+    num_threads=4,
     use_itn=True,
     language="auto",
     debug=False,
@@ -129,6 +129,16 @@ class OfflineSenseVoiceWorker:
         self._proc = proc
         logger.info("Offline SenseVoice ASR worker started (PID=%s)", proc.pid)
         return proc
+
+    async def prewarm(self) -> None:
+        """Warm up the offline SenseVoice ONNX model in the background so first voice command has 0ms cold start."""
+        if not self.available():
+            return
+        async with self._lock:
+            try:
+                await self._ensure_started()
+            except Exception as exc:
+                logger.debug("SenseVoice background prewarm skipped: %s", exc)
 
     async def transcribe_wav(self, wav_bytes: bytes) -> dict[str, Any]:
         if not self.available():

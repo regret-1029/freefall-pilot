@@ -213,3 +213,46 @@ def test_builtin_voice_commands_and_stream_quality_presets(tmp_path: Path) -> No
         # E-Stop blocks built-in voice commands (423)
         pilot.stop_gate.trip()
         assert client.post("/api/v1/commands", json={"text": "静音"}, headers=hdrs).status_code == 423
+
+
+def test_ws_screen_stream_ack_and_single_shot_voice_command(tmp_path: Path) -> None:
+    cfg, cfg_path = load_or_create_config(tmp_path / "config.json")
+    cfg.data_dir = str(tmp_path)
+    cfg.brain_port = 19955
+    cfg.keep_awake_on_active = False
+
+    app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_dummy_frame)
+    pilot = app.state.pilot
+    inj = pilot.executor.injector
+    inj.press_combo = MagicMock()
+
+    async def _offline_launcher(*args, **kwargs):
+        return {"ok": False, "message": "voice-ai-launcher 不可达"}
+
+    async def _fast_asr(_wav: bytes):
+        return {"ok": True, "text": "调大音量"}
+
+    pilot.launcher.execute_command = _offline_launcher  # type: ignore[method-assign]
+    pilot.launcher.transcribe_wav = _offline_launcher  # type: ignore[method-assign]
+    pilot.asr.available = lambda: True  # type: ignore[method-assign]
+    pilot.asr.transcribe_wav = _fast_asr  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        tok = _pair_android(client)
+        hdrs = {"X-Pilot-Token": tok}
+
+        # 1. Single-shot voice command (?execute=1) transcribes AND executes in ONE HTTP call
+        r = client.post("/api/v1/transcribe?execute=1", content=b"RIFFFAKEWAV", headers=hdrs)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["text"] == "调大音量"
+        assert body["executed"] is True and body["exec_ok"] is True
+        inj.press_combo.assert_called_with(["volume_up"])
+
+        # 2. Zero-bufferbloat WS binary screen stream sends JPEG and obeys 1-byte ACK + inline quality switch
+        with client.websocket_connect("/api/v1/screen/ws?quality=turbo", headers=hdrs) as ws:
+            assert pilot.brain.stream_quality == "turbo"
+            raw_jpg = ws.receive_bytes()
+            assert raw_jpg.startswith(b"\xff\xd8") and raw_jpg.endswith(b"\xff\xd9")
+            ws.send_text("q:hd")
+            assert pilot.brain.stream_quality == "hd"

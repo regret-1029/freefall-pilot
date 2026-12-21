@@ -30,13 +30,13 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.4.10"
+    assert m_py and m_py.group(1) == __version__ == "0.4.11"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert f'versionName = "{__version__}"' in gradle
     m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-    assert m_vc and int(m_vc.group(1)) >= 16
+    assert m_vc and int(m_vc.group(1)) >= 17
 
     # Default config & example config must not leak author-specific paths
     assert PilotConfig().agent_workdir == ""
