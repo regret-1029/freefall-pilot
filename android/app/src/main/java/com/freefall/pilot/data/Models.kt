@@ -75,6 +75,16 @@ data class BrainStatus(
     val watchActive: Boolean = false,
 )
 
+data class ApkUpdateInfo(
+    val available: Boolean = false,
+    val version: String = "",
+    val versionCode: Int = 0,
+    val sizeMb: Double = 0.0,
+    val sha256: String = "",
+    val buildLabel: String = "",
+    val downloadPath: String = "/app.apk",
+)
+
 data class PilotStatus(
     val deviceName: String,
     val pinConfigured: Boolean,
@@ -85,6 +95,7 @@ data class PilotStatus(
     val agents: List<AgentInfo>,
     val wakeApps: List<WakeApp>,
     val pendingConfirms: List<ConfirmItem>,
+    val apk: ApkUpdateInfo? = null,
 )
 
 data class StagedAttachment(

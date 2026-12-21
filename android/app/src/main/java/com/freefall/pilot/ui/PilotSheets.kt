@@ -612,6 +612,8 @@ internal fun SettingsDialog(
     onToggleVoiceAutoSend: () -> Unit,
     onSaveUrls: (String, String) -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onStartUpdate: () -> Unit,
     onUnpair: () -> Unit,
     onToggleTheme: () -> Unit,
 ) {
@@ -646,6 +648,26 @@ internal fun SettingsDialog(
                     "后台运行", "打开系统电池设置", Modifier.clickable(onClick = onOpenBatterySettings),
                     leading = { RowIcon(Icons.Rounded.BatteryChargingFull) },
                     trailing = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant) },
+                )
+                Rule()
+                val upd = state.availableUpdate
+                SheetRow(
+                    title = if (upd != null) "更新到 v${upd.version}" else "检查应用更新",
+                    subtitle = if (upd != null) "电脑端已就绪（${String.format("%.1f", upd.sizeMb)} MB），点击直接下载更新"
+                    else "当前 v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                    modifier = Modifier.clickable(enabled = !state.updateDownloading) {
+                        if (upd != null) onStartUpdate() else onCheckUpdate()
+                    },
+                    leading = { RowIcon(Icons.Rounded.SystemUpdate) },
+                    trailing = {
+                        if (state.updateDownloading) {
+                            Text("${state.updateProgress}%", fontSize = 13.sp, color = colors.secondary, fontWeight = FontWeight.Bold)
+                        } else if (upd != null) {
+                            Text("立即更新", fontSize = 13.sp, color = colors.secondary, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+                        }
+                    },
                 )
             }
         }

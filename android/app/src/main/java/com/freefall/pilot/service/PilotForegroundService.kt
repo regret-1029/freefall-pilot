@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.freefall.pilot.BuildConfig
 import com.freefall.pilot.MainActivity
 import com.freefall.pilot.R
 import com.freefall.pilot.data.PilotStore
@@ -189,6 +190,15 @@ class PilotForegroundService : Service() {
                         progress = -1,
                         accentColor = COLOR_EMERALD,
                     )
+                    "apk.updated" -> {
+                        val ver = obj?.optString("version").orEmpty()
+                        val code = obj?.optInt("version_code", 0) ?: 0
+                        if (code > BuildConfig.VERSION_CODE) {
+                            val title = if (ver.isNotBlank()) "发现掌舵新版本 v$ver" else "发现掌舵新版本"
+                            val body = "电脑端已准备好新安装包，点开即可一键下载并覆盖更新（保留当前配对）"
+                            postUrgentAlert(title, body)
+                        }
+                    }
                 }
             },
             onClosed = {

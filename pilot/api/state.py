@@ -63,6 +63,9 @@ def _resolve_apk_path(data_dir: Path | None = None) -> Path | None:
     return None
 
 
+_APK_META_CACHE: dict[tuple[str, int, int, int], dict[str, Any]] = {}
+
+
 def _apk_metadata(apk_path: Path | None) -> dict[str, Any]:
     if apk_path is None or not apk_path.exists():
         return {
@@ -74,10 +77,17 @@ def _apk_metadata(apk_path: Path | None) -> dict[str, Any]:
             "apk_build_type": "",
             "apk_build_label": "",
         }
+    st = apk_path.stat()
+    sidecar = apk_path.with_name(apk_path.name + ".json")
+    sidecar_mtime = sidecar.stat().st_mtime_ns if sidecar.exists() else 0
+    cache_key = (str(apk_path), st.st_mtime_ns, st.st_size, sidecar_mtime)
+    cached = _APK_META_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
     raw = apk_path.read_bytes()
     sha = hashlib.sha256(raw).hexdigest()
     meta: dict[str, Any] = {}
-    sidecar = apk_path.with_name(apk_path.name + ".json")
     if sidecar.exists():
         try:
             meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
@@ -88,15 +98,19 @@ def _apk_metadata(apk_path: Path | None) -> dict[str, Any]:
         build_label = str(meta.get("build_label") or "正式签名发布包 (release)")
     else:
         build_label = str(meta.get("build_label") or "debug 内测包（调试签名，非正式发布签名）")
-    return {
+    result = {
         "apk_available": True,
         "apk_size_mb": round(len(raw) / (1024 * 1024), 2),
         "apk_sha256": sha,
-        "apk_version": str(meta.get("version_name") or __version__),
+        "apk_version": str(meta.get("version_name") or meta.get("version") or __version__),
         "apk_version_code": meta.get("version_code"),
         "apk_build_type": build_type,
         "apk_build_label": build_label,
     }
+    if len(_APK_META_CACHE) > 8:
+        _APK_META_CACHE.clear()
+    _APK_META_CACHE[cache_key] = result
+    return dict(result)
 
 
 def _client_ip(request: Request) -> str:
@@ -170,6 +184,7 @@ class PilotAppState:
         self._cached_launcher: dict[str, Any] = {"online": False, "url": cfg.launcher_url}
         self._cached_wake_apps: list[dict[str, Any]] = []
         self._cached_tunnel: dict[str, Any] = {}
+        self._last_apk_sig: tuple[Any, str] | None = None
         self._status_cache_task: asyncio.Task[Any] | None = None
         # Per-device staged previewed screenshot cache (never silently attaches unseen frames)
         self._staged_frames: dict[str, dict[str, Any]] = {}
@@ -236,6 +251,30 @@ class PilotAppState:
     def clear_staged_frames(self) -> None:
         self._staged_frames.clear()
 
+    def apk_snapshot(self) -> dict[str, Any]:
+        apk_file = _resolve_apk_path(self.cfg.resolved_data_dir())
+        meta = _apk_metadata(apk_file)
+        return {
+            "available": bool(meta.get("apk_available")),
+            "version": str(meta.get("apk_version") or ""),
+            "version_code": int(meta.get("apk_version_code") or 0),
+            "size_mb": float(meta.get("apk_size_mb") or 0.0),
+            "sha256": str(meta.get("apk_sha256") or ""),
+            "build_type": str(meta.get("apk_build_type") or ""),
+            "build_label": str(meta.get("apk_build_label") or ""),
+            "download_path": "/app.apk",
+        }
+
+    def check_and_publish_apk_update(self, *, force: bool = False) -> dict[str, Any]:
+        snap = self.apk_snapshot()
+        sig = (snap["version_code"], snap["sha256"]) if snap["available"] else None
+        changed = sig is not None and (force or (self._last_apk_sig is not None and sig != self._last_apk_sig))
+        if sig is not None:
+            self._last_apk_sig = sig
+        if changed:
+            self.bus.publish("apk.updated", **snap)
+        return {"published": changed, **snap}
+
     async def refresh_caches_once(self) -> None:
         launcher_stat, wake_list, tunnel_info = await asyncio.gather(
             self.launcher.status(),
@@ -245,6 +284,7 @@ class PilotAppState:
         self._cached_launcher = launcher_stat
         self._cached_wake_apps = wake_list
         self._cached_tunnel = tunnel_info
+        await asyncio.to_thread(self.check_and_publish_apk_update)
 
     async def start_status_cache(self) -> None:
         async def _loop() -> None:

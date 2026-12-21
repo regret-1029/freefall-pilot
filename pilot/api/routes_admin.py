@@ -57,6 +57,23 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             filename="freefall-pilot.apk",
         )
 
+    @app.post("/api/v1/apk/notify")
+    async def notify_apk_update(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="APK update broadcast is loopback-only")
+        res = await asyncio.to_thread(state.check_and_publish_apk_update, force=True)
+        if not res.get("available"):
+            raise HTTPException(status_code=404, detail="当前未检测到可推送的 APK 文件")
+        state.ledger.audit(
+            actor="local-pc",
+            action="apk_push_notify",
+            target=f"v{res.get('version')} ({res.get('version_code')})",
+            risk="low",
+            outcome="ok",
+            source_ip=_client_ip(request),
+        )
+        return {"ok": True, **res}
+
     @app.get("/pair", response_class=HTMLResponse)
     async def pair_page(request: Request) -> Response:
         if not _is_loopback_request(request):

@@ -40,8 +40,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.freefall.pilot.data.ApkUpdateInfo
+import java.io.File
 
 private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
     is ComponentActivity -> this
@@ -64,10 +67,47 @@ fun PilotAppRoot(vm: PilotViewModel) {
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         vm.onPhoneSpeechRecognized(spoken)
     }
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
+            vm.retryPendingInstall()
+        } else {
+            vm.showToast("尚未开启「允许安装此来源应用」，可再次点更新开启")
+        }
+    }
     LaunchedEffect(state.isPaired) {
         if (state.isPaired && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    LaunchedEffect(state.updateInstallTick) {
+        if (state.updateInstallTick <= 0) return@LaunchedEffect
+        val path = state.updateReadyApkPath ?: return@LaunchedEffect
+        val apkFile = File(path)
+        if (!apkFile.exists()) {
+            vm.showToast("安装包缓存已失效，请重新点更新")
+            return@LaunchedEffect
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            vm.showToast("请先开启「允许安装此来源应用」，返回后将自动弹出更新")
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { unknownSourcesLauncher.launch(permIntent) }.onFailure {
+                vm.showToast("无法打开安装权限设置，请在系统设置中允许掌舵安装应用")
+            }
+            return@LaunchedEffect
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+        }.onFailure {
+            vm.showToast("拉起系统安装界面失败：${it.message}")
+        }
     }
     LaunchedEffect(state.phoneVoiceFallbackTick) {
         if (state.phoneVoiceFallbackTick <= 0) return@LaunchedEffect
@@ -248,6 +288,16 @@ private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
                 if (showHeader) {
                     Header(onHistory = { open(Sheet.History) }, onSettings = { open(Sheet.Settings) }, onStop = ::emergency)
                 }
+                val upd = state.availableUpdate
+                if (upd != null && (state.updateDownloading || upd.versionCode != state.dismissedUpdateCode)) {
+                    OtaUpdateBanner(
+                        update = upd,
+                        downloading = state.updateDownloading,
+                        progress = state.updateProgress,
+                        onUpdate = vm::startApkUpdate,
+                        onDismiss = vm::dismissUpdateBanner,
+                    )
+                }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     if (horizontal) {
                         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -304,6 +354,8 @@ private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
                         Uri.parse("package:${context.packageName}")))
                 }.onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
             },
+            onCheckUpdate = vm::checkForUpdatesManual,
+            onStartUpdate = { close(); vm.startApkUpdate() },
             onUnpair = { close(); vm.unpair() },
         )
         null -> Unit
@@ -319,6 +371,66 @@ private fun Header(onHistory: () -> Unit, onSettings: () -> Unit, onStop: () -> 
         IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "设置", Modifier.size(22.dp)) }
         Spacer(Modifier.width(6.dp))
         StopButton(onStop)
+    }
+}
+
+@Composable
+private fun OtaUpdateBanner(
+    update: ApkUpdateInfo,
+    downloading: Boolean,
+    progress: Int,
+    onUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cs.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(20.dp), tint = cs.secondary)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (downloading) "正在下载新版本 v${update.version}（$progress%）"
+                        else "发现新版本 v${update.version}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (downloading) "下载完成后自动校验并弹出系统更新"
+                        else "${String.format("%.1f", update.sizeMb)} MB · 一键覆盖更新（保留配对）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSecondaryContainer.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!downloading) {
+                    Button(
+                        onClick = onUpdate,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Text("一键更新", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "稍后提醒", Modifier.size(16.dp), tint = cs.onSecondaryContainer)
+                    }
+                }
+            }
+            if (downloading) {
+                LinearProgressIndicator(
+                    progress = { (progress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                    color = cs.secondary,
+                )
+            }
+        }
     }
 }
 

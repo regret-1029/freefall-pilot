@@ -397,4 +397,36 @@ class PilotApiTest {
         assertEquals("/api/v1/tasks/5/acknowledge", req.path)
         assertEquals("verified", JSONObject(req.body.readUtf8()).getString("resolution"))
     }
+
+    @Test
+    fun downloadApk_verifiesSha256AndRejectsTamperedPayload() = runTest {
+        val payload = "PK\u0003\u0004FAKE_OTA_APK_BYTES".repeat(64).toByteArray()
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload)
+            .joinToString("") { "%02x".format(it) }
+        val tmpDir = java.nio.file.Files.createTempDirectory("ffp_ota_test").toFile()
+        try {
+            // 1. Valid SHA-256 succeeds and writes exact file
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(payload)))
+            val okTarget = java.io.File(tmpDir, "ok.apk")
+            var maxPct = 0
+            val okRes = api.downloadApk(okTarget, "/app.apk", expectedSha256 = sha) { pct ->
+                if (pct > maxPct) maxPct = pct
+            }
+            assertTrue(okRes.ok)
+            assertEquals(100, maxPct)
+            assertTrue(okTarget.exists())
+            assertEquals(payload.size.toLong(), okTarget.length())
+
+            // 2. Tampered SHA-256 fails and does not leave target file behind
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(payload)))
+            val badTarget = java.io.File(tmpDir, "bad.apk")
+            val badRes = api.downloadApk(badTarget, "/app.apk", expectedSha256 = "0".repeat(64))
+            assertFalse(badRes.ok)
+            assertTrue(badRes.message.contains("SHA-256"))
+            assertFalse(badTarget.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

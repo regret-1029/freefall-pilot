@@ -7,7 +7,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.freefall.pilot.BuildConfig
 import com.freefall.pilot.audio.VoiceRecorder
+import com.freefall.pilot.data.ApkUpdateInfo
 import com.freefall.pilot.data.DesktopWindow
 import com.freefall.pilot.data.PilotStatus
 import com.freefall.pilot.data.PilotStore
@@ -29,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -85,6 +88,12 @@ data class PilotUiState(
     val pairingError: String? = null,
     val activeSinceSec: Long? = null,
     val nowSec: Long = System.currentTimeMillis() / 1000,
+    val availableUpdate: ApkUpdateInfo? = null,
+    val dismissedUpdateCode: Int = 0,
+    val updateDownloading: Boolean = false,
+    val updateProgress: Int = 0,
+    val updateReadyApkPath: String? = null,
+    val updateInstallTick: Int = 0,
 ) {
     val replyTargetId: Int? get() = replyTargetTask?.localId
 }
@@ -502,6 +511,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
                     activeSinceSec = if (hasActive) (it.activeSinceSec ?: now) else null,
                     nowSec = now,
+                    availableUpdate = st?.apk?.takeIf { apk ->
+                        apk.available && apk.versionCode > BuildConfig.VERSION_CODE
+                    },
                 )
             }
         }
@@ -1080,6 +1092,74 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             }
             refreshAll()
         }
+    }
+
+    // -- In-App OTA Self-Update (SHA-256 Verified + FileProvider) -----------
+
+    fun dismissUpdateBanner() {
+        val code = _ui.value.availableUpdate?.versionCode ?: return
+        _ui.update { it.copy(dismissedUpdateCode = code) }
+    }
+
+    fun checkForUpdatesManual() {
+        viewModelScope.launch {
+            val stRes = api.getStatus()
+            val apk = stRes.data?.apk
+            if (!stRes.ok || apk == null || !apk.available) {
+                showToast(if (!stRes.ok) "检查更新失败：${stRes.message}" else "电脑端当前未提供安装包")
+                return@launch
+            }
+            if (apk.versionCode > BuildConfig.VERSION_CODE) {
+                _ui.update { it.copy(availableUpdate = apk, dismissedUpdateCode = 0) }
+                showToast("发现新版本 v${apk.version}，点击「一键更新」即可升级")
+            } else {
+                _ui.update { it.copy(availableUpdate = null) }
+                showToast("已是最新版本 v${BuildConfig.VERSION_NAME}")
+            }
+        }
+    }
+
+    fun startApkUpdate() {
+        val apk = _ui.value.availableUpdate ?: _ui.value.status?.apk?.takeIf {
+            it.available && it.versionCode > BuildConfig.VERSION_CODE
+        }
+        if (apk == null) {
+            showToast("当前已是最新版本")
+            return
+        }
+        if (_ui.value.updateDownloading) return
+        _ui.update { it.copy(updateDownloading = true, updateProgress = 0) }
+        viewModelScope.launch {
+            val dir = File(getApplication<Application>().cacheDir, "updates")
+            val target = File(dir, "freefall-pilot-${apk.versionCode}.apk")
+            val res = api.downloadApk(
+                targetFile = target,
+                downloadPath = apk.downloadPath,
+                expectedSha256 = apk.sha256,
+                onProgress = { pct ->
+                    _ui.update { it.copy(updateProgress = pct) }
+                },
+            )
+            if (res.ok && res.data != null) {
+                _ui.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateProgress = 100,
+                        updateReadyApkPath = res.data.absolutePath,
+                        updateInstallTick = it.updateInstallTick + 1,
+                    )
+                }
+            } else {
+                _ui.update { it.copy(updateDownloading = false, updateProgress = 0) }
+                showToast(res.message.ifBlank { "更新包下载失败" })
+            }
+        }
+    }
+
+    fun retryPendingInstall() {
+        val path = _ui.value.updateReadyApkPath ?: return
+        if (!File(path).exists()) return
+        _ui.update { it.copy(updateInstallTick = it.updateInstallTick + 1) }
     }
 
     fun emergencyStop() {

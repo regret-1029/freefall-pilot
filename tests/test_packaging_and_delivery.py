@@ -30,13 +30,13 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.4.6"
+    assert m_py and m_py.group(1) == __version__ == "0.4.7"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert f'versionName = "{__version__}"' in gradle
     m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-    assert m_vc and int(m_vc.group(1)) >= 12
+    assert m_vc and int(m_vc.group(1)) >= 13
 
     # Default config & example config must not leak author-specific paths
     assert PilotConfig().agent_workdir == ""
@@ -128,6 +128,25 @@ def test_d2_apk_provenance_get_head_and_web_fallback(tmp_path: Path, monkeypatch
         assert h.status_code == 200 and g.status_code == 200
         assert int(h.headers["content-length"]) == len(payload)
         assert g.content == payload
+
+        # Case 2b: OTA metadata in /api/v1/status & loopback-only /api/v1/apk/notify broadcast
+        sidecar = tmp_path / "freefall-pilot.apk.json"
+        sidecar.write_text(
+            json.dumps({"version": "9.9.9", "version_code": 99, "build_type": "debug"}),
+            encoding="utf-8",
+        )
+        inv = client.post("/api/v1/invites").json()["invite"]
+        tok = client.post("/api/v1/pair", json={"invite": inv, "device_name": "ota-phone", "client": "android"}).json()["token"]
+        st_apk = client.get("/api/v1/status", headers={"X-Pilot-Token": tok}).json()["apk"]
+        assert st_apk["available"] is True
+        assert st_apk["version"] == "9.9.9"
+        assert st_apk["version_code"] == 99
+        assert st_apk["sha256"] == expected_sha
+        assert client.post("/api/v1/apk/notify", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 403
+        notify_res = client.post("/api/v1/apk/notify")
+        assert notify_res.status_code == 200
+        assert notify_res.json()["published"] is True
+        assert notify_res.json()["version_code"] == 99
 
         # Case 3: /api/v1/workdir is loopback-only and persists valid directories
         wd = tmp_path / "codex_project"

@@ -21,9 +21,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class ApiResult<T>(
@@ -166,6 +169,18 @@ class PilotApi(
                 val agents = parseAgents(obj.optJSONArray("agents"))
                 val wakeApps = parseWakeApps(obj.optJSONArray("wake_apps"))
                 val confirms = parseConfirms(obj.optJSONArray("pending_confirms"))
+                val apkObj = obj.optJSONObject("apk")
+                val apkInfo = if (apkObj != null) {
+                    ApkUpdateInfo(
+                        available = apkObj.optBoolean("available", false),
+                        version = apkObj.optString("version", ""),
+                        versionCode = apkObj.optInt("version_code", 0),
+                        sizeMb = apkObj.optDouble("size_mb", 0.0),
+                        sha256 = apkObj.optString("sha256", ""),
+                        buildLabel = apkObj.optString("build_label", ""),
+                        downloadPath = apkObj.optString("download_path", "/app.apk").ifBlank { "/app.apk" },
+                    )
+                } else null
                 val pcName = obj.optString("device_name", store.deviceName)
                 store.deviceName = pcName
                 ApiResult(
@@ -181,6 +196,7 @@ class PilotApi(
                         agents = agents,
                         wakeApps = wakeApps,
                         pendingConfirms = confirms,
+                        apk = apkInfo,
                     ),
                 )
             }
@@ -548,6 +564,71 @@ class PilotApi(
                 }
             }
         }.getOrElse { ApiResult(false, 0, message = "语音上传失败：${it.message}") }
+    }
+
+    suspend fun downloadApk(
+        targetFile: File,
+        downloadPath: String = "/app.apk",
+        expectedSha256: String? = null,
+        onProgress: (Int) -> Unit = {},
+    ): ApiResult<File> = withContext(Dispatchers.IO) {
+        val cleanPath = if (downloadPath.startsWith("/")) downloadPath else "/$downloadPath"
+        val dlClient = client.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        runCatching {
+            targetFile.parentFile?.mkdirs()
+            if (tmpFile.exists()) tmpFile.delete()
+            val req = reqBuilder(cleanPath).get().build()
+            dlClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext ApiResult(false, resp.code, message = "下载安装包失败 (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: return@withContext ApiResult(false, resp.code, message = "安装包响应为空")
+                val total = body.contentLength()
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(32 * 1024)
+                var copied = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            output.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            copied += n
+                            if (total > 0) {
+                                val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                val exp = expectedSha256?.trim()?.lowercase().orEmpty()
+                if (exp.isNotBlank() && actualSha != exp) {
+                    tmpFile.delete()
+                    return@withContext ApiResult(false, resp.code, message = "安装包 SHA-256 校验失败，已取消安装，请重试")
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                onProgress(100)
+                ApiResult(true, resp.code, data = targetFile, message = "新版本已下载完成")
+            }
+        }.getOrElse {
+            runCatching { tmpFile.delete() }
+            ApiResult(false, 0, message = "下载更新失败：${it.message}")
+        }
     }
 
     suspend fun fetchSnapshot(): Bitmap? = withContext(Dispatchers.IO) {

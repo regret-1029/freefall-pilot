@@ -2,6 +2,13 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.7] — 2026-12-21 (In-App OTA Push Self-Update)
+
+- **Backend APK Auto-Broadcast**: Cached APK metadata (`mtime + size`) exposed in `/api/v1/status` (`apk` object), automatic `apk.updated` SSE broadcast whenever a newer APK is written to `dist/freefall-pilot.apk`, plus loopback-only `POST /api/v1/apk/notify` for instant push triggers.
+- **Android One-Tap OTA Self-Update**:
+  - `PilotForegroundService` listens for `apk.updated` SSE events and posts a high-priority update notification when `version_code > BuildConfig.VERSION_CODE`.
+  - In-app top `OtaUpdateBanner` + Settings "检查应用更新 / 立即更新" downloads `/app.apk` with live progress, verifies exact **SHA-256**, guides API 26+ `REQUEST_INSTALL_PACKAGES` permission once, and opens the native Android package installer via `FileProvider` (preserving pairing state).
+
 ## [0.4.6] — 2026-12-21 (Crisp 4:4:4 HD/Ultra Stream, Everywhere Voice Control & Landscape Fullscreen)
 
 ### Video Quality & True Immersive Landscape Fullscreen
