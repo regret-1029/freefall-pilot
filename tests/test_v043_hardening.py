@@ -181,6 +181,13 @@ def test_v043_4_freefall_confirm_atomic_single_winner_and_generation_guard(tmp_p
         pilot.brain._ws = MagicMock()
         pilot.brain._ws.send = AsyncMock(return_value=None)
 
+        def _confirm_replies() -> list[str]:
+            return [
+                str(call.args[0])
+                for call in pilot.brain._ws.send.await_args_list
+                if call.args and isinstance(call.args[0], str) and '"confirm.reply"' in call.args[0]
+            ]
+
         # 1) Create a Freefall confirm at generation G, then trip & resume (advancing generation to G+2)
         gen_before = pilot.stop_gate.generation
         pilot.ledger.create_confirm(
@@ -195,7 +202,7 @@ def test_v043_4_freefall_confirm_atomic_single_winner_and_generation_guard(tmp_p
         pilot.stop_gate.resume()
         r_stale = client.post("/api/v1/confirm/ff_stale_gen", json={"approved": True})
         assert r_stale.status_code == 409, f"Stale-generation Freefall confirm was approved! {r_stale.status_code}: {r_stale.text}"
-        assert pilot.brain._ws.send.await_count == 0
+        assert len(_confirm_replies()) == 0
 
         # 2) Concurrent dual approval on a fresh Freefall confirm sends confirm.reply AT MOST ONCE!
         gen_now = pilot.stop_gate.generation
@@ -215,7 +222,7 @@ def test_v043_4_freefall_confirm_atomic_single_winner_and_generation_guard(tmp_p
             codes = sorted([f1.result(timeout=5), f2.result(timeout=5)])
 
         assert codes == [200, 409], f"Freefall confirm dual approval race! codes={codes}"
-        assert pilot.brain._ws.send.await_count == 1
+        assert len(_confirm_replies()) == 1
 
 
 @pytest.mark.asyncio

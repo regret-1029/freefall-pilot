@@ -29,7 +29,16 @@ from ..tunnel import TunnelManager
 from ..wake import WakeManager
 from ..win_input import CommandExecutor
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+def _resolve_web_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cand = Path(meipass) / "pilot" / "web"
+        if cand.exists():
+            return cand
+    return Path(__file__).resolve().parent.parent / "web"
+
+
+WEB_DIR = _resolve_web_dir()
 DEFAULT_APK_PATH = Path(__file__).resolve().parent.parent.parent / "dist" / "freefall-pilot.apk"
 COOKIE_NAME = "pilot_session"
 
@@ -42,6 +51,10 @@ def _resolve_apk_path(data_dir: Path | None = None) -> Path | None:
     if env_p:
         candidates.append(Path(env_p))
     candidates.append(apk_path)
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "freefall-pilot.apk")
+        candidates.append(exe_dir / "dist" / "freefall-pilot.apk")
     if data_dir is not None:
         candidates.append(data_dir / "freefall-pilot.apk")
     for p in candidates:

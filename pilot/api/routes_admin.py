@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from .. import __version__
 from ..config import save_config
 from ..security import hash_pin
-from .schemas import PairRequest, SetPinRequest, TunnelActionRequest
+from .schemas import PairRequest, SetPinRequest, SetWorkdirRequest, TunnelActionRequest
 from .state import (
     COOKIE_NAME,
     WEB_DIR,
@@ -135,6 +135,25 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
         save_config(state.cfg, state.config_path)
         state.ledger.audit(actor="local-pc", action="set_pin", target="pin", risk="high", outcome="ok")
         return {"ok": True, "pin_configured": True}
+
+    @app.post("/api/v1/workdir")
+    async def set_workdir(req: SetWorkdirRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="Workdir can only be set locally on the PC")
+        cleaned = req.workdir.strip().strip('"').strip("'")
+        if not cleaned:
+            state.cfg.agent_workdir = ""
+            save_config(state.cfg, state.config_path)
+            state.ledger.audit(actor="local-pc", action="set_workdir", target="(cleared)", risk="medium", outcome="ok")
+            return {"ok": True, "agent_workdir": "", "agent_workdir_valid": False}
+        p = Path(cleaned).expanduser()
+        if not p.exists() or not p.is_dir():
+            raise HTTPException(status_code=400, detail=f"目录不存在：{p}")
+        resolved = str(p.resolve())
+        state.cfg.agent_workdir = resolved
+        save_config(state.cfg, state.config_path)
+        state.ledger.audit(actor="local-pc", action="set_workdir", target=resolved, risk="medium", outcome="ok")
+        return {"ok": True, "agent_workdir": resolved, "agent_workdir_valid": True}
 
     @app.get("/api/v1/local-info")
     async def local_info(request: Request) -> dict[str, Any]:

@@ -71,6 +71,11 @@
         <button id="pinBtn" class="tool-chip active">保存 PIN</button>
         <span id="pinState" style="font-size:12px;color:var(--muted);"></span>
       </div>
+      <div class="row" style="margin-top:10px;">
+        <input id="workdirInput" type="text" class="composer-input" style="max-width:340px;" placeholder="可选：Codex 允许访问的项目目录路径" />
+        <button id="workdirBtn" class="tool-chip">保存工作目录</button>
+        <span id="workdirState" style="font-size:12px;color:var(--muted);"></span>
+      </div>
     </div>
 
     <div class="card">
@@ -104,6 +109,10 @@
       const cf = t.url ? `Cloudflare HTTPS: ${t.url}（公网模式下高风险命令默认禁用）` : `Cloudflare 穿透未开启（${t.cloudflared_available ? "cloudflared 已就绪" : "未找到 cloudflared"}）`;
       $("tunnelInfo").innerHTML = `局域网：<code>${lan || "仅本机"}</code><br/>${ts}<br/>${cf}`;
       $("pinState").textContent = d.pin_configured ? "已配置 PIN" : "尚未设置 PIN（强烈建议设置）";
+      if (d.agent_workdir && !$("workdirInput").value) {
+        $("workdirInput").value = d.agent_workdir;
+      }
+      $("workdirState").textContent = d.agent_workdir_valid ? "工作目录有效" : "未配置（仅使用控屏/触控板/WASD 可留空）";
 
       if (d.apk_available) {
         const base = t.url || ((t.lan_ips && t.lan_ips.length) ? `http://${t.lan_ips[0]}:${d.port}` : `http://127.0.0.1:${d.port}`);
@@ -169,6 +178,13 @@
       const d = await r.json();
       $("pinState").textContent = r.ok ? "PIN 已保存" : (d.detail || "保存失败");
       $("pinInput").value = "";
+    };
+    $("workdirBtn").onclick = async () => {
+      const workdir = $("workdirInput").value.trim();
+      const r = await fetch("/api/v1/workdir", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workdir }) });
+      const d = await r.json();
+      $("workdirState").textContent = r.ok ? (d.agent_workdir_valid ? "已保存工作目录" : "已清空工作目录") : (d.detail || "保存失败");
+      if (r.ok) loadInfo();
     };
 
     loadInfo().then(genInvite);

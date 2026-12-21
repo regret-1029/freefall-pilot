@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Run unit tests and assemble APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/freefall-pilot.apk
+          SHA=$(sha256sum release-apk/freefall-pilot.apk | awk '{print $1}')
+          SIZE=$(stat -c%s release-apk/freefall-pilot.apk)
+          VER=$(python3 -c "import re; print(re.search(r'version\s*=\s*\"([^\"]+)\"', open('pyproject.toml').read()).group(1))")
+          CODE=$(python3 -c "import re; print(re.search(r'versionCode\s*=\s*(\d+)', open('android/app/build.gradle.kts').read()).group(1))")
+          cat > release-apk/freefall-pilot.apk.json <<EOF
+          {
+            "version_name": "$VER",
+            "version_code": $CODE,
+            "build_type": "debug",
+            "build_label": "debug 内测包（调试签名，非正式发布签名）",
+            "sha256": "$SHA",
+            "size_bytes": $SIZE
+          }
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-apk/
+
+  build-windows-portable:
+    name: Build Windows Portable ZIP & Wheel
+    needs: build-android
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist
+
+      - name: Install dependencies & PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip build pyinstaller pystray
+          pip install -e ".[dev]"
+
+      - name: Run isolated pytest suite
+        shell: pwsh
+        run: |
+          python -B -m pytest -q -p no:cacheprovider -k "not real_windows and not real_freefall and not live_codex"
+
+      - name: Build Windows portable ZIP and wheel
+        shell: pwsh
+        run: |
+          .\scripts\build_portable_zip.ps1
+
+      - name: Compute SHA256SUMS
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist\* -File | Where-Object { $_.Extension -in ".zip",".whl",".apk" }
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllLines("dist\SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding $false))
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/FreefallPilot-*.zip
+            dist/freefall_pilot-*.whl
+            dist/freefall-pilot.apk
+            dist/freefall-pilot.apk.json
+            dist/SHA256SUMS.txt

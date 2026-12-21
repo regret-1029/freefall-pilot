@@ -128,3 +128,26 @@ def test_d2_apk_provenance_get_head_and_web_fallback(tmp_path: Path, monkeypatch
         assert h.status_code == 200 and g.status_code == 200
         assert int(h.headers["content-length"]) == len(payload)
         assert g.content == payload
+
+        # Case 3: /api/v1/workdir is loopback-only and persists valid directories
+        wd = tmp_path / "codex_project"
+        wd.mkdir()
+        assert client.post(
+            "/api/v1/workdir",
+            json={"workdir": str(wd)},
+            headers={"X-Forwarded-For": "203.0.113.9"},
+        ).status_code == 403
+        r_wd = client.post("/api/v1/workdir", json={"workdir": str(wd)})
+        assert r_wd.status_code == 200
+        assert r_wd.json()["agent_workdir_valid"] is True
+        assert client.get("/api/v1/local-info").json()["agent_workdir_valid"] is True
+
+
+def test_tray_icon_generation(tmp_path: Path) -> None:
+    from pilot.tray import create_tray_image, export_ico
+
+    img = create_tray_image(64)
+    assert img.size == (64, 64) and img.mode == "RGBA"
+    ico = tmp_path / "app.ico"
+    export_ico(ico)
+    assert ico.exists() and ico.stat().st_size > 100

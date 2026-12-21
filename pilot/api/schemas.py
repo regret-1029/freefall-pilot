@@ -80,3 +80,7 @@ class TunnelActionRequest(BaseModel):
 
 class SetPinRequest(BaseModel):
     pin: str
+
+
+class SetWorkdirRequest(BaseModel):
+    workdir: str
