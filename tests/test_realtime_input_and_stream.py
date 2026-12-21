@@ -198,6 +198,18 @@ def test_builtin_voice_commands_and_stream_quality_presets(tmp_path: Path) -> No
         assert r3.status_code == 200 and r3.json()["ok"] is True
         inj.click_here.assert_called_once_with("left", 1)
 
+        # "打开浏览器" uses ShellExecute/startfile (never crashes with WinError 2 on msedge.exe)
+        with patch("pilot.desktop_actions.os.startfile", create=True) as mock_startfile:
+            r_browser = client.post("/api/v1/commands", json={"text": "打开浏览器"}, headers=hdrs)
+            assert r_browser.status_code == 200 and r_browser.json()["ok"] is True
+            mock_startfile.assert_called_once_with("msedge.exe")
+
+        # UIPI elevated target window returns actionable 403 explanation instead of silent drop
+        with patch("pilot.api.routes_remote.foreground_uipi_blocked", return_value=(True, "贝锐蒲公英")):
+            r_uipi = client.post("/api/v1/input", json={"action": "click", "nx": 0.5, "ny": 0.5}, headers=hdrs)
+            assert r_uipi.status_code == 403
+            assert "管理员权限" in r_uipi.json()["detail"]
+
         # E-Stop blocks built-in voice commands (423)
         pilot.stop_gate.trip()
         assert client.post("/api/v1/commands", json={"text": "静音"}, headers=hdrs).status_code == 423

@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from ..stop_gate import ControlLockedError
 from ..wake import set_clipboard_text as _default_set_clipboard_text
+from ..win32_screen import foreground_uipi_blocked, get_cursor_pos
 from ..win_input import (
     get_primary_display_geometry,
     list_visible_windows,
@@ -158,14 +159,25 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             if not ok_run:
                 raise HTTPException(status_code=423, detail="操作已被急停拦截")
 
+        async def _check_uipi(pt: tuple[float, float] | None = None) -> None:
+            blocked, title = await asyncio.to_thread(foreground_uipi_blocked, pt)
+            if blocked:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"目标窗口「{title}」是管理员权限，Windows 拦截了普通权限点按；请点其他普通窗口/桌面，或以管理员身份运行掌舵",
+                )
+
         if act == "click":
             x, y = _xy()
+            await _check_uipi((x, y))
             await _commit(inj.click, x, y, "left", 1)
         elif act == "double":
             x, y = _xy()
+            await _check_uipi((x, y))
             await _commit(inj.click, x, y, "left", 2)
         elif act == "right_click":
             x, y = _xy()
+            await _check_uipi((x, y))
             await _commit(inj.click, x, y, "right", 1)
         elif act == "move":
             x, y = _xy()
@@ -173,11 +185,17 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         elif act == "move_rel":
             await _commit(inj.move_rel, int(req.dx), int(req.dy))
         elif act == "click_here":
+            cur = await asyncio.to_thread(get_cursor_pos)
+            await _check_uipi(cur)
             btn = req.button if req.button in ("left", "right", "middle") else "left"
             await _commit(inj.click_here, btn, 1)
         elif act == "double_here":
+            cur = await asyncio.to_thread(get_cursor_pos)
+            await _check_uipi(cur)
             await _commit(inj.click_here, "left", 2)
         elif act == "right_click_here":
+            cur = await asyncio.to_thread(get_cursor_pos)
+            await _check_uipi(cur)
             await _commit(inj.click_here, "right", 1)
         elif act == "mouse_down_here":
             btn = req.button if req.button in ("left", "right", "middle") else "left"
@@ -193,6 +211,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         elif act == "press":
             if not req.keys:
                 raise HTTPException(status_code=400, detail="keys required")
+            await _check_uipi(None)
             await _commit(inj.press_combo, [k.lower() for k in req.keys])
         elif act == "key_down":
             key_name = (req.key or (req.keys[0] if req.keys else "")).strip().lower()
@@ -217,6 +236,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         elif act == "paste_text":
             if not req.text or len(req.text) > 2000:
                 raise HTTPException(status_code=400, detail="text must be 1..2000 chars")
+            await _check_uipi(None)
             srv_mod = sys.modules.get("pilot.server")
             clip_text_fn = getattr(srv_mod, "set_clipboard_text", _default_set_clipboard_text) if srv_mod else _default_set_clipboard_text
             ok_cp = await asyncio.to_thread(clip_text_fn, req.text)

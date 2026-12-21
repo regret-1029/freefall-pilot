@@ -128,6 +128,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingRelY = AtomicInteger(0)
     private var relFlushJob: Job? = null
     private var inputWs: WebSocket? = null
+    private var inputWsBaseUrl: String = ""
+    private var mjpegBaseUrl: String = ""
     @Volatile
     private var inputWsOpen = false
     private val wasdHoldJobs = ConcurrentHashMap<String, Job>()
@@ -488,6 +490,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val tkRes = api.getTasks(40)
+            val prevBaseUrl = _ui.value.baseUrl
             val prevRemote = _ui.value.usingRemoteLink
             val nowRemote = store.remoteUrl.isNotBlank() &&
                 store.baseUrl == store.remoteUrl &&
@@ -525,6 +528,14 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     },
                 )
             }
+            if (store.baseUrl.isNotBlank() && store.baseUrl != prevBaseUrl) {
+                // Active URL failed over (Wi-Fi <-> 5G Mesh): immediately drop stale input WS & MJPEG sockets!
+                closeInputSocket()
+                ensureInputSocket()
+                if (inForeground && _ui.value.streaming && mjpegBaseUrl != store.baseUrl) {
+                    startMjpegLoop()
+                }
+            }
             if (!prevRemote && nowRemote && _ui.value.streamQuality == "native") {
                 autoDowngradedForRemote = true
                 setStreamQuality("hd", silent = true)
@@ -539,9 +550,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startMjpegLoop() {
         mjpegJob?.cancel()
+        mjpegBaseUrl = store.baseUrl
         mjpegJob = viewModelScope.launch {
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 val q = _ui.value.streamQuality
+                mjpegBaseUrl = store.baseUrl
                 api.streamMjpeg(quality = q) { bmp ->
                     if (isActive && inForeground) {
                         _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
@@ -807,7 +820,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private fun ensureInputSocket() {
         if (!inForeground || !store.isPaired) return
         if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return
-        if (inputWs != null) return
+        if (inputWs != null && inputWsBaseUrl == store.baseUrl) return
+        if (inputWs != null) {
+            closeInputSocket()
+        }
+        inputWsBaseUrl = store.baseUrl
         inputWs = api.openInputWebSocket(
             onOpen = {
                 inputWsOpen = true
@@ -820,6 +837,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             onClosed = {
                 inputWsOpen = false
                 inputWs = null
+                inputWsBaseUrl = ""
                 _ui.update { it.copy(inputWsConnected = false) }
             },
         )
@@ -829,6 +847,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         val ws = inputWs
         inputWs = null
         inputWsOpen = false
+        inputWsBaseUrl = ""
         if (ws != null) {
             runCatching { ws.send("""{"a":"release_all"}""") }
             runCatching { ws.close(1000, "closed") }

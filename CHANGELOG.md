@@ -2,6 +2,12 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.10] — 2026-12-21 (5G Failover Input WS Reconnect, Browser Voice Launch & UIPI Diagnostics)
+
+- **Instant Input WS & MJPEG Reconnect on Failover (`PilotViewModel.kt`)**: Tracks active `inputWsBaseUrl` & `mjpegBaseUrl` and immediately tears down and reopens the real-time Trackpad/WASD WebSocket and MJPEG stream whenever `store.baseUrl` switches between LAN Wi-Fi and 5G Mesh VPN (`Oray/Tailscale`).
+- **Fixed Voice/Quick "打开浏览器 / Edge / Chrome" Crash (`pilot/desktop_actions.py`)**: Replaced `subprocess.Popen(["msedge.exe"])` (which threw `WinError 2` since browsers live in Windows `App Paths`, not `%PATH%`) with `os.startfile()` + default-browser fallback + safe `OSError` handling.
+- **Point-Level Windows UIPI Elevation Detection (`pilot/win32_screen.py`, `pilot/api/routes_remote.py`)**: Detects when the user clicks or types into an elevated Administrator window (such as 贝锐蒲公英 UI or Task Manager) while Pilot is non-elevated, returning a clear Chinese explanation instead of silently swallowing input.
+
 ## [0.4.9] — 2026-12-21 (Mesh VPN Remote Access, Auto Dual-URL Sync & Friendly Diagnostics)
 
 - **Smart Network Classification (`pilot/tunnel.py`)**: Separates real physical LAN adapters (with default gateway) from mesh VPN adapters (**Tailscale / 蒲公英 Oray / EasyTier / ZeroTier / WireGuard**), filters out proxy TUN (`Clash`/`cfw`/`198.18.0.0/15`) and VirtualBox host-only (`192.168.56.*`) adapters, and outputs directly reachable `http://<vpn_ip>:8790` endpoints instead of broken port-443 `https://*.ts.net`.

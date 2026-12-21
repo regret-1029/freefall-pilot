@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import io
+import os
 import struct
 import sys
 import threading
@@ -203,6 +204,63 @@ def get_cursor_pos() -> tuple[int, int] | None:
     if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
         return int(pt.x), int(pt.y)
     return None
+
+
+def _hwnd_uipi_blocked(hwnd: int) -> tuple[bool, str]:
+    if sys.platform != "win32" or not hwnd:
+        return False, ""
+    try:
+        if bool(ctypes.windll.shell32.IsUserAnAdmin()):
+            return False, ""
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        a = ctypes.windll.advapi32
+        root = u.GetAncestor(wintypes.HWND(hwnd), 2) or hwnd  # GA_ROOT
+        pid = wintypes.DWORD(0)
+        u.GetWindowThreadProcessId(wintypes.HWND(root), ctypes.byref(pid))
+        if not pid.value or pid.value == os.getpid():
+            return False, ""
+        length = u.GetWindowTextLengthW(wintypes.HWND(root))
+        title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(min(length + 1, 128))
+            u.GetWindowTextW(wintypes.HWND(root), buf, len(buf))
+            title = buf.value.strip()
+        hproc = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not hproc:
+            return True, title or "管理员窗口"
+        try:
+            htok = wintypes.HANDLE()
+            if not a.OpenProcessToken(hproc, 0x0008, ctypes.byref(htok)):  # TOKEN_QUERY
+                return True, title or "管理员窗口"
+            try:
+                elev = wintypes.DWORD(0)
+                ret = wintypes.DWORD(0)
+                if a.GetTokenInformation(htok, 20, ctypes.byref(elev), 4, ctypes.byref(ret)):  # TokenElevation
+                    return bool(elev.value), title or "管理员窗口"
+            finally:
+                k.CloseHandle(htok)
+        finally:
+            k.CloseHandle(hproc)
+    except Exception:
+        pass
+    return False, ""
+
+
+def foreground_uipi_blocked(point: tuple[float, float] | None = None) -> tuple[bool, str]:
+    """Detect whether the target point window (or foreground window) is elevated above this process."""
+    if sys.platform != "win32":
+        return False, ""
+    try:
+        u = ctypes.windll.user32
+        if point is not None:
+            pt = wintypes.POINT(int(round(point[0])), int(round(point[1])))
+            hwnd = int(u.WindowFromPoint(pt) or 0)
+            if hwnd:
+                return _hwnd_uipi_blocked(hwnd)
+        return _hwnd_uipi_blocked(int(u.GetForegroundWindow() or 0))
+    except Exception:
+        return False, ""
 
 
 def _get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:

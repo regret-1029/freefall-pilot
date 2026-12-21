@@ -220,6 +220,29 @@ def detect_instant_desktop_action(
     return None
 
 
+def _launch_windows_app(cmd: list[str], *, fallback_url: str | None = None) -> None:
+    """Launch a Windows executable cleanly using ShellExecuteW (`os.startfile`) to resolve App Paths."""
+    if not cmd:
+        return
+    if sys.platform != "win32":
+        subprocess.Popen(cmd, close_fds=True)
+        return
+    if len(cmd) == 1:
+        try:
+            os.startfile(cmd[0])  # type: ignore[attr-defined]
+            return
+        except OSError:
+            pass
+    try:
+        subprocess.Popen(cmd, close_fds=True)
+        return
+    except OSError:
+        if fallback_url:
+            _open_url_in_real_browser(fallback_url)
+            return
+        raise
+
+
 def execute_instant_desktop_action(
     plan: dict[str, Any],
     *,
@@ -233,8 +256,11 @@ def execute_instant_desktop_action(
         if kind in ("browser_url", "browser_search"):
             _open_url_in_real_browser(str(plan["url"]))
         elif kind == "desktop_app":
-            if sys.platform == "win32":
-                subprocess.Popen(list(plan["cmd"]), close_fds=True)
+            cmd = list(plan["cmd"])
+            fallback = "https://www.baidu.com" if any(
+                b in (cmd[0].lower() if cmd else "") for b in ("msedge", "chrome", "firefox")
+            ) else None
+            _launch_windows_app(cmd, fallback_url=fallback)
         elif kind == "indexed_app":
             if sys.platform == "win32":
                 lt = str(plan.get("launch_type") or "exe")
@@ -409,7 +435,10 @@ def execute_builtin_voice_command(
     # 5) Instant open website / desktop app ("打开抖音", "打开记事本", "在B站搜Rust")
     plan = detect_instant_desktop_action(raw, launcher_dir=launcher_dir)
     if plan is not None:
-        committed = execute_instant_desktop_action(plan, stop_gate=stop_gate, generation=generation)
+        try:
+            committed = execute_instant_desktop_action(plan, stop_gate=stop_gate, generation=generation)
+        except OSError as exc:
+            return {"ok": False, "message": f"启动「{plan.get('title') or raw}」失败：{exc}"}
         if not committed:
             return {"ok": False, "message": "已被急停拦截"}
         return {"ok": True, "message": str(plan.get("reply") or f"已打开 {plan.get('title')}")}
