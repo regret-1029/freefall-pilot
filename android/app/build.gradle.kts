@@ -12,9 +12,23 @@ android {
         applicationId = "com.freefall.pilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.4.12"
+        versionCode = 19
+        versionName = "0.4.13"
         buildConfigField("String", "UPDATE_REPO", "\"regret-1029/freefall-pilot\"")
+    }
+
+    // Shared, stable signing key so cloud (GitHub Actions) builds can upgrade locally-built installs.
+    // CI restores it from the FFP_KEYSTORE_B64 secret; local builds fall back to the default debug keystore.
+    val ffpKeystorePath = System.getenv("FFP_KEYSTORE_FILE")?.takeIf { it.isNotBlank() && file(it).exists() }
+    signingConfigs {
+        if (ffpKeystorePath != null) {
+            create("ffpShared") {
+                storeFile = file(ffpKeystorePath)
+                storePassword = System.getenv("FFP_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("FFP_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("FFP_KEY_PASSWORD") ?: "android"
+            }
+        }
     }
 
     buildTypes {
@@ -24,6 +38,9 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            if (ffpKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("ffpShared")
+            }
         }
     }
 

@@ -2,6 +2,10 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.13] - 2026-12-21 (Stable Shared APK Signing for Cloud Releases)
+
+- **Fix: cloud APK could not upgrade existing installs.** The `v0.4.12` GitHub Actions build was signed with a random per-runner debug key, so Android would reject it as a conflicting package on every phone that installed a locally-built APK. `android/app/build.gradle.kts` now honours `FFP_KEYSTORE_FILE` (+ optional password/alias env vars), `release.yml` restores the shared keystore from the `FFP_KEYSTORE_B64` secret, and the release job now **fails closed** if the secret is missing or the signer SHA-256 does not match the existing installs.
+
 ## [0.4.12] — 2026-12-21 (GitHub Releases Cloud OTA for PC & Android with China Mirrors)
 
 - **GitHub Releases Manifest (`latest.json`)**: Updated `.github/workflows/release.yml` and `scripts/build_portable_zip.ps1` to publish `latest.json` with exact SHA-256 digests for both `freefall-pilot.apk` and `FreefallPilot-v*-win64.zip` on `regret-1029/freefall-pilot`.

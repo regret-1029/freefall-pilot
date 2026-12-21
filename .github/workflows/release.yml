@@ -23,11 +23,34 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
+      - name: Restore shared APK signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.FFP_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Missing repository secret FFP_KEYSTORE_B64. Without it the APK would be signed by a random CI key and could NOT upgrade users' existing installs."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ffp.keystore"
+          echo "FFP_KEYSTORE_FILE=$RUNNER_TEMP/ffp.keystore" >> "$GITHUB_ENV"
+
       - name: Run unit tests and assemble APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Verify APK signer matches existing installs
+        env:
+          EXPECTED_CERT_SHA256: a5dcdae4b90626d96b29e1f79d7470fa38c2b689ff66fa13d1079c6b25dd0c84
+        run: |
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          GOT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')
+          echo "APK signer SHA-256: $GOT"
+          if [ "$GOT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signer mismatch (got $GOT, expected $EXPECTED_CERT_SHA256). Refusing to publish an APK that cannot upgrade existing installs."
+            exit 1
+          fi
 
       - name: Prepare APK artifact
         run: |
