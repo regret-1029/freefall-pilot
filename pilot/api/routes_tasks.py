@@ -61,6 +61,7 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             "active_tasks": state.ledger.list_active_pilot_tasks(),
             "pending_confirms": state.ledger.list_pending_confirms(),
             "apk": state.apk_snapshot(),
+            "cloud_update": state.updater.cached_snapshot(),
         }
 
     @app.get("/api/v1/agents")

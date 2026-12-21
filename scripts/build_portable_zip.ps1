@@ -136,6 +136,34 @@ Write-Host "  Path   : $ZipPath"
 Write-Host "  Size   : $ZipSizeMb MB"
 Write-Host "  SHA256 : $ZipHash"
 
+# 4b) Generate dist/latest.json manifest for GitHub Releases cloud OTA
+$ApkFile = Get-Item (Join-Path $DistDir "freefall-pilot.apk") -ErrorAction SilentlyContinue
+$GradleText = Get-Content (Join-Path $RepoRoot "android\app\build.gradle.kts") -Raw
+$VerCodeMatch = [regex]::Match($GradleText, 'versionCode\s*=\s*(\d+)')
+$ApkCode = if ($VerCodeMatch.Success) { [int]$VerCodeMatch.Groups[1].Value } else { 0 }
+$LatestObj = [ordered]@{
+    version      = $Version
+    version_code = $ApkCode
+    tag          = "v$Version"
+    repo         = "regret-1029/freefall-pilot"
+    published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    apk          = if ($ApkFile) {
+        [ordered]@{
+            name       = $ApkFile.Name
+            size_bytes = $ApkFile.Length
+            size_mb    = [Math]::Round($ApkFile.Length / 1MB, 2)
+            sha256     = (Get-FileHash $ApkFile.FullName -Algorithm SHA256).Hash.ToLower()
+        }
+    } else { $null }
+    win_zip      = [ordered]@{
+        name       = (Split-Path -Leaf $ZipPath)
+        size_bytes = (Get-Item $ZipPath).Length
+        size_mb    = $ZipSizeMb
+        sha256     = $ZipHash
+    }
+}
+[System.IO.File]::WriteAllText((Join-Path $DistDir "latest.json"), (($LatestObj | ConvertTo-Json -Depth 4) + "`n"), (New-Object System.Text.UTF8Encoding $false))
+
 # 5) Optionally also build Python wheel into dist/
 if (-not $SkipWheel) {
     $UvCmd = Get-Command uv -ErrorAction SilentlyContinue

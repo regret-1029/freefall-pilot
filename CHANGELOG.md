@@ -2,6 +2,12 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.12] — 2026-12-21 (GitHub Releases Cloud OTA for PC & Android with China Mirrors)
+
+- **GitHub Releases Manifest (`latest.json`)**: Updated `.github/workflows/release.yml` and `scripts/build_portable_zip.ps1` to publish `latest.json` with exact SHA-256 digests for both `freefall-pilot.apk` and `FreefallPilot-v*-win64.zip` on `regret-1029/freefall-pilot`.
+- **PC Cloud Auto-Updater (`pilot/updater.py`, Tray & `/pair`)**: Checks `latest.json` across direct GitHub + China mirror prefixes (`gh-proxy.com`, `ghfast.top`, `mirror.ghproxy.com`) with mandatory SHA-256 verification; automatically caches newer cloud APKs in `<data_dir>/updates/` and broadcasts `apk.updated` over SSE to paired phones; supports one-click verified portable EXE self-update from `/pair` and Windows tray.
+- **Android Independent Cloud OTA (`PilotApi.kt`, `PilotViewModel.kt`)**: Checks both local PC and `regret-1029/freefall-pilot` GitHub Releases (with China mirror failover + mandatory SHA-256 enforcement) so every friend's phone receives updates automatically when new tags are released.
+
 ## [0.4.11] — 2026-12-21 (Sub-0.5s 5G Zero-Bufferbloat WS Stream & 20x Faster Voice Control)
 
 - **Zero-Bufferbloat Binary Screen Stream (`WS /api/v1/screen/ws` + `turbo` 5G preset)**:

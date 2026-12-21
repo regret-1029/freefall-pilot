@@ -74,6 +74,34 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
         )
         return {"ok": True, **res}
 
+    @app.get("/api/v1/updates")
+    async def get_updates_info(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            auth.require_device_or_internal(request)
+        return {"ok": True, "cloud": state.updater.cached_snapshot(), "local_apk": state.apk_snapshot()}
+
+    @app.post("/api/v1/updates/check")
+    async def check_cloud_updates(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            auth.require_device_or_internal(request)
+        res = await state.check_cloud_updates_once(force=True)
+        return {"ok": bool(res.get("ok")), "cloud": res, "local_apk": state.apk_snapshot()}
+
+    @app.post("/api/v1/updates/apply-pc")
+    async def apply_pc_update(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="PC self-update is loopback-only")
+        res = await state.updater.apply_pc_portable_update()
+        if res.get("ok") and res.get("restarting"):
+            async def _exit_soon() -> None:
+                await asyncio.sleep(0.8)
+                import os as _os
+
+                _os._exit(0)
+
+            asyncio.create_task(_exit_soon())
+        return res
+
     @app.get("/pair", response_class=HTMLResponse)
     async def pair_page(request: Request) -> Response:
         if not _is_loopback_request(request):
@@ -196,6 +224,7 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             "tunnel": state.tunnel.info(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
+            "cloud_update": state.updater.cached_snapshot(),
             **apk_meta,
             "devices": state.ledger.list_devices(),
         }

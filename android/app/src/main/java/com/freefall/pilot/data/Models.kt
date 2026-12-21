@@ -83,6 +83,8 @@ data class ApkUpdateInfo(
     val sha256: String = "",
     val buildLabel: String = "",
     val downloadPath: String = "/app.apk",
+    val downloadUrls: List<String> = emptyList(),
+    val source: String = "pc", // pc | github
 )
 
 data class NetworkEndpoints(

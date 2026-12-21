@@ -137,6 +137,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private var attachmentJob: Job? = null
     private var preFullscreenQuality: String = "native"
     private var autoDowngradedForRemote: Boolean = false
+    private var lastCloudCheckMs: Long = 0L
     @Volatile
     private var activeVoicePcDirect: Boolean = false
 
@@ -526,10 +527,24 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
                     activeSinceSec = if (hasActive) (it.activeSinceSec ?: now) else null,
                     nowSec = now,
-                    availableUpdate = st?.apk?.takeIf { apk ->
-                        apk.available && apk.versionCode > BuildConfig.VERSION_CODE
-                    },
+                    availableUpdate = pickNewerUpdate(
+                        st?.apk?.takeIf { apk -> apk.available && apk.versionCode > BuildConfig.VERSION_CODE },
+                        it.availableUpdate?.takeIf { apk -> apk.source == "github" && apk.versionCode > BuildConfig.VERSION_CODE },
+                    ),
                 )
+            }
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastCloudCheckMs > 30 * 60 * 1000L) {
+                lastCloudCheckMs = nowMs
+                viewModelScope.launch {
+                    val cloud = api.checkCloudRelease()
+                    val cApk = cloud.data
+                    if (cloud.ok && cApk != null && cApk.versionCode > BuildConfig.VERSION_CODE) {
+                        _ui.update { cur ->
+                            cur.copy(availableUpdate = pickNewerUpdate(cur.availableUpdate, cApk))
+                        }
+                    }
+                }
             }
             if (store.baseUrl.isNotBlank() && store.baseUrl != prevBaseUrl) {
                 // Active URL failed over (Wi-Fi <-> 5G Mesh): immediately drop stale input WS & MJPEG sockets!
@@ -1141,7 +1156,14 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // -- In-App OTA Self-Update (SHA-256 Verified + FileProvider) -----------
+    // -- In-App OTA Self-Update (PC Local + GitHub Releases Cloud Mirror + SHA-256 Verified) --
+
+    private fun pickNewerUpdate(a: ApkUpdateInfo?, b: ApkUpdateInfo?): ApkUpdateInfo? = when {
+        a == null -> b
+        b == null -> a
+        b.versionCode > a.versionCode -> b
+        else -> a
+    }
 
     fun dismissUpdateBanner() {
         val code = _ui.value.availableUpdate?.versionCode ?: return
@@ -1150,15 +1172,19 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun checkForUpdatesManual() {
         viewModelScope.launch {
+            showToast("正在检查电脑端与 GitHub 云端更新…")
             val stRes = api.getStatus()
-            val apk = stRes.data?.apk
-            if (!stRes.ok || apk == null || !apk.available) {
-                showToast(if (!stRes.ok) "检查更新失败：${stRes.message}" else "电脑端当前未提供安装包")
-                return@launch
-            }
-            if (apk.versionCode > BuildConfig.VERSION_CODE) {
-                _ui.update { it.copy(availableUpdate = apk, dismissedUpdateCode = 0) }
-                showToast("发现新版本 v${apk.version}，点击「一键更新」即可升级")
+            val localApk = stRes.data?.apk?.takeIf { it.available && it.versionCode > BuildConfig.VERSION_CODE }
+            val cloudRes = api.checkCloudRelease()
+            val cloudApk = cloudRes.data?.takeIf { it.available && it.versionCode > BuildConfig.VERSION_CODE }
+            lastCloudCheckMs = System.currentTimeMillis()
+            val best = pickNewerUpdate(localApk, cloudApk)
+            if (best != null) {
+                _ui.update { it.copy(availableUpdate = best, dismissedUpdateCode = 0) }
+                val srcLabel = if (best.source == "github") "云端 GitHub" else "电脑端"
+                showToast("发现${srcLabel}新版本 v${best.version}，点击「一键更新」即可升级")
+            } else if (!stRes.ok && !cloudRes.ok) {
+                showToast("检查更新失败：${cloudRes.message.ifBlank { stRes.message }}")
             } else {
                 _ui.update { it.copy(availableUpdate = null) }
                 showToast("已是最新版本 v${BuildConfig.VERSION_NAME}")
@@ -1183,6 +1209,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 targetFile = target,
                 downloadPath = apk.downloadPath,
                 expectedSha256 = apk.sha256,
+                downloadUrls = apk.downloadUrls,
                 onProgress = { pct ->
                     _ui.update { it.copy(updateProgress = pct) }
                 },

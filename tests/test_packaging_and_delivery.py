@@ -30,13 +30,13 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.4.11"
+    assert m_py and m_py.group(1) == __version__ == "0.4.12"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert f'versionName = "{__version__}"' in gradle
     m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-    assert m_vc and int(m_vc.group(1)) >= 17
+    assert m_vc and int(m_vc.group(1)) >= 18
 
     # Default config & example config must not leak author-specific paths
     assert PilotConfig().agent_workdir == ""
@@ -200,3 +200,72 @@ Wireless LAN adapter WLAN:
     assert "192.168.56.1" not in net["lan_ips"]
     assert net["vpn_ips"] == ["100.88.1.5"]
     assert net["vpn_provider"] == "tailscale"
+
+
+async def test_cloud_updater_latest_json_and_sha256_enforcement(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from pilot.updater import CloudUpdater, build_release_urls, compare_versions
+    from pilot.api.state import _resolve_apk_path
+
+    assert compare_versions("0.4.12", "0.4.11") > 0
+    assert compare_versions("0.4.12", "0.4.9") > 0
+    assert compare_versions("0.4.12", "0.4.12") == 0
+    urls = build_release_urls("regret-1029/freefall-pilot", "latest.json")
+    assert urls[0] == "https://github.com/regret-1029/freefall-pilot/releases/latest/download/latest.json"
+    assert any("gh-proxy.com" in u for u in urls)
+
+    cfg, _ = load_or_create_config(tmp_path / "config.json")
+    cfg.data_dir = str(tmp_path)
+    cfg.update_repo = "regret-1029/freefall-pilot"
+    updater = CloudUpdater(cfg, tmp_path)
+
+    fake_apk_bytes = b"PK\x03\x04CLOUD_OTA_APK" * 128
+    good_sha = hashlib.sha256(fake_apk_bytes).hexdigest()
+    manifest = {
+        "version": "9.9.0",
+        "version_code": 99,
+        "tag": "v9.9.0",
+        "apk": {"name": "freefall-pilot.apk", "size_bytes": len(fake_apk_bytes), "sha256": good_sha},
+        "win_zip": {"name": "FreefallPilot-v9.9.0-win64.zip", "size_bytes": 1000, "sha256": "a" * 64},
+    }
+
+    # Verify _download_verified rejects missing/invalid SHA-256 without hitting network
+    ok_bad, msg_bad = await updater._download_verified(["https://example.invalid/a.apk"], tmp_path / "bad.apk", "")
+    assert ok_bad is False and "SHA-256" in msg_bad
+
+    # Mock check_latest + _download_verified to test cloud APK promotion & _resolve_apk_path precedence
+    async def _fake_check(*, force: bool = False, cache_ttl_s: float = 3600.0):
+        return {
+            "ok": True,
+            "latest_version": "9.9.0",
+            "latest_version_code": 99,
+            "pc_update_available": True,
+            "apk": {
+                "name": "freefall-pilot.apk",
+                "version": "9.9.0",
+                "version_code": 99,
+                "sha256": good_sha,
+                "urls": ["https://mock.local/freefall-pilot.apk"],
+            },
+        }
+
+    async def _fake_dl(urls, dest: Path, exp_sha: str):
+        assert exp_sha == good_sha
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(fake_apk_bytes)
+        return True, urls[0]
+
+    monkeypatch.setattr(updater, "check_latest", _fake_check)
+    monkeypatch.setattr(updater, "_download_verified", _fake_dl)
+
+    sync = await updater.sync_cloud_apk_to_local(local_version_code=18)
+    assert sync["synced"] is True and sync["version_code"] == 99
+
+    # Older bundled APK (code 18) must be overridden by cloud-synced APK (code 99)
+    old_bundled = tmp_path / "bundled.apk"
+    old_bundled.write_bytes(b"OLD")
+    (tmp_path / "bundled.apk.json").write_text(json.dumps({"version_code": 18}), encoding="utf-8")
+    monkeypatch.setattr("pilot.server.APK_PATH", old_bundled)
+    monkeypatch.delenv("PILOT_APK_PATH", raising=False)
+    resolved = _resolve_apk_path(tmp_path)
+    assert resolved is not None and resolved.parent.name == "updates"

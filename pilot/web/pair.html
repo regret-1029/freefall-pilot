@@ -76,6 +76,11 @@
         <button id="workdirBtn" class="tool-chip">保存工作目录</button>
         <span id="workdirState" style="font-size:12px;color:var(--muted);"></span>
       </div>
+      <div class="row" style="margin-top:12px;">
+        <button id="checkCloudBtn" class="tool-chip">检查云端更新 (GitHub)</button>
+        <button id="applyPcBtn" class="tool-chip active" style="display:none;">一键更新电脑端</button>
+        <span id="cloudUpdateState" style="font-size:12px;color:var(--muted);"></span>
+      </div>
     </div>
 
     <div class="card">
@@ -116,6 +121,18 @@
         $("workdirInput").value = d.agent_workdir;
       }
       $("workdirState").textContent = d.agent_workdir_valid ? "工作目录有效" : "未配置（仅使用控屏/触控板/WASD 可留空）";
+      const cu = d.cloud_update;
+      if (cu && cu.ok) {
+        if (cu.pc_update_available) {
+          $("cloudUpdateState").textContent = `发现新版 v${cu.latest_version}（当前 v${d.version}）`;
+          $("applyPcBtn").style.display = "inline-flex";
+        } else {
+          $("cloudUpdateState").textContent = `已是最新云端版 v${cu.latest_version || d.version}`;
+          $("applyPcBtn").style.display = "none";
+        }
+      } else if (cu && cu.repo) {
+        $("cloudUpdateState").textContent = `云端更新源：${cu.repo}`;
+      }
 
       if (d.apk_available) {
         const base = t.url || ((t.lan_ips && t.lan_ips.length) ? `http://${t.lan_ips[0]}:${d.port}` : `http://127.0.0.1:${d.port}`);
@@ -188,6 +205,30 @@
       const d = await r.json();
       $("workdirState").textContent = r.ok ? (d.agent_workdir_valid ? "已保存工作目录" : "已清空工作目录") : (d.detail || "保存失败");
       if (r.ok) loadInfo();
+    };
+    $("checkCloudBtn").onclick = async () => {
+      $("cloudUpdateState").textContent = "正在检查 GitHub Releases（含国内镜像回退）…";
+      const r = await fetch("/api/v1/updates/check", { method: "POST" });
+      const d = await r.json();
+      const cu = d.cloud || {};
+      if (!cu.ok) {
+        $("cloudUpdateState").textContent = cu.error || "暂未获取到云端版本";
+      } else if (cu.pc_update_available) {
+        $("cloudUpdateState").textContent = `发现新版 v${cu.latest_version}（通道：${cu.mirror_used || "direct"}）`;
+        $("applyPcBtn").style.display = "inline-flex";
+      } else if (cu.apk_sync && cu.apk_sync.synced) {
+        $("cloudUpdateState").textContent = `已同步新版手机 APK v${cu.latest_version}，已推送到已配对手机`;
+      } else {
+        $("cloudUpdateState").textContent = `已是最新版本 v${cu.latest_version || d.local_apk?.version || ""}`;
+        $("applyPcBtn").style.display = "none";
+      }
+      loadInfo();
+    };
+    $("applyPcBtn").onclick = async () => {
+      $("cloudUpdateState").textContent = "正在下载并校验 SHA-256，请勿关闭窗口…";
+      const r = await fetch("/api/v1/updates/apply-pc", { method: "POST" });
+      const d = await r.json();
+      $("cloudUpdateState").textContent = d.message || (d.ok ? "正在重启更新…" : "更新失败");
     };
 
     loadInfo().then(genInvite);

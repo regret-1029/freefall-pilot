@@ -3,6 +3,7 @@ package com.freefall.pilot.net
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import com.freefall.pilot.BuildConfig
 import com.freefall.pilot.data.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -693,69 +694,169 @@ class PilotApi(
         }.getOrElse { ApiResult(false, 0, message = "语音上传失败：${it.message}") }
     }
 
+    /** Check GitHub Releases `latest.json` directly with automatic China mirror failover (zero API rate-limit). */
+    suspend fun checkCloudRelease(
+        repo: String = BuildConfig.UPDATE_REPO,
+        manifestUrls: List<String>? = null,
+    ): ApiResult<ApkUpdateInfo> = withContext(Dispatchers.IO) {
+        val cleanRepo = repo.trim().trim('/')
+        if (cleanRepo.isBlank() || !cleanRepo.contains('/')) {
+            return@withContext ApiResult(false, 0, message = "未配置云端更新仓库")
+        }
+        val mirrors = listOf("", "https://gh-proxy.com/", "https://ghfast.top/", "https://mirror.ghproxy.com/")
+        val rawManifestUrl = "https://github.com/$cleanRepo/releases/latest/download/latest.json"
+        val targets = manifestUrls ?: mirrors.map { p ->
+            if (p.isEmpty()) rawManifestUrl else "${p.trimEnd('/')}/$rawManifestUrl"
+        }
+        val probeClient = client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+        var lastErr = "暂未获取到云端发布"
+        for ((idx, url) in targets.withIndex()) {
+            val attempt = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "freefall-pilot-android/${BuildConfig.VERSION_NAME}")
+                    .get()
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastErr = "HTTP ${resp.code}"
+                        return@use null
+                    }
+                    val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull() ?: return@use null
+                    val ver = obj.optString("version", "").trim().removePrefix("v").removePrefix("V")
+                    val code = obj.optInt("version_code", 0)
+                    val apkObj = obj.optJSONObject("apk") ?: return@use null
+                    val apkName = apkObj.optString("name", "freefall-pilot.apk").ifBlank { "freefall-pilot.apk" }
+                    val sha = apkObj.optString("sha256", "").trim().lowercase()
+                    val sizeBytes = apkObj.optLong("size_bytes", 0L)
+                    val sizeMb = apkObj.optDouble("size_mb", sizeBytes / (1024.0 * 1024.0))
+                    if (ver.isBlank() || code <= 0 || sha.length != 64) return@use null
+                    val dlUrls = if (manifestUrls != null) {
+                        val basePrefix = url.substringBeforeLast('/')
+                        listOf("$basePrefix/$apkName")
+                    } else {
+                        val rawApkUrl = "https://github.com/$cleanRepo/releases/latest/download/$apkName"
+                        val orderedMirrors = buildList {
+                            if (idx in mirrors.indices) add(mirrors[idx])
+                            mirrors.forEach { m -> if (m !in this) add(m) }
+                        }
+                        orderedMirrors.map { p -> if (p.isEmpty()) rawApkUrl else "${p.trimEnd('/')}/$rawApkUrl" }
+                    }
+                    ApkUpdateInfo(
+                        available = true,
+                        version = ver,
+                        versionCode = code,
+                        sizeMb = sizeMb,
+                        sha256 = sha,
+                        buildLabel = "GitHub Release v$ver",
+                        downloadPath = "/app.apk",
+                        downloadUrls = dlUrls,
+                        source = "github",
+                    )
+                }
+            }.onFailure { lastErr = it.message ?: it.javaClass.simpleName }.getOrNull()
+            if (attempt != null) {
+                return@withContext ApiResult(true, 200, data = attempt, message = "云端版本 v${attempt.version}")
+            }
+        }
+        ApiResult(false, 0, message = "检查云端更新失败：$lastErr")
+    }
+
     suspend fun downloadApk(
         targetFile: File,
         downloadPath: String = "/app.apk",
         expectedSha256: String? = null,
+        downloadUrls: List<String> = emptyList(),
         onProgress: (Int) -> Unit = {},
     ): ApiResult<File> = withContext(Dispatchers.IO) {
         val cleanPath = if (downloadPath.startsWith("/")) downloadPath else "/$downloadPath"
         val dlClient = client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .build()
         val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        runCatching {
-            targetFile.parentFile?.mkdirs()
-            if (tmpFile.exists()) tmpFile.delete()
-            val req = reqBuilder(cleanPath).get().build()
-            dlClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext ApiResult(false, resp.code, message = "下载安装包失败 (HTTP ${resp.code})")
-                }
-                val body = resp.body ?: return@withContext ApiResult(false, resp.code, message = "安装包响应为空")
-                val total = body.contentLength()
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(32 * 1024)
-                var copied = 0L
-                var lastPct = -1
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            output.write(buf, 0, n)
-                            digest.update(buf, 0, n)
-                            copied += n
-                            if (total > 0) {
-                                val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+        val exp = expectedSha256?.trim()?.lowercase().orEmpty()
+        val isCloud = downloadUrls.isNotEmpty()
+        if (isCloud && exp.length != 64) {
+            return@withContext ApiResult(false, 0, message = "云端更新缺少 SHA-256 校验值，已拒绝下载")
+        }
+        val requests = if (isCloud) {
+            downloadUrls.map { u ->
+                Request.Builder().url(u).header("User-Agent", "freefall-pilot-android/${BuildConfig.VERSION_NAME}").get().build()
+            }
+        } else {
+            listOf(reqBuilder(cleanPath).get().build())
+        }
+
+        var lastCode = 0
+        var lastMsg = "下载安装包失败"
+        targetFile.parentFile?.mkdirs()
+
+        for (req in requests) {
+            val okAttempt = runCatching {
+                if (tmpFile.exists()) tmpFile.delete()
+                dlClient.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    if (!resp.isSuccessful) {
+                        lastMsg = "下载安装包失败 (HTTP ${resp.code})"
+                        return@use false
+                    }
+                    val body = resp.body ?: run {
+                        lastMsg = "安装包响应为空"
+                        return@use false
+                    }
+                    val total = body.contentLength()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(32 * 1024)
+                    var copied = 0L
+                    var lastPct = -1
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                output.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                copied += n
+                                if (total > 0) {
+                                    val pct = ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
                                 }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (exp.isNotBlank() && actualSha != exp) {
+                        tmpFile.delete()
+                        lastMsg = "安装包 SHA-256 校验失败，已取消安装，请重试"
+                        return@use false
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    onProgress(100)
+                    true
                 }
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                val exp = expectedSha256?.trim()?.lowercase().orEmpty()
-                if (exp.isNotBlank() && actualSha != exp) {
-                    tmpFile.delete()
-                    return@withContext ApiResult(false, resp.code, message = "安装包 SHA-256 校验失败，已取消安装，请重试")
-                }
-                if (targetFile.exists()) targetFile.delete()
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                onProgress(100)
-                ApiResult(true, resp.code, data = targetFile, message = "新版本已下载完成")
+            }.getOrElse {
+                runCatching { tmpFile.delete() }
+                lastMsg = "下载更新失败：${it.message}"
+                false
             }
-        }.getOrElse {
-            runCatching { tmpFile.delete() }
-            ApiResult(false, 0, message = "下载更新失败：${it.message}")
+            if (okAttempt) {
+                return@withContext ApiResult(true, lastCode, data = targetFile, message = "新版本已下载完成")
+            }
         }
+        ApiResult(false, lastCode, message = lastMsg)
     }
 
     suspend fun fetchSnapshot(): Bitmap? = withContext(Dispatchers.IO) {

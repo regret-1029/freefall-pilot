@@ -68,15 +68,32 @@ def create_app(
         await state.brain.start()
         await state.start_status_cache()
         prewarm_task = None
-        if spawn_brain and state.asr.available():
+        cloud_update_task = None
+        if spawn_brain:
             import asyncio as _aio
 
-            prewarm_task = _aio.create_task(state.asr.prewarm(), name="asr-prewarm")
+            if state.asr.available():
+                prewarm_task = _aio.create_task(state.asr.prewarm(), name="asr-prewarm")
+            if state.cfg.auto_check_updates:
+                async def _cloud_update_loop() -> None:
+                    await _aio.sleep(12.0)
+                    while True:
+                        try:
+                            await state.check_cloud_updates_once(force=False)
+                        except _aio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
+                        await _aio.sleep(6 * 3600.0)
+
+                cloud_update_task = _aio.create_task(_cloud_update_loop(), name="cloud-update-loop")
         try:
             yield
         finally:
             if prewarm_task is not None and not prewarm_task.done():
                 prewarm_task.cancel()
+            if cloud_update_task is not None and not cloud_update_task.done():
+                cloud_update_task.cancel()
             await state.agents.shutdown()
             await state.stop_status_cache()
             state.tunnel.stop()

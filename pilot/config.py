@@ -108,6 +108,11 @@ class PilotConfig(BaseModel):
     # Multi-brain takeover settings
     default_agent: str = "codex"
     agent_workdir: str = ""  # Must be explicitly configured by user before Codex tasks run
+
+    # GitHub Releases cloud auto-update (with China mirror failover + SHA-256 verification)
+    update_repo: str = "regret-1029/freefall-pilot"
+    auto_check_updates: bool = True
+    update_mirrors: list[str] = Field(default_factory=list)
     codex_bin: str = ""
     agy_bin: str = ""
     codex_sandbox: str = "workspace-write"  # read-only | workspace-write | danger-full-access (requires 409 confirm)

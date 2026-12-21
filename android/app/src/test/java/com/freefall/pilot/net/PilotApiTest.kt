@@ -504,4 +504,54 @@ class PilotApiTest {
         val req = server.takeRequest()
         assertEquals("/api/v1/transcribe?execute=1", req.path)
     }
+
+    @Test
+    fun checkCloudRelease_andCloudMirrorDownloadVerifySha256() = runTest {
+        val payload = "PK\u0003\u0004GITHUB_CLOUD_APK_BYTES".repeat(64).toByteArray()
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload)
+            .joinToString("") { "%02x".format(it) }
+
+        // First mirror returns 502, second mirror returns valid latest.json
+        server.enqueue(MockResponse().setResponseCode(502))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "version": "0.9.0",
+                  "version_code": 99,
+                  "apk": {
+                    "name": "freefall-pilot.apk",
+                    "size_bytes": ${payload.size},
+                    "size_mb": 16.5,
+                    "sha256": "$sha"
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val base = server.url("").toString().trimEnd('/')
+        val cloudRes = api.checkCloudRelease(
+            repo = "regret-1029/freefall-pilot",
+            manifestUrls = listOf("$base/m1/latest.json", "$base/m2/latest.json"),
+        )
+        assertTrue(cloudRes.ok)
+        val info = cloudRes.data!!
+        assertEquals("0.9.0", info.version)
+        assertEquals(99, info.versionCode)
+        assertEquals("github", info.source)
+        assertEquals(listOf("$base/m2/freefall-pilot.apk"), info.downloadUrls)
+
+        // Download from cloud URL enforces SHA-256
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(payload)))
+        val tmpDir = java.nio.file.Files.createTempDirectory("ffp_cloud_ota").toFile()
+        try {
+            val out = java.io.File(tmpDir, "cloud.apk")
+            val dl = api.downloadApk(out, expectedSha256 = sha, downloadUrls = info.downloadUrls)
+            assertTrue(dl.ok)
+            assertEquals(payload.size.toLong(), out.length())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

@@ -319,6 +319,33 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
+    def _on_check_updates(icon: Any, _item: Any) -> None:
+        def _run() -> None:
+            import json as _json
+            import urllib.request as _ur
+
+            try:
+                req = _ur.Request(f"http://127.0.0.1:{cfg.port}/api/v1/updates/check", data=b"{}", headers={"Content-Type": "application/json"})
+                res = _json.loads(_ur.urlopen(req, timeout=20).read().decode("utf-8", errors="replace"))
+                cloud = res.get("cloud") or {}
+                if not cloud.get("ok"):
+                    msg = cloud.get("error") or "暂未检测到云端发布版本"
+                elif cloud.get("pc_update_available"):
+                    msg = f"发现电脑端新版本 v{cloud.get('latest_version')}！已打开配对页，可点「一键更新电脑端」"
+                    webbrowser.open(pair_url)
+                elif (cloud.get("apk_sync") or {}).get("synced"):
+                    msg = f"已同步手机端新版本 v{cloud.get('latest_version')}，已向手机推送更新"
+                else:
+                    msg = f"当前已是最新版本 v{__version__}"
+                try:
+                    icon.notify(msg, "掌舵 · 云端更新")
+                except Exception:
+                    pass
+            except Exception as exc:
+                logger.warning("Tray cloud update check failed: %s", exc)
+
+        threading.Thread(target=_run, name="pilot-check-updates", daemon=True).start()
+
     def _on_quit(icon: Any, _item: Any) -> None:
         logger.info("Shutting down Freefall Pilot from tray menu")
         server.should_exit = True
@@ -338,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         pystray.MenuItem(f"掌舵 · Freefall Pilot v{__version__}", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开配对二维码 (/pair)", _on_open_pair, default=True),
+        pystray.MenuItem("检查云端更新 (GitHub Releases)", _on_check_updates),
         pystray.MenuItem("设置 Codex 工作目录...", _on_set_workdir),
         pystray.MenuItem(
             "开机登录自启",

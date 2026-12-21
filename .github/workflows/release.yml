@@ -88,7 +88,7 @@ jobs:
         run: |
           .\scripts\build_portable_zip.ps1
 
-      - name: Compute SHA256SUMS
+      - name: Compute SHA256SUMS and latest.json
         shell: pwsh
         run: |
           $files = Get-ChildItem dist\* -File | Where-Object { $_.Extension -in ".zip",".whl",".apk" }
@@ -96,7 +96,32 @@ jobs:
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($f.Name)"
           }
-          [System.IO.File]::WriteAllLines("dist\SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding $false))
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path "dist").Path "SHA256SUMS.txt"), $lines, (New-Object System.Text.UTF8Encoding $false))
+
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $code = [int](Select-String -Path android\app\build.gradle.kts -Pattern 'versionCode\s*=\s*(\d+)').Matches[0].Groups[1].Value
+          $apkFile = Get-Item "dist\freefall-pilot.apk"
+          $zipFile = Get-ChildItem "dist\FreefallPilot-*.zip" | Select-Object -First 1
+          $latest = [ordered]@{
+            version = $ver
+            version_code = $code
+            tag = "v$ver"
+            repo = "${{ github.repository }}"
+            published_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            apk = [ordered]@{
+              name = $apkFile.Name
+              size_bytes = $apkFile.Length
+              size_mb = [math]::Round($apkFile.Length / 1MB, 2)
+              sha256 = (Get-FileHash $apkFile.FullName -Algorithm SHA256).Hash.ToLower()
+            }
+            win_zip = [ordered]@{
+              name = $zipFile.Name
+              size_bytes = $zipFile.Length
+              size_mb = [math]::Round($zipFile.Length / 1MB, 2)
+              sha256 = (Get-FileHash $zipFile.FullName -Algorithm SHA256).Hash.ToLower()
+            }
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Resolve-Path "dist").Path + "\latest.json", $latest + "`n", (New-Object System.Text.UTF8Encoding $false))
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -108,4 +133,5 @@ jobs:
             dist/freefall_pilot-*.whl
             dist/freefall-pilot.apk
             dist/freefall-pilot.apk.json
+            dist/latest.json
             dist/SHA256SUMS.txt

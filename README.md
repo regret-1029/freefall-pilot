@@ -121,7 +121,7 @@ Most AI desktop agents treat "Stop" as a best-effort UI button. Freefall Pilot e
 py -3.11 -m venv "$env:USERPROFILE\freefall-pilot-venv"
 & "$env:USERPROFILE\freefall-pilot-venv\Scripts\Activate.ps1"
 python -m pip install --upgrade pip
-pip install .\freefall_pilot-0.4.4-py3-none-any.whl
+pip install .\freefall_pilot-0.4.12-py3-none-any.whl
 
 freefall-pilot --version
 freefall-pilot info
@@ -130,7 +130,7 @@ freefall-pilot info
 #### Option B: From Source (developers / contributors)
 
 ```powershell
-git clone https://github.com/<your-org>/freefall-pilot.git
+git clone https://github.com/regret-1029/freefall-pilot.git
 cd freefall-pilot
 
 py -3.11 -m venv .venv

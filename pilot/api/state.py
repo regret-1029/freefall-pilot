@@ -26,6 +26,7 @@ from ..power import PowerKeepAwake
 from ..security import AuthRateLimiter, constant_time_eq, verify_pin
 from ..stop_gate import StopGate
 from ..tunnel import TunnelManager
+from ..updater import CloudUpdater
 from ..wake import WakeManager
 from ..win_input import CommandExecutor
 
@@ -43,24 +44,51 @@ DEFAULT_APK_PATH = Path(__file__).resolve().parent.parent.parent / "dist" / "fre
 COOKIE_NAME = "pilot_session"
 
 
+def _peek_apk_version_code(apk_path: Path) -> int:
+    sidecar = apk_path.with_name(apk_path.name + ".json")
+    if not sidecar.exists():
+        return 0
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+        return int(meta.get("version_code") or 0)
+    except Exception:
+        return 0
+
+
 def _resolve_apk_path(data_dir: Path | None = None) -> Path | None:
     env_p = os.environ.get("PILOT_APK_PATH", "").strip()
+    if env_p:
+        p = Path(env_p)
+        return p if (p.exists() and p.is_file()) else None
     srv_mod = sys.modules.get("pilot.server")
     apk_path = getattr(srv_mod, "APK_PATH", DEFAULT_APK_PATH) if srv_mod else DEFAULT_APK_PATH
-    candidates: list[Path] = []
-    if env_p:
-        candidates.append(Path(env_p))
-    candidates.append(apk_path)
+    candidates: list[Path] = [apk_path]
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         candidates.append(exe_dir / "freefall-pilot.apk")
         candidates.append(exe_dir / "dist" / "freefall-pilot.apk")
     if data_dir is not None:
+        candidates.append(data_dir / "updates" / "freefall-pilot.apk")
         candidates.append(data_dir / "freefall-pilot.apk")
+    existing: list[Path] = []
+    seen: set[str] = set()
     for p in candidates:
         if p.exists() and p.is_file():
-            return p
-    return None
+            key = str(p.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                existing.append(p)
+    if not existing:
+        return None
+    # Pick whichever APK has the highest version_code (so cloud-synced APKs override older bundled APKs!)
+    best = existing[0]
+    best_code = _peek_apk_version_code(best)
+    for cand in existing[1:]:
+        code = _peek_apk_version_code(cand)
+        if code > best_code:
+            best = cand
+            best_code = code
+    return best
 
 
 _APK_META_CACHE: dict[tuple[str, int, int, int], dict[str, Any]] = {}
@@ -150,6 +178,7 @@ class PilotAppState:
         self.bus = EventBus()
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
         self.tunnel = TunnelManager(cfg)
+        self.updater = CloudUpdater(cfg, cfg.resolved_data_dir())
         self.launcher = LauncherBridge(cfg)
         self.asr = OfflineSenseVoiceWorker(Path(cfg.launcher_dir))
         self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
@@ -274,6 +303,18 @@ class PilotAppState:
         if changed:
             self.bus.publish("apk.updated", **snap)
         return {"published": changed, **snap}
+
+    async def check_cloud_updates_once(self, *, force: bool = False) -> dict[str, Any]:
+        info = await self.updater.check_latest(force=force)
+        local_snap = self.apk_snapshot()
+        sync_res = {"synced": False, "reason": "skipped"}
+        if info.get("ok") and info.get("apk"):
+            sync_res = await self.updater.sync_cloud_apk_to_local(
+                local_version_code=int(local_snap.get("version_code") or 0)
+            )
+            if sync_res.get("synced"):
+                await asyncio.to_thread(self.check_and_publish_apk_update, force=True)
+        return {**info, "apk_sync": sync_res}
 
     async def refresh_caches_once(self) -> None:
         launcher_stat, wake_list, tunnel_info = await asyncio.gather(
