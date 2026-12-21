@@ -100,6 +100,7 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         self.viewport_status: str = "ok"  # ok | paused_unavailable
         self.viewport_error: str | None = None
         self.viewport_version: int = 1
+        self.stream_quality: str = "hd"  # smooth | hd | ultra
         self.active_mjpeg_viewers: int = 0
         self._frame_event: asyncio.Event | None = None
         self._capture_wakeup: asyncio.Event | None = None
@@ -135,6 +136,7 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
             "viewport_status": self.viewport_status,
             "viewport_error": self.viewport_error,
             "viewport_version": self.viewport_version,
+            "stream_quality": self.stream_quality,
             "watch_active": self.watch_active,
         }
 

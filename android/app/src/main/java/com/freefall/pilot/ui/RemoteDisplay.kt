@@ -19,21 +19,29 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
 import kotlin.math.min
 
 @Composable
-internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled: Boolean,
-    modifier: Modifier = Modifier, onWindows: () -> Unit) {
+internal fun RemoteDisplay(
+    vm: PilotViewModel,
+    state: PilotUiState,
+    touchEnabled: Boolean,
+    modifier: Modifier = Modifier,
+    immersive: Boolean = false,
+    fillScreen: Boolean = false,
+    onWindows: () -> Unit,
+) {
     val brain = state.status?.brain
     val paused = brain?.viewportStatus == "paused_unavailable"
     val frame = state.screenBitmap
-    val shape = RoundedCornerShape(14.dp)
+    val shape = if (immersive) RectangleShape else RoundedCornerShape(14.dp)
     var zoom by remember(brain?.viewportHwnd) { mutableFloatStateOf(1f) }
     var pan by remember(brain?.viewportHwnd) { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(modifier.clip(shape).background(Color(0xFF101622)), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.clip(shape).background(Color(0xFF0A0F18)), contentAlignment = Alignment.Center) {
         if (paused || frame == null) {
             Box(Modifier.fillMaxSize().background(Brush.radialGradient(
-                listOf(Color(0xFF223753), Color(0xFF101622)))))
+                listOf(Color(0xFF223753), Color(0xFF0A0F18)))))
             val small = maxHeight < 150.dp
             Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -55,23 +63,24 @@ internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled
             val width = constraints.maxWidth.toFloat()
             val height = constraints.maxHeight.toFloat()
             val center = Offset(width / 2f, height / 2f)
-            val scale = min(width / frame.width, height / frame.height)
-            val fitWidth = frame.width * scale
-            val fitHeight = frame.height * scale
+            val scale = if (fillScreen) max(width / frame.width, height / frame.height)
+            else min(width / frame.width, height / frame.height)
+            val drawWidth = frame.width * scale
+            val drawHeight = frame.height * scale
             fun bounded(offset: Offset, level: Float): Offset {
-                val x = ((fitWidth * level - width) / 2f).coerceAtLeast(0f)
-                val y = ((fitHeight * level - height) / 2f).coerceAtLeast(0f)
+                val x = ((drawWidth * level - width) / 2f).coerceAtLeast(0f)
+                val y = ((drawHeight * level - height) / 2f).coerceAtLeast(0f)
                 return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
             }
             fun point(at: Offset, action: (Float, Float) -> Unit) {
                 if (!touchEnabled || state.streamInterrupted) return
                 val pos = (at - center - bounded(pan, zoom)) / zoom
-                val x = .5f + pos.x / fitWidth
-                val y = .5f + pos.y / fitHeight
+                val x = .5f + pos.x / drawWidth
+                val y = .5f + pos.y / drawHeight
                 if (x in 0f..1f && y in 0f..1f) action(x, y)
             }
             Box(Modifier.fillMaxSize()
-                .pointerInput(fitWidth, fitHeight, center, brain?.viewportHwnd) {
+                .pointerInput(drawWidth, drawHeight, center, brain?.viewportHwnd) {
                     detectTransformGestures { pivot, drag, change, _ ->
                         val next = (zoom * change).coerceIn(1f, 5f)
                         val offset = pivot - center
@@ -79,32 +88,38 @@ internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled
                         zoom = next
                     }
                 }
-                .pointerInput(fitWidth, fitHeight, center, touchEnabled, state.streamInterrupted, brain?.viewportHwnd) {
+                .pointerInput(drawWidth, drawHeight, center, touchEnabled, state.streamInterrupted, brain?.viewportHwnd, fillScreen) {
                     detectTapGestures(
                         onTap = { point(it) { x, y -> vm.sendScreenTap(x, y) } },
                         onDoubleTap = { point(it, vm::sendScreenDoubleTap) },
                         onLongPress = { point(it) { x, y -> vm.sendScreenTap(x, y, true) } },
                     )
                 }) {
-                Image(frame.asImageBitmap(), "电脑画面，可双指缩放", contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.Low,
+                Image(
+                    frame.asImageBitmap(),
+                    "电脑画面，可双指缩放",
+                    contentScale = if (fillScreen) ContentScale.Crop else ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         scaleX = zoom
                         scaleY = zoom
                         val offset = bounded(pan, zoom)
                         translationX = offset.x
                         translationY = offset.y
-                    })
+                    },
+                )
             }
             if (state.streamInterrupted) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)), contentAlignment = Alignment.Center) {
                     Text("正在重连，已暂停点按", color = Color.White, fontSize = 14.sp)
                 }
             } else if (zoom > 1.01f) {
-                TextButton(onClick = { zoom = 1f; pan = Offset.Zero },
+                TextButton(
+                    onClick = { zoom = 1f; pan = Offset.Zero },
                     colors = ButtonDefaults.textButtonColors(containerColor = Color.Black.copy(.68f)),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
-                    Text("还原", fontSize = 13.sp, color = Color.White)
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(if (immersive) 14.dp else 6.dp),
+                ) {
+                    Text("还原 ${"%.1f".format(zoom)}x", fontSize = 13.sp, color = Color.White)
                 }
             }
         }

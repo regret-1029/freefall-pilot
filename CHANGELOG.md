@@ -2,6 +2,29 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.6] — 2026-12-21 (Crisp 4:4:4 HD/Ultra Stream, Everywhere Voice Control & Landscape Fullscreen)
+
+### Video Quality & True Immersive Landscape Fullscreen
+- Replaced blurry `StretchBlt(COLORONCOLOR)` + `960px q=55 4:2:0` + `RGB_565` + `FilterQuality.Low` capture/render pipeline with persistent thread-local `mss` capture, `BOX` area-averaging downscale, and `4:4:4` (`subsampling=0`) JPEG encoding across three presets:
+  - `smooth` (`1152px`, q=68, 4:2:0)
+  - `hd` (default, `1440px`, q=78, 4:4:4 crisp desktop text)
+  - `ultra` (auto-enabled in fullscreen, `1920px`, q=84, 4:4:4)
+- Upgraded Android MJPEG decoder to `Bitmap.Config.ARGB_8888` and Compose rendering to `FilterQuality.Medium`.
+- Implemented true auto-landscape immersive fullscreen (`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`, `WindowInsetsControllerCompat` system-bar hiding, short-edge cutout fill, `configChanges` to keep MJPEG/WS alive on rotation, collapsible HUD with `铺满/完整`, `超清/高清/流畅`, `点按`, floating `WASD` overlay, floating voice button, and one-tap E-Stop).
+
+### Voice Computer Control Everywhere
+- Restored the direct voice-to-PC mode in the Android UI:
+  - Bottom dock `发给AI | 控电脑` two-way toggle;
+  - Prominent hold-to-talk **语音控电脑** button + quick command chips at the top of the `遥控` panel;
+  - Compact **语音控** hold button on the `触控板 / WASD` action bar and inside the landscape fullscreen HUD.
+- Added built-in Windows native voice command execution (`execute_builtin_voice_command()`, `StopGate`-fenced) covering volume/media keys, scrolling, mouse clicks, common shortcuts, text typing, instant website/app launch, and `allow_high_risk` lockscreen — works out of the box without installing `voice-ai-launcher`.
+- Added automatic Android native `RecognizerIntent` speech-to-text fallback whenever the PC has no local SenseVoice ASR model installed.
+
+## [0.4.5] — 2026-12-21 (Sub-0.5s Real-Time Control, WASD Pad & Portable Win64 Bundle)
+
+- Upgraded MJPEG streaming to `asyncio.Event` push wakeup, added `WS /api/v1/input/ws` with `StopGate` fencing + `release_all` on disconnect, 1:1 physical `move_rel`, `TrackpadMath.kt` sub-pixel accumulator & acceleration, and a 3-mode `WASD` controller (`鼠标` / `WASD键` / `方向键`).
+- Added zero-Python Windows system-tray portable packaging (`pilot/tray.py`, `scripts/build_portable_zip.ps1`, `.github/workflows/release.yml`, and `/pair` workdir picker).
+
 ## [0.4.4] — 2026-12-21 (Open-Source Readiness & Modularization)
 
 ### Architecture & Maintainability

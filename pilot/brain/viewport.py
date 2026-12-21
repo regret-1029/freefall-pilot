@@ -20,15 +20,43 @@ logger = logging.getLogger("pilot.brain")
 class ViewportCaptureMixin:
     """Provides thread-safe viewport scoping, versioned frame barriers, and adaptive FPS capture."""
 
+    def set_stream_quality(self, quality: str) -> str:
+        q = (quality or "").strip().lower()
+        if q not in ("smooth", "hd", "ultra"):
+            q = "hd"
+        with self._viewport_lock:
+            self.stream_quality = q
+        self.request_immediate_frame()
+        return q
+
     def _default_capture(self, seq: int, *, target_hwnd: int | None = None) -> CapturedFrame | None:
         streaming = self.active_mjpeg_viewers > 0
+        q = getattr(self, "stream_quality", "hd")
+        if streaming:
+            if q == "ultra":
+                max_edge, jq, sub = 1920, 84, 0
+            elif q == "smooth":
+                max_edge, jq, sub = 1152, 68, 2
+            else:
+                # Default "hd": razor-sharp 1440px + 4:4:4 chroma (subsampling=0)
+                max_edge, jq, sub = 1440, 78, 0
+            return capture_screen_jpeg(
+                seq,
+                max_edge=max_edge,
+                jpeg_quality=jq,
+                subsampling=sub,
+                target_hwnd=target_hwnd,
+                draw_cursor=True,
+                fast_scale=True,
+            )
         return capture_screen_jpeg(
             seq,
-            max_edge=min(self.cfg.capture_max_edge, 960) if streaming else self.cfg.capture_max_edge,
-            jpeg_quality=min(self.cfg.jpeg_quality, 55) if streaming else self.cfg.jpeg_quality,
+            max_edge=max(self.cfg.capture_max_edge, 1440),
+            jpeg_quality=max(self.cfg.jpeg_quality, 78),
+            subsampling=0,
             target_hwnd=target_hwnd,
             draw_cursor=True,
-            fast_scale=streaming,
+            fast_scale=False,
         )
 
     def _ensure_frame_events(self) -> tuple[asyncio.Event, asyncio.Event]:
@@ -256,9 +284,10 @@ class ViewportCaptureMixin:
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
             elapsed = time.monotonic() - t0
-            # Adaptive pacing: target ~24 FPS (42ms/frame) with zero unnecessary sleep while streaming
+            # Adaptive pacing: target ~15-18 FPS HD/Ultra (60ms) or ~20 FPS Smooth (50ms)
             if self.active_mjpeg_viewers > 0:
-                delay_s = max(0.004, 0.042 - elapsed)
+                target_period = 0.050 if getattr(self, "stream_quality", "hd") == "smooth" else 0.060
+                delay_s = max(0.004, target_period - elapsed)
             elif self.watch_active:
                 delay_s = max(0.05, 0.8 - elapsed)
             else:

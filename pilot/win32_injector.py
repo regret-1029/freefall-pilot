@@ -135,6 +135,13 @@ VK_MAP: dict[str, int] = {
     "grave": 0xC0,
     "lbracket": 0xDB,
     "rbracket": 0xDD,
+    "volume_mute": 0xAD,
+    "volume_down": 0xAE,
+    "volume_up": 0xAF,
+    "media_next": 0xB0,
+    "media_prev": 0xB1,
+    "media_stop": 0xB2,
+    "media_play_pause": 0xB3,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 

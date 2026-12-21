@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from .. import __version__
+from ..desktop_actions import execute_builtin_voice_command
 from ..security import classify_command
 from ..stop_gate import ControlLockedError
+from ..wake import set_clipboard_text
 from .schemas import (
     CodexSandboxRequest,
     CommandRequest,
@@ -471,6 +474,19 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
                 raise HTTPException(status_code=423, detail="批准期间触发了急停，命令已取消")
             cmd_text = str((rec.get("detail") or {}).get("text") or "")
             result = await state.launcher.execute_command(cmd_text, confirm=True)
+            if not result.get("ok") and "不可达" in str(result.get("message") or ""):
+                builtin = await asyncio.to_thread(
+                    execute_builtin_voice_command,
+                    cmd_text,
+                    injector=state.executor.injector,
+                    stop_gate=state.stop_gate,
+                    generation=cur_gen if cur_gen is not None else state.stop_gate.generation,
+                    launcher_dir=Path(state.cfg.launcher_dir),
+                    set_clipboard_fn=set_clipboard_text,
+                    allow_high_risk=True,
+                )
+                if builtin is not None:
+                    result = builtin
             state.ledger.audit(
                 actor=actor,
                 action="command_exec",
@@ -537,6 +553,21 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             )
 
         result = await state.launcher.execute_command(text, confirm=False)
+        if not result.get("ok") and "不可达" in str(result.get("message") or ""):
+            builtin = await asyncio.to_thread(
+                execute_builtin_voice_command,
+                text,
+                injector=state.executor.injector,
+                stop_gate=state.stop_gate,
+                generation=gen,
+                launcher_dir=Path(state.cfg.launcher_dir),
+                set_clipboard_fn=set_clipboard_text,
+                allow_high_risk=False,
+            )
+            if builtin is not None:
+                result = builtin
+            else:
+                result = {"ok": False, "message": f"暂不支持该直控命令：「{text[:30]}」（可切换到 AI 助手执行复杂任务）"}
         state.ledger.audit(
             actor=actor,
             action="command_exec",

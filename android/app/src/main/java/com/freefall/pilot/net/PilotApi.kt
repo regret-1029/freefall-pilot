@@ -160,6 +160,7 @@ class PilotApi(
                     viewportScope = b.optString("viewport_scope", "full_screen"),
                     viewportStatus = b.optString("viewport_status", "ok"),
                     viewportError = b.optString("viewport_error").takeIf { it.isNotBlank() && it != "null" },
+                    streamQuality = b.optString("stream_quality", "hd").ifBlank { "hd" },
                     watchActive = b.optBoolean("watch_active", false),
                 )
                 val agents = parseAgents(obj.optJSONArray("agents"))
@@ -415,6 +416,7 @@ class PilotApi(
         title: String? = null,
         includeHwnd: Boolean = true,
         watch: Boolean? = null,
+        quality: String? = null,
     ): ApiResult<String> {
         val body = JSONObject()
         if (includeHwnd) {
@@ -423,6 +425,7 @@ class PilotApi(
             body.put("focus", true)
         }
         if (watch != null) body.put("watch", watch)
+        if (!quality.isNullOrBlank()) body.put("quality", quality)
         return postJson("/api/v1/viewport", body) { obj ->
             obj.optString("title", "整块电脑屏幕")
         }
@@ -532,10 +535,16 @@ class PilotApi(
                 val ok = obj.optBoolean("ok")
                 val transcript = obj.optString("text", "")
                 val msg = obj.optString("message", "")
+                val unavailable = obj.optBoolean("asr_unavailable", false)
                 if (ok && transcript.isNotBlank()) {
                     ApiResult(true, resp.code, data = transcript, message = "识别成功")
                 } else {
-                    ApiResult(false, resp.code, message = msg.ifBlank { "未听清，请重试" })
+                    ApiResult(
+                        false,
+                        resp.code,
+                        message = msg.ifBlank { "未听清，请重试" },
+                        confirmRequired = unavailable,
+                    )
                 }
             }
         }.getOrElse { ApiResult(false, 0, message = "语音上传失败：${it.message}") }
@@ -553,13 +562,14 @@ class PilotApi(
     }
 
     /**
-     * Low-latency MJPEG streamer:
-     * 1) Reads exact `Content-Length` frames directly off the socket (zero byte-by-byte JPEG scanning)
+     * Low-latency, crisp MJPEG streamer:
+     * 1) Reads exact `Content-Length` frames directly off the socket (zero byte-by-byte scanning)
      * 2) Feeds a `Channel.CONFLATED` buffer so stale frames are dropped instantly instead of building lag
-     * 3) Decodes using `RGB_565` (half memory, 2x faster GPU upload for real-time screen preview)
+     * 3) Decodes using true 32-bit `ARGB_8888` so desktop Chinese/UI text renders razor-sharp
      */
-    suspend fun streamMjpeg(onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
-        val req = reqBuilder("/api/v1/screen.mjpeg?t=${System.currentTimeMillis()}").get().build()
+    suspend fun streamMjpeg(quality: String = "hd", onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
+        val q = quality.ifBlank { "hd" }
+        val req = reqBuilder("/api/v1/screen.mjpeg?quality=$q&t=${System.currentTimeMillis()}").get().build()
         val call = streamClient.newCall(req)
         val latestFrames = Channel<ByteArray>(Channel.CONFLATED)
         try {
@@ -569,7 +579,7 @@ class PilotApi(
                 coroutineScope {
                     val decoderJob = launch(Dispatchers.Default) {
                         val opts = BitmapFactory.Options().apply {
-                            inPreferredConfig = Bitmap.Config.RGB_565
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
                         }
                         for (jpeg in latestFrames) {
                             if (!isActive) break

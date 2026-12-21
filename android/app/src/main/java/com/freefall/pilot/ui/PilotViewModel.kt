@@ -59,6 +59,9 @@ data class PilotUiState(
     val windows: List<DesktopWindow> = emptyList(),
     val imeText: String = "",
     val streaming: Boolean = true,
+    val streamQuality: String = "hd", // smooth | hd | ultra
+    val fullscreen: Boolean = false,
+    val fullscreenFill: Boolean = false,
     val streamInterrupted: Boolean = false,
     val status: PilotStatus? = null,
     val tasks: List<TaskItem> = emptyList(),
@@ -73,6 +76,9 @@ data class PilotUiState(
     val stopPending: Boolean = false,
     val isRecording: Boolean = false,
     val isTranscribing: Boolean = false,
+    val voiceForcePcDirect: Boolean = false,
+    val phoneVoiceFallbackTick: Int = 0,
+    val phoneVoiceFallbackPcDirect: Boolean = false,
     val micAmplitude: Float = 0f,
     val toastMessage: String? = null,
     val pairingBusy: Boolean = false,
@@ -117,6 +123,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val wasdHoldJobs = ConcurrentHashMap<String, Job>()
     private var voiceJob: Job? = null
     private var attachmentJob: Job? = null
+    private var preFullscreenQuality: String = "hd"
+    @Volatile
+    private var activeVoicePcDirect: Boolean = false
 
     init {
         // Tick countdown timers & live Dynamic-Island elapsed timer while in foreground
@@ -287,6 +296,66 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setStreamQuality(quality: String, silent: Boolean = false) {
+        val q = when (quality.lowercase()) {
+            "smooth", "ultra" -> quality.lowercase()
+            else -> "hd"
+        }
+        val changed = _ui.value.streamQuality != q
+        _ui.update { it.copy(streamQuality = q) }
+        if (!silent) {
+            val label = when (q) {
+                "ultra" -> "超清 1080p 4:4:4"
+                "smooth" -> "流畅低延迟"
+                else -> "高清 1440p"
+            }
+            showToast("画质已切换：$label")
+        }
+        if (store.isPaired) {
+            viewModelScope.launch {
+                runCatching { api.setViewport(hwnd = null, includeHwnd = false, quality = q) }
+            }
+            if (changed && inForeground && _ui.value.streaming) {
+                startMjpegLoop()
+            } else if (changed && inForeground) {
+                refreshSnapshot()
+            }
+        }
+    }
+
+    fun cycleStreamQuality() {
+        val next = when (_ui.value.streamQuality) {
+            "hd" -> "ultra"
+            "ultra" -> "smooth"
+            else -> "hd"
+        }
+        setStreamQuality(next)
+    }
+
+    fun setFullscreen(enabled: Boolean) {
+        if (_ui.value.fullscreen == enabled) return
+        if (enabled) {
+            preFullscreenQuality = _ui.value.streamQuality
+            _ui.update { it.copy(fullscreen = true) }
+            if (_ui.value.streamQuality != "ultra") {
+                setStreamQuality("ultra", silent = true)
+            }
+            ensureInputSocket()
+        } else {
+            releaseAllHeldControls()
+            _ui.update { it.copy(fullscreen = false) }
+            if (_ui.value.streamQuality != preFullscreenQuality) {
+                setStreamQuality(preFullscreenQuality, silent = true)
+            }
+        }
+    }
+
+    fun toggleFullscreenFill() {
+        val next = !_ui.value.fullscreenFill
+        _ui.update { it.copy(fullscreenFill = next) }
+        showToast(if (next) "已切换：横屏铺满显示" else "已切换：完整比例显示")
+    }
+
     fun refreshSnapshot() {
         viewModelScope.launch {
             val bmp = api.fetchSnapshot()
@@ -442,7 +511,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         mjpegJob?.cancel()
         mjpegJob = viewModelScope.launch {
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
-                api.streamMjpeg { bmp ->
+                val q = _ui.value.streamQuality
+                api.streamMjpeg(quality = q) { bmp ->
                     if (isActive && inForeground) {
                         _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
                     }
@@ -811,7 +881,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             wasdHoldJobs[dir] = viewModelScope.launch {
                 delay(160) // Distinguishes crisp single pixel tap vs continuous hold glide
                 val holdStart = System.currentTimeMillis()
-                while (isActive && _ui.value.activePanel == "trackpad" && _ui.value.wasdMode == "mouse" && _ui.value.status?.estopLocked != true) {
+                while (isActive && (_ui.value.activePanel == "trackpad" || _ui.value.fullscreen) && _ui.value.wasdMode == "mouse" && _ui.value.status?.estopLocked != true) {
                     val curStep = TrackpadAccumulator.wasdStepPx(_ui.value.wasdStepLevel)
                     val elapsed = System.currentTimeMillis() - holdStart
                     val accel = if (elapsed > 650) 1.6f else 1.0f
@@ -910,7 +980,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive && (pendingRelX.get() != 0 || pendingRelY.get() != 0)) {
                 val rx = pendingRelX.getAndSet(0)
                 val ry = pendingRelY.getAndSet(0)
-                if (_ui.value.activePanel != "trackpad" || _ui.value.status?.estopLocked == true) break
+                if ((_ui.value.activePanel != "trackpad" && !_ui.value.fullscreen) || _ui.value.status?.estopLocked == true) break
                 if (rx != 0 || ry != 0) {
                     if (!sendWsInput("""{"a":"move_rel","dx":$rx,"dy":$ry}""")) {
                         api.sendTouchInput("move_rel", dx = rx, dy = ry)
@@ -1035,14 +1105,16 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // -- Native Hold-to-Talk Microphone (Works over LAN HTTP!) --------------
+    // -- Native Hold-to-Talk Microphone (Works over LAN HTTP + Android Native Speech Fallback) --
 
-    fun startVoiceRecording(): Boolean {
+    fun startVoiceRecording(forcePcDirect: Boolean = false): Boolean {
+        val pcDirect = forcePcDirect || _ui.value.selectedTab == 1
+        activeVoicePcDirect = pcDirect
         val ok = recorder.start { amp ->
             _ui.update { it.copy(micAmplitude = amp) }
         }
         if (ok) {
-            _ui.update { it.copy(isRecording = true, micAmplitude = 0.1f) }
+            _ui.update { it.copy(isRecording = true, micAmplitude = 0.1f, voiceForcePcDirect = pcDirect) }
         } else {
             showToast("麦克风初始化失败，请确认录音权限已授予")
         }
@@ -1051,34 +1123,70 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopVoiceRecordingAndTranscribe() {
         if (!_ui.value.isRecording) return
+        val pcDirect = activeVoicePcDirect || _ui.value.voiceForcePcDirect || _ui.value.selectedTab == 1
         _ui.update { it.copy(isRecording = false, micAmplitude = 0f, isTranscribing = true) }
         voiceJob = viewModelScope.launch {
             val wav = recorder.stopAndBuildWav()
             if (wav == null) {
-                _ui.update { it.copy(isTranscribing = false) }
+                _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
                 showToast("说话时间太短，请按住多说一会")
                 return@launch
             }
             val res = api.transcribeWav(wav)
             if (!isActive) return@launch
-            _ui.update { it.copy(isTranscribing = false) }
+            _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
             if (res.ok && !res.data.isNullOrBlank()) {
-                val transcript = res.data
-                if (_ui.value.voiceAutoSend) {
+                val transcript = res.data.trim()
+                if (pcDirect) {
+                    sendSystemCommand(transcript)
+                } else if (_ui.value.voiceAutoSend) {
                     submitInput(overrideText = transcript)
                 } else {
                     updateInput(transcript)
                     showToast("已识别到输入框，核对后点发送")
                 }
+            } else if (res.confirmRequired) {
+                _ui.update {
+                    it.copy(
+                        phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
+                        phoneVoiceFallbackPcDirect = pcDirect,
+                    )
+                }
+                showToast("电脑未装离线语音模型，已自动唤起手机语音识别")
             } else {
                 showToast(res.message)
             }
         }
     }
 
+    fun triggerPhoneVoiceInput(forcePcDirect: Boolean = false) {
+        val pcDirect = forcePcDirect || _ui.value.selectedTab == 1
+        _ui.update {
+            it.copy(
+                phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
+                phoneVoiceFallbackPcDirect = pcDirect,
+            )
+        }
+    }
+
+    fun onPhoneSpeechRecognized(text: String?) {
+        val cleaned = text?.trim().orEmpty()
+        if (cleaned.isBlank()) return
+        val pcDirect = _ui.value.phoneVoiceFallbackPcDirect || _ui.value.selectedTab == 1
+        if (pcDirect) {
+            sendSystemCommand(cleaned)
+        } else if (_ui.value.voiceAutoSend) {
+            submitInput(overrideText = cleaned)
+        } else {
+            updateInput(cleaned)
+            showToast("已识别到输入框，核对后点发送")
+        }
+    }
+
     fun cancelVoiceRecording() {
         voiceJob?.cancel()
         recorder.cancel()
-        _ui.update { it.copy(isRecording = false, isTranscribing = false, micAmplitude = 0f) }
+        activeVoicePcDirect = false
+        _ui.update { it.copy(isRecording = false, isTranscribing = false, voiceForcePcDirect = false, micAmplitude = 0f) }
     }
 }

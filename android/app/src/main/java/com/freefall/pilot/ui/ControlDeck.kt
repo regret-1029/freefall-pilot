@@ -91,7 +91,28 @@ internal fun ControlDeck(vm: PilotViewModel, state: PilotUiState, modifier: Modi
             "keyboard" -> BoxWithConstraints(Modifier.fillMaxSize()) {
                 ComputerKeyboard(vm, state.imeText, compact = maxHeight < 258.dp)
             }
-            "remote" -> Column(Modifier.verticalScroll(rememberScrollState())) {
+            "remote" -> Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VoiceHoldButton(
+                    vm = vm,
+                    state = state,
+                    forcePcDirect = true,
+                    compact = false,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("打开浏览器", "打开抖音", "向下滚动", "返回桌面", "复制", "粘贴").forEach { phrase ->
+                        SuggestionChip(
+                            onClick = { vm.sendSystemCommand(phrase) },
+                            label = { Text(phrase, fontSize = 12.sp) },
+                        )
+                    }
+                }
                 SystemQuickCommandsGrid(vm::sendSystemCommand)
             }
         }
@@ -185,14 +206,14 @@ private fun PrecisionTrackpadBody(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("左键", if (dragging) "松开拖拽" else "开始拖拽", "右键").forEachIndexed { index, title ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf("左键", if (dragging) "松开拖拽" else "拖拽", "右键").forEachIndexed { index, title ->
                 Surface(
                     onClick = {
                         if (index == 1) vm.toggleTrackpadDrag() else vm.trackpadClick(right = index == 2)
                     },
                     shape = RoundedCornerShape(15.dp),
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     color = if (index == 1 && dragging) cs.primary else cs.surface,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -204,6 +225,13 @@ private fun PrecisionTrackpadBody(
                     }
                 }
             }
+            VoiceHoldButton(
+                vm = vm,
+                state = state,
+                forcePcDirect = true,
+                compact = true,
+                modifier = Modifier.height(46.dp),
+            )
         }
     }
 }
@@ -369,15 +397,15 @@ private fun WasdControllerBody(
         }
 
         // Bottom action row
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (isMouse) {
-                listOf("左键", if (dragging) "松开拖拽" else "开始拖拽", "右键").forEachIndexed { index, title ->
+                listOf("左键", if (dragging) "松开拖拽" else "拖拽", "右键").forEachIndexed { index, title ->
                     Surface(
                         onClick = {
                             if (index == 1) vm.toggleTrackpadDrag() else vm.trackpadClick(right = index == 2)
                         },
                         shape = RoundedCornerShape(15.dp),
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).height(46.dp),
                         color = if (index == 1 && dragging) cs.primary else cs.surface,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -400,7 +428,7 @@ private fun WasdControllerBody(
                             }
                         },
                         shape = RoundedCornerShape(15.dp),
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).height(46.dp),
                         color = cs.surface,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -409,12 +437,19 @@ private fun WasdControllerBody(
                     }
                 }
             }
+            VoiceHoldButton(
+                vm = vm,
+                state = state,
+                forcePcDirect = true,
+                compact = true,
+                modifier = Modifier.height(46.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun WasdHoldKey(
+internal fun WasdHoldKey(
     label: String,
     sub: String,
     modifier: Modifier = Modifier,

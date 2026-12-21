@@ -453,8 +453,9 @@ def get_primary_display_geometry() -> tuple[int, int, int, int]:
 def capture_screen_jpeg(
     seq: int,
     *,
-    max_edge: int = 1280,
-    jpeg_quality: int = 60,
+    max_edge: int = 1440,
+    jpeg_quality: int = 78,
+    subsampling: int = 0,
     display_index: int = 1,
     target_hwnd: int | None = None,
     draw_cursor: bool = True,
@@ -464,8 +465,8 @@ def capture_screen_jpeg(
 
     When `target_hwnd` is specified and the window is closed, minimized, invisible, or cannot be
     located cleanly, returns `None` instead of silently expanding capture to the full desktop.
-    When `fast_scale=True` on Windows, uses thread-local Win32 `StretchBlt` directly to target
-    dimensions for low-latency 20-25 FPS mobile streaming.
+    Uses thread-local persistent `mss` + crisp `BOX` area-averaging + `4:4:4` JPEG (`subsampling=0`)
+    so desktop UI text remains razor-sharp at 13-16 FPS without GDI nearest-neighbor jaggedness.
     """
     ensure_dpi_aware()
     ts = time.monotonic()
@@ -506,17 +507,10 @@ def capture_screen_jpeg(
             used_hwnd = target_hwnd
         left, top, sw, sh = int(grab_box["left"]), int(grab_box["top"]), int(grab_box["width"]), int(grab_box["height"])
 
-        if fast_scale and sys.platform == "win32" and max_edge > 0 and max(sw, sh) > max_edge:
-            scale = max_edge / float(max(sw, sh))
-            dw = max(2, int(round(sw * scale)))
-            dh = max(2, int(round(sh * scale)))
-            img = _get_tls_gdi().grab_scaled(left, top, sw, sh, dw, dh)
-
-        if img is None:
-            raw = sct.grab(grab_box)
-            img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1).copy()
+        raw = sct.grab(grab_box)
+        # Zero-copy view into mss buffer; resize allocates a fresh image below (copy only when unresized)
+        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
     except Exception:
-        # Reset potentially stale thread-local mss handle on display change
         _TLS.mss_instance = None
         if target_hwnd is not None:
             return None
@@ -530,15 +524,24 @@ def capture_screen_jpeg(
         scale = max_edge / float(max(w, h))
         nw = max(2, int(round(w * scale)))
         nh = max(2, int(round(h * scale)))
-        img = img.resize((nw, nh), Image.Resampling.BILINEAR)
+        resample = Image.Resampling.BOX if fast_scale else Image.Resampling.BILINEAR
+        img = img.resize((nw, nh), resample)
         w, h = nw, nh
+    elif draw_cursor:
+        img = img.copy()
 
     cursor = get_cursor_pos() if draw_cursor else None
     if cursor is not None:
         _draw_cursor_on_image(img, cursor[0], cursor[1], left, top, sw, sh)
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=max(20, min(95, jpeg_quality)), optimize=False)
+    img.save(
+        buf,
+        format="JPEG",
+        quality=max(20, min(95, jpeg_quality)),
+        subsampling=subsampling,
+        optimize=False,
+    )
     return CapturedFrame(
         seq=seq,
         ts=ts,

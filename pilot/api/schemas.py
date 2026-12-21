@@ -28,6 +28,7 @@ class ViewportRequest(BaseModel):
     title: str | None = None
     focus: bool = True
     watch: bool | None = None
+    quality: str | None = None  # smooth | hd | ultra
 
 
 class TaskCreateRequest(BaseModel):

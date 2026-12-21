@@ -55,6 +55,10 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         if req.watch is not None:
             w = state.brain.set_watch(req.watch)
             res.update(w)
+        if req.quality is not None:
+            q = state.brain.set_stream_quality(req.quality)
+            res["stream_quality"] = q
+            await state.brain.push_single_frame()
         state.ledger.audit(actor=actor, action="viewport", target=str(res.get("title")), risk="low", outcome="ok", source_ip=ip)
         state.bus.publish("viewport.updated", **res)
         return {"ok": True, **res}
@@ -344,6 +348,13 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             msg = str(res.get("message") or "")
             if "不可达" in msg or "尚未升级" in msg or not res.get("text"):
                 res = await state.asr.transcribe_wav(wav)
+        elif not res.get("ok") and not state.asr.available():
+            res = {
+                "ok": False,
+                "text": "",
+                "asr_unavailable": True,
+                "message": "电脑端未装离线语音模型，可改用手机自带语音输入",
+            }
         state.ledger.audit(
             actor=actor,
             action="transcribe",
@@ -375,8 +386,10 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         )
 
     @app.get("/api/v1/screen.mjpeg")
-    async def screen_mjpeg(request: Request) -> StreamingResponse:
+    async def screen_mjpeg(request: Request, quality: str | None = None) -> StreamingResponse:
         auth.require_device_or_internal(request)
+        if quality in ("smooth", "hd", "ultra"):
+            state.brain.set_stream_quality(quality)
         lease_id = "mjpeg-" + uuid.uuid4().hex[:8]
         state.power.acquire(lease_id)
         state.brain.active_mjpeg_viewers += 1

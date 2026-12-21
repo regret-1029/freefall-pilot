@@ -100,40 +100,65 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                 }
             }
         }
-        Row(Modifier.height(48.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = selectable, role = Role.Button, onClickLabel = "切换助手", onClick = onAgents)
-                .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AgentBadge(target, size = 25.dp)
-                Text(if (reply == null) name else "$name · #${reply.localId}", style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (reply == null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = cs.onSurfaceVariant)
+        val pcDirect = state.selectedTab == 1
+        Row(Modifier.height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (pcDirect) {
+                Row(
+                    Modifier.weight(1f).fillMaxHeight().padding(horizontal = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Icon(Icons.Rounded.RecordVoiceOver, null, Modifier.size(21.dp), tint = cs.secondary)
+                    Text(
+                        "语音/文字控电脑",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = selectable, role = Role.Button, onClickLabel = "切换助手", onClick = onAgents)
+                    .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    AgentBadge(target, size = 24.dp)
+                    Text(if (reply == null) name else "$name · #${reply.localId}", style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (reply == null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = cs.onSurfaceVariant)
+                }
             }
-            if (reply != null) {
+            if (reply != null && !pcDirect) {
                 IconButton(onClick = { vm.setReplyTarget(null) }, enabled = !busy) {
                     Icon(Icons.Rounded.Close, "结束续聊", Modifier.size(18.dp))
                 }
             }
-            if (target == "codex" && staged == null) {
+            if (!pcDirect && target == "codex" && staged == null) {
                 IconButton(enabled = !busy && !state.streamInterrupted && state.screenBitmap != null &&
-                    state.status?.brain?.viewportStatus != "paused_unavailable", onClick = vm::stagePreviewAttachment) {
-                    if (state.stagingFrame) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.AddPhotoAlternate, "附上本次电脑截图", Modifier.size(23.dp))
+                    state.status?.brain?.viewportStatus != "paused_unavailable", onClick = vm::stagePreviewAttachment,
+                    modifier = Modifier.size(36.dp)) {
+                    if (state.stagingFrame) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Outlined.AddPhotoAlternate, "附上本次电脑截图", Modifier.size(20.dp))
                 }
             }
-            if (!editing && reply == null) {
-                TextButton(enabled = !busy, onClick = vm::toggleVoiceAutoSend, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Icon(if (state.voiceAutoSend) Icons.Outlined.Bolt else Icons.Outlined.EditNote, null,
-                        Modifier.size(19.dp), tint = if (state.voiceAutoSend) cs.secondary else cs.onSurfaceVariant)
-                    Spacer(Modifier.width(3.dp))
-                    Text(if (state.voiceAutoSend) "松手直发" else "先转文字", color = if (state.voiceAutoSend) cs.secondary
-                        else cs.onSurfaceVariant, fontSize = 13.sp)
+            if (!pcDirect && !editing) {
+                IconButton(enabled = !busy, onClick = vm::toggleVoiceAutoSend, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        if (state.voiceAutoSend) Icons.Outlined.Bolt else Icons.Outlined.EditNote,
+                        if (state.voiceAutoSend) "松手直发已开启" else "先转文字模式",
+                        Modifier.size(19.dp),
+                        tint = if (state.voiceAutoSend) cs.secondary else cs.onSurfaceVariant,
+                    )
                 }
-            } else if (!editing && state.voiceAutoSend) {
-                IconButton(enabled = !busy, onClick = vm::toggleVoiceAutoSend) {
-                    Icon(Icons.Outlined.Bolt, "松手直发已开启，点击关闭", tint = cs.secondary)
-                }
+            }
+            // Clear 2-way toggle: Send to AI vs Direct Voice/Command Computer Control
+            Row(
+                Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                DockModeChip("发给AI", !pcDirect, enabled = !busy) { vm.setTab(0) }
+                DockModeChip("控电脑", pcDirect, enabled = !busy) { vm.setTab(1) }
             }
         }
         if (editing) {
@@ -150,14 +175,19 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
                     decorationBox = { inner ->
                         Box {
-                            if (state.inputText.isEmpty()) Text(if (reply == null) "发消息给 $name" else "继续追问 $name",
+                            if (state.inputText.isEmpty()) Text(
+                                when {
+                                    pcDirect -> "说/输电脑指令（如 打开抖音 / 调大音量）"
+                                    reply == null -> "发消息给 $name"
+                                    else -> "继续追问 $name"
+                                },
                                 color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             inner()
                         }
                     })
                 FilledIconButton(onClick = { vm.submitInput() }, enabled = state.inputText.isNotBlank() && !busy) {
                     if (state.submitting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Rounded.ArrowUpward, "发送给 $name")
+                    else Icon(Icons.Rounded.ArrowUpward, if (pcDirect) "执行电脑指令" else "发送给 $name")
                 }
             }
         } else {
@@ -165,16 +195,51 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(onClick = { onTyping(true) }, enabled = !busy, shape = CircleShape, color = cs.surface,
                     border = BorderStroke(1.dp, cs.outlineVariant), modifier = Modifier.size(56.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Keyboard, "打字给 $name", Modifier.size(25.dp)) }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Keyboard, if (pcDirect) "输入电脑指令" else "打字给 $name", Modifier.size(25.dp))
+                    }
                 }
-                VoiceButton(vm, state, Modifier.weight(1f).height(56.dp))
+                VoiceHoldButton(
+                    vm = vm,
+                    state = state,
+                    forcePcDirect = pcDirect,
+                    compact = false,
+                    modifier = Modifier.weight(1f).height(56.dp),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun VoiceButton(vm: PilotViewModel, state: PilotUiState, modifier: Modifier) {
+private fun DockModeChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) cs.surface else cs.surfaceVariant,
+        tonalElevation = if (selected) 1.dp else 0.dp,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) cs.secondary else cs.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun VoiceHoldButton(
+    vm: PilotViewModel,
+    state: PilotUiState,
+    forcePcDirect: Boolean = false,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var cancelling by remember { mutableStateOf(false) }
@@ -183,25 +248,42 @@ private fun VoiceButton(vm: PilotViewModel, state: PilotUiState, modifier: Modif
     }
     val cs = MaterialTheme.colorScheme
     val recording = state.isRecording
+    val isPcVoice = forcePcDirect || state.selectedTab == 1
     val bg by animateColorAsState(when {
         recording && cancelling -> cs.error
         recording -> cs.secondary
+        isPcVoice -> cs.secondary
         else -> cs.primary
     }, label = "recording")
-    val fg = if (recording) { if (cancelling) cs.onError else cs.onSecondary } else cs.onPrimary
-    val label = when {
-        state.isTranscribing -> "正在识别…"
-        recording && cancelling -> "松手取消"
-        recording -> if (state.voiceAutoSend) "松手发送 · 上滑取消" else "松手转文字 · 上滑取消"
-        state.voiceAutoSend -> "按住说话 · 松手发送"
-        else -> "按住说话"
+    val fg = when {
+        recording && cancelling -> cs.onError
+        recording || isPcVoice -> cs.onSecondary
+        else -> cs.onPrimary
+    }
+    val label = if (compact) {
+        when {
+            state.isTranscribing -> "识别中"
+            recording && cancelling -> "松手取消"
+            recording -> "松手执行"
+            else -> "语音控"
+        }
+    } else {
+        when {
+            state.isTranscribing -> "正在识别…"
+            recording && cancelling -> "松手取消"
+            recording && isPcVoice -> "松手执行电脑指令 · 上滑取消"
+            recording -> if (state.voiceAutoSend) "松手发送 · 上滑取消" else "松手转文字 · 上滑取消"
+            isPcVoice -> "按住说话 · 语音控电脑"
+            state.voiceAutoSend -> "按住说话 · 松手发送"
+            else -> "按住说话"
+        }
     }
     DisposableEffect(vm) {
         onDispose { if (vm.ui.value.isRecording) vm.cancelVoiceRecording() }
     }
     Box(modifier.clip(CircleShape).background(bg)
         .semantics(mergeDescendants = true) { role = Role.Button }
-        .pointerInput(vm) {
+        .pointerInput(vm, forcePcDirect) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
@@ -212,7 +294,7 @@ private fun VoiceButton(vm: PilotViewModel, state: PilotUiState, modifier: Modif
                     return@awaitEachGesture
                 }
                 cancelling = false
-                if (!vm.startVoiceRecording()) return@awaitEachGesture
+                if (!vm.startVoiceRecording(forcePcDirect = forcePcDirect)) return@awaitEachGesture
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 try {
                     while (true) {
@@ -231,17 +313,37 @@ private fun VoiceButton(vm: PilotViewModel, state: PilotUiState, modifier: Modif
                 }
             }
         }, contentAlignment = Alignment.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (state.isTranscribing) CircularProgressIndicator(Modifier.size(19.dp), color = fg, strokeWidth = 2.dp)
-            else Canvas(Modifier.size(24.dp)) {
-                for (i in 0..6) {
-                    val x = size.width * (i + 1) / 8f
-                    val h = size.height * listOf(.16f, .40f, .72f, .98f, .60f, .35f, .14f)[i] *
-                        (if (recording) .4f + state.micAmplitude else .85f)
-                    drawLine(fg, Offset(x, center.y - h / 2), Offset(x, center.y + h / 2), 1.9.dp.toPx(), StrokeCap.Round)
+        Row(
+            modifier = if (compact) Modifier.padding(horizontal = 10.dp) else Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 10.dp),
+        ) {
+            if (state.isTranscribing) {
+                CircularProgressIndicator(Modifier.size(if (compact) 14.dp else 19.dp), color = fg, strokeWidth = 2.dp)
+            } else if (compact) {
+                Icon(Icons.Rounded.Mic, null, Modifier.size(16.dp), tint = fg)
+            } else {
+                Canvas(Modifier.size(24.dp)) {
+                    for (i in 0..6) {
+                        val x = size.width * (i + 1) / 8f
+                        val h = size.height * listOf(.16f, .40f, .72f, .98f, .60f, .35f, .14f)[i] *
+                            (if (recording) .4f + state.micAmplitude else .85f)
+                        drawLine(fg, Offset(x, center.y - h / 2), Offset(x, center.y + h / 2), 1.9.dp.toPx(), StrokeCap.Round)
+                    }
                 }
             }
-            Text(label, color = fg, fontSize = if (recording) 14.sp else 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                label,
+                color = fg,
+                fontSize = when {
+                    compact -> 12.sp
+                    recording -> 14.sp
+                    else -> 16.sp
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

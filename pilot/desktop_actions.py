@@ -270,3 +270,148 @@ def try_instant_desktop_action(
         if not committed:
             return {**plan, "aborted": True}
     return plan
+
+
+_TYPE_CMD_RE = re.compile(r"^(?:请|帮我)?(?:输入|打字|写入|粘贴)\s*[:：]?\s*(.+)$")
+
+
+def execute_builtin_voice_command(
+    text: str,
+    *,
+    injector: Any,
+    stop_gate: Any,
+    generation: int,
+    launcher_dir: Path | None = None,
+    set_clipboard_fn: Any = None,
+    allow_high_risk: bool = False,
+) -> dict[str, Any] | None:
+    """Native Windows fallback for voice computer control (works without external voice-ai-launcher).
+
+    Every mutating Win32 action is strictly fenced by `stop_gate.run_if_valid(generation, ...)`.
+    Returns a result dict if handled, or None if unrecognized.
+    """
+    raw = text.strip().rstrip("。！!？?")
+    if not raw:
+        return None
+    low = raw.lower().replace(" ", "")
+
+    def _fenced(fn: Any, *args: Any) -> bool:
+        ok, _ = stop_gate.run_if_valid(generation, fn, *args)
+        return bool(ok)
+
+    # 1) Volume & Media keys (native Win32 VK_VOLUME_* / VK_MEDIA_*)
+    if any(k in low for k in ("音量加", "音量+", "调大音量", "声音大", "放大声音", "增大音量")):
+        steps = 4 if any(k in low for k in ("很多", "最大", "大点")) else 2
+        for _ in range(steps):
+            if not _fenced(injector.press_combo, ["volume_up"]):
+                return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已调大电脑音量"}
+
+    if any(k in low for k in ("音量减", "音量-", "调小音量", "声音小", "降低音量", "减小音量")):
+        steps = 4 if any(k in low for k in ("很多", "最小", "小点")) else 2
+        for _ in range(steps):
+            if not _fenced(injector.press_combo, ["volume_down"]):
+                return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已调小电脑音量"}
+
+    if any(k in low for k in ("静音", "取消静音", "闭麦")):
+        if not _fenced(injector.press_combo, ["volume_mute"]):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已切换静音"}
+
+    if low in ("播放暂停", "暂停", "播放", "继续播放", "暂停播放"):
+        if not _fenced(injector.press_combo, ["media_play_pause"]):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已切换播放/暂停"}
+
+    if low in ("下一首", "切歌", "下一曲", "下一个视频"):
+        if not _fenced(injector.press_combo, ["media_next"]):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已切换下一首"}
+
+    if low in ("上一首", "上一曲"):
+        if not _fenced(injector.press_combo, ["media_prev"]):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已切换上一首"}
+
+    # 2) Navigation, scrolling, mouse clicks & common shortcuts
+    if any(k in low for k in ("向下滚", "往下滚", "向下滑", "往下滑", "下一页", "下翻")):
+        if not _fenced(injector.scroll_here, 0, -6):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已向下滚动页面"}
+
+    if any(k in low for k in ("向上滚", "往上滚", "向上滑", "往上滑", "上一页", "上翻")):
+        if not _fenced(injector.scroll_here, 0, 6):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已向上滚动页面"}
+
+    if low in ("点击", "左键", "左键点击", "点一下"):
+        if not _fenced(injector.click_here, "left", 1):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已在当前光标位置左键点击"}
+
+    if low in ("双击", "左键双击"):
+        if not _fenced(injector.click_here, "left", 2):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已在当前光标位置双击"}
+
+    if low in ("右键", "右键点击"):
+        if not _fenced(injector.click_here, "right", 1):
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": "已在当前光标位置右键点击"}
+
+    shortcut_map: list[tuple[tuple[str, ...], list[str], str]] = [
+        (("回车", "按回车", "确认", "发送"), ["return"], "已按下回车"),
+        (("退格", "删除", "删掉"), ["backspace"], "已按下退格"),
+        (("退出", "取消", "esc"), ["escape"], "已按下 Esc"),
+        (("切窗口", "切换窗口", "下一个窗口"), ["alt", "tab"], "已切换窗口"),
+        (("返回桌面", "回到桌面", "显示桌面", "最小化全部"), ["win", "d"], "已切换显示桌面"),
+        (("复制",), ["ctrl", "c"], "已执行复制 (Ctrl+C)"),
+        (("粘贴",), ["ctrl", "v"], "已执行粘贴 (Ctrl+V)"),
+        (("撤销", "撤回"), ["ctrl", "z"], "已执行撤销 (Ctrl+Z)"),
+        (("全选",), ["ctrl", "a"], "已执行全选 (Ctrl+A)"),
+        (("刷新", "刷新页面"), ["f5"], "已刷新页面 (F5)"),
+        (("截屏", "截图", "电脑截屏"), ["win", "shift", "s"], "已呼出系统截图工具"),
+    ]
+    for aliases, combo, msg in shortcut_map:
+        if low in aliases:
+            if not _fenced(injector.press_combo, combo):
+                return {"ok": False, "message": "已被急停拦截"}
+            return {"ok": True, "message": msg}
+
+    # 3) Dictate text directly into current PC cursor: "输入 xxx" / "打字 xxx"
+    tm = _TYPE_CMD_RE.match(raw)
+    if tm:
+        content = tm.group(1).strip()
+        if content:
+            if set_clipboard_fn is not None and set_clipboard_fn(content):
+                import time as _t
+
+                _t.sleep(0.05)
+                if not _fenced(injector.press_combo, ["ctrl", "v"]):
+                    return {"ok": False, "message": "已被急停拦截"}
+            else:
+                for ch in content[:300]:
+                    if not _fenced(injector.type_unicode_char, ch):
+                        return {"ok": False, "message": "已被急停拦截"}
+            return {"ok": True, "message": f"已输入到电脑光标处：{content[:40]}"}
+
+    # 4) High-risk commands (ONLY when caller already verified 409 confirm + PIN!)
+    if allow_high_risk:
+        if any(k in low for k in ("锁屏", "锁定电脑", "锁住电脑")):
+            import ctypes as _ct
+
+            if sys.platform == "win32":
+                if not _fenced(_ct.windll.user32.LockWorkStation):
+                    return {"ok": False, "message": "已被急停拦截"}
+            return {"ok": True, "message": "已锁定电脑屏幕"}
+
+    # 5) Instant open website / desktop app ("打开抖音", "打开记事本", "在B站搜Rust")
+    plan = detect_instant_desktop_action(raw, launcher_dir=launcher_dir)
+    if plan is not None:
+        committed = execute_instant_desktop_action(plan, stop_gate=stop_gate, generation=generation)
+        if not committed:
+            return {"ok": False, "message": "已被急停拦截"}
+        return {"ok": True, "message": str(plan.get("reply") or f"已打开 {plan.get('title')}")}
+
+    return None

@@ -151,3 +151,51 @@ def test_move_rel_uses_exact_physical_delta() -> None:
     expected_x = int(round(1004 * 65535 / 2559))
     expected_y = int(round(498 * 65535 / 1599))
     assert sent[0] == (expected_x, expected_y)
+
+
+def test_builtin_voice_commands_and_stream_quality_presets(tmp_path: Path) -> None:
+    cfg, cfg_path = load_or_create_config(tmp_path / "config.json")
+    cfg.data_dir = str(tmp_path)
+    cfg.brain_port = 19954
+    cfg.keep_awake_on_active = False
+
+    app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_dummy_frame)
+    pilot = app.state.pilot
+    inj = pilot.executor.injector
+    inj.press_combo = MagicMock()
+    inj.scroll_here = MagicMock()
+    inj.click_here = MagicMock()
+
+    async def _offline_launcher(text: str, confirm: bool = False):
+        return {"ok": False, "message": "voice-ai-launcher 不可达"}
+
+    pilot.launcher.execute_command = _offline_launcher  # type: ignore[method-assign]
+
+    with TestClient(app) as client:
+        tok = _pair_android(client)
+        hdrs = {"X-Pilot-Token": tok}
+
+        # Stream quality switching: default hd -> ultra -> smooth
+        st0 = client.get("/api/v1/status", headers=hdrs).json()
+        assert st0["brain"]["stream_quality"] == "hd"
+        vp = client.post("/api/v1/viewport", json={"quality": "ultra"}, headers=hdrs).json()
+        assert vp["ok"] is True and vp["stream_quality"] == "ultra"
+        vp2 = client.post("/api/v1/viewport", json={"quality": "smooth"}, headers=hdrs).json()
+        assert vp2["ok"] is True and vp2["stream_quality"] == "smooth"
+
+        # Built-in voice commands work without external voice-ai-launcher
+        r1 = client.post("/api/v1/commands", json={"text": "调大音量"}, headers=hdrs)
+        assert r1.status_code == 200 and r1.json()["ok"] is True
+        inj.press_combo.assert_called_with(["volume_up"])
+
+        r2 = client.post("/api/v1/commands", json={"text": "向下滚动"}, headers=hdrs)
+        assert r2.status_code == 200 and r2.json()["ok"] is True
+        inj.scroll_here.assert_called_once_with(0, -6)
+
+        r3 = client.post("/api/v1/commands", json={"text": "左键点击"}, headers=hdrs)
+        assert r3.status_code == 200 and r3.json()["ok"] is True
+        inj.click_here.assert_called_once_with("left", 1)
+
+        # E-Stop blocks built-in voice commands (423)
+        pilot.stop_gate.trip()
+        assert client.post("/api/v1/commands", json={"text": "静音"}, headers=hdrs).status_code == 423
