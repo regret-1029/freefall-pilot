@@ -429,4 +429,53 @@ class PilotApiTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun meshHostHelpersAndFriendlyNetworkDiagnostics() = runTest {
+        assertTrue(com.freefall.pilot.data.isCgnatMeshHost("100.88.1.5"))
+        assertTrue(com.freefall.pilot.data.isCgnatMeshHost("my-pc.tail123.ts.net"))
+        assertFalse(com.freefall.pilot.data.isCgnatMeshHost("100.207.114.46"))
+        assertTrue(com.freefall.pilot.data.isPrivateOrMeshHost("100.88.1.5"))
+        assertTrue(com.freefall.pilot.data.isPrivateOrMeshHost("192.168.1.20"))
+        assertFalse(com.freefall.pilot.data.isPrivateOrMeshHost("example.com"))
+
+        // Cellular carrier source (including China carrier 100.207.x) -> private LAN timeout produces clear Chinese Wi-Fi/Mesh guidance
+        val msgCell = api.friendlyNetworkError(
+            "http://10.11.225.178:8790",
+            java.net.SocketTimeoutException("failed to connect to /10.11.225.178 (port 8790) from /100.207.114.46 (port 32992) after 8000ms"),
+        )
+        assertTrue(msgCell.contains("4G/5G") && msgCell.contains("Wi-Fi"))
+
+        // Mesh VPN IP timeout explains checking Tailscale/PGY & port 8790
+        val msgMesh = api.friendlyNetworkError(
+            "http://100.88.1.5:8790",
+            java.net.SocketTimeoutException("failed to connect to /100.88.1.5 (port 8790) after 8000ms"),
+        )
+        assertTrue(msgMesh.contains("Tailscale") && msgMesh.contains("8790"))
+
+        // Pair response auto-syncs remote_url into store for automatic 5G failover
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "token": "tok-mesh",
+                  "stop_token": "stop-mesh",
+                  "device_name": "PC-Home",
+                  "network": {
+                    "lan_url": "http://192.168.1.25:8790",
+                    "remote_url": "http://100.88.1.5:8790",
+                    "vpn_url": "http://100.88.1.5:8790",
+                    "vpn_provider": "tailscale"
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        store.lanUrl = ""
+        store.remoteUrl = ""
+        val pr = api.pair(server.url("").toString().trimEnd('/'), "inv-mesh")
+        assertTrue(pr.ok)
+        assertEquals("http://100.88.1.5:8790", store.remoteUrl)
+    }
 }

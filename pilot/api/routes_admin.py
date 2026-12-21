@@ -122,7 +122,7 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
         dev = state.ledger.register_device(device_id, req.device_name.strip() or "Mobile", raw_token)
         state.ledger.audit(actor=f"device:{device_id}", action="pair", target=dev["name"], outcome="ok", source_ip=ip)
 
-        body: dict[str, Any] = {"ok": True, "device": dev}
+        body: dict[str, Any] = {"ok": True, "device": dev, "network": state.tunnel.client_endpoints()}
         if req.client.strip().lower() == "android":
             body["token"] = raw_token
             body["stop_token"] = state.cfg.get_stop_token()

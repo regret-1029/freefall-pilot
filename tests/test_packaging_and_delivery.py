@@ -30,13 +30,13 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.4.8"
+    assert m_py and m_py.group(1) == __version__ == "0.4.9"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert f'versionName = "{__version__}"' in gradle
     m_vc = re.search(r"versionCode\s*=\s*(\d+)", gradle)
-    assert m_vc and int(m_vc.group(1)) >= 14
+    assert m_vc and int(m_vc.group(1)) >= 15
 
     # Default config & example config must not leak author-specific paths
     assert PilotConfig().agent_workdir == ""
@@ -170,3 +170,33 @@ def test_tray_icon_generation(tmp_path: Path) -> None:
     ico = tmp_path / "app.ico"
     export_ico(ico)
     assert ico.exists() and ico.stat().st_size > 100
+
+
+def test_tunnel_classifies_physical_lan_mesh_vpn_and_filters_proxy_tun() -> None:
+    from pilot.tunnel import classify_local_networks, parse_windows_ipconfig
+
+    sample = """
+Ethernet adapter cfw-tap:
+   IPv4 Address. . . . . . . . . . . : 198.18.0.1
+   Default Gateway . . . . . . . . . : 198.18.0.2
+
+Ethernet adapter VirtualBox Host-Only Network:
+   IPv4 Address. . . . . . . . . . . : 192.168.56.1
+
+Unknown adapter Tailscale:
+   IPv4 Address. . . . . . . . . . . : 100.88.1.5
+
+Wireless LAN adapter WLAN:
+   IPv4 Address. . . . . . . . . . . : 192.168.1.25
+   Default Gateway . . . . . . . . . : 192.168.1.1
+"""
+    adapters = parse_windows_ipconfig(sample)
+    net = classify_local_networks(
+        adapters=adapters,
+        tailscale_info={"installed": True, "connected": True, "dns_name": "demo.ts.net", "ips": ["100.88.1.5"]},
+    )
+    assert net["lan_ips"][0] == "192.168.1.25"
+    assert "198.18.0.1" not in net["lan_ips"]
+    assert "192.168.56.1" not in net["lan_ips"]
+    assert net["vpn_ips"] == ["100.88.1.5"]
+    assert net["vpn_provider"] == "tailscale"

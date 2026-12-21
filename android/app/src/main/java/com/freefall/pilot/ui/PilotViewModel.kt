@@ -41,6 +41,7 @@ data class PilotUiState(
     val baseUrl: String = "",
     val lanUrl: String = "",
     val remoteUrl: String = "",
+    val usingRemoteLink: Boolean = false,
     val deviceName: String = "Windows-PC",
     val darkTheme: Boolean = false,
     val selectedTab: Int = 0, // 0 = AI Takeover, 1 = System Commands
@@ -133,6 +134,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private var voiceJob: Job? = null
     private var attachmentJob: Job? = null
     private var preFullscreenQuality: String = "native"
+    private var autoDowngradedForRemote: Boolean = false
     @Volatile
     private var activeVoicePcDirect: Boolean = false
 
@@ -486,6 +488,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val tkRes = api.getTasks(40)
+            val prevRemote = _ui.value.usingRemoteLink
+            val nowRemote = store.remoteUrl.isNotBlank() &&
+                store.baseUrl == store.remoteUrl &&
+                store.baseUrl != store.lanUrl
             _ui.update {
                 val st = stRes.data ?: it.status
                 val validIds = st?.agents?.map { a -> a.id }.orEmpty()
@@ -501,6 +507,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 it.copy(
                     baseUrl = store.baseUrl,
+                    lanUrl = store.lanUrl,
+                    remoteUrl = store.remoteUrl,
+                    usingRemoteLink = nowRemote,
                     selectedAgent = agent,
                     status = st,
                     deviceName = st?.deviceName ?: it.deviceName,
@@ -515,6 +524,15 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                         apk.available && apk.versionCode > BuildConfig.VERSION_CODE
                     },
                 )
+            }
+            if (!prevRemote && nowRemote && _ui.value.streamQuality == "native") {
+                autoDowngradedForRemote = true
+                setStreamQuality("hd", silent = true)
+                showToast("已切至远程组网，画质自动调至 1080p 保证流畅（顶部可随时切回原画）")
+            } else if (prevRemote && !nowRemote && autoDowngradedForRemote) {
+                autoDowngradedForRemote = false
+                setStreamQuality("native", silent = true)
+                showToast("已切回局域网 Wi-Fi，自动恢复原画画质")
             }
         }
     }

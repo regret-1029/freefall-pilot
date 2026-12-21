@@ -60,6 +60,32 @@ class PilotApi(
             .header("X-Pilot-Token", store.deviceToken)
     }
 
+    /** Translate raw socket/timeout exceptions into actionable Chinese network diagnostics. */
+    fun friendlyNetworkError(targetBaseUrl: String, err: Throwable): String {
+        val raw = (err.message ?: err.javaClass.simpleName).trim()
+        val low = raw.lowercase()
+        val targetHost = runCatching { URI(targetBaseUrl.trim()).host }.getOrNull().orEmpty()
+        val targetIsMesh = targetHost.isNotBlank() && isCgnatMeshHost(targetHost)
+        val targetIsLan = targetHost.isNotBlank() && isPrivateOrMeshHost(targetHost) && !targetIsMesh
+        val fromCellularCgnat = Regex("""from\s+/100\.\d{1,3}\.""").containsMatchIn(low)
+
+        return when {
+            low.contains("econnrefused") || low.contains("connection refused") ->
+                "电脑拒绝连接（8790 端口未启动）：请确认电脑上的掌舵程序正在运行"
+            (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsLan && fromCellularCgnat ->
+                "检测到手机正使用 4G/5G 流量，无法直连电脑内网（$targetHost）：请先连上与电脑同一个 Wi-Fi；若想用 5G 远程连，请在电脑和手机同时开启 Tailscale / 蒲公英 异地组网"
+            (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsMesh ->
+                "连接组网地址（$targetHost）超时：请确认①手机与电脑的 Tailscale/蒲公英 已同时开启，②电脑防火墙已放行 8790 端口"
+            (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsLan ->
+                "连接电脑内网（$targetHost）超时：请确认①手机与电脑连在同一个 Wi-Fi，②电脑 Windows 防火墙已放行 8790 端口，③电脑未开启代理软件 TUN 模式或校园网 AP 隔离"
+            low.contains("unable to resolve host") || low.contains("unknownhost") ->
+                "无法解析电脑地址（$targetHost）：请检查手机网络或远程地址是否正确"
+            low.contains("ssl") || low.contains("handshake") ->
+                "HTTPS 安全连接失败：若使用 Tailscale/蒲公英 IP，请改用 http://地址:8790"
+            else -> "连接失败：$raw"
+        }
+    }
+
     /** Parse scanned QR link like `http://192.168.1.10:8790/?invite=xxxx` */
     fun parsePairQr(raw: String): Pair<String, String>? {
         val trimmed = raw.trim()
@@ -112,13 +138,23 @@ class PilotApi(
                     return@withContext ApiResult(false, resp.code, message = "服务端未返回 Android 设备令牌，请升级 PC 端 pilot")
                 }
                 store.baseUrl = cleanBase
-                if (cleanBase.startsWith("https://")) store.remoteUrl = cleanBase else store.lanUrl = cleanBase
+                if (cleanBase.startsWith("https://") || isCgnatMeshUrl(cleanBase)) {
+                    store.remoteUrl = cleanBase
+                } else {
+                    store.lanUrl = cleanBase
+                }
+                obj.optJSONObject("network")?.let { net ->
+                    val srvLan = net.optString("lan_url", "").trim().trimEnd('/')
+                    val srvRemote = net.optString("remote_url", "").trim().trimEnd('/')
+                    if (srvLan.isNotBlank() && store.lanUrl.isBlank()) store.lanUrl = srvLan
+                    if (srvRemote.isNotBlank() && store.remoteUrl.isBlank()) store.remoteUrl = srvRemote
+                }
                 store.deviceToken = token
                 store.stopToken = stopToken
                 store.deviceName = pcName
                 ApiResult(true, resp.code, data = pcName, message = "已配对 $pcName")
             }
-        }.getOrElse { ApiResult(false, 0, message = "连接失败：${it.message}") }
+        }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(cleanBase, it)) }
     }
 
     suspend fun getStatus(): ApiResult<PilotStatus> {
@@ -181,6 +217,27 @@ class PilotApi(
                         downloadPath = apkObj.optString("download_path", "/app.apk").ifBlank { "/app.apk" },
                     )
                 } else null
+                val netObj = obj.optJSONObject("network")
+                val networkInfo = if (netObj != null) {
+                    NetworkEndpoints(
+                        lanUrl = netObj.optString("lan_url", "").trim().trimEnd('/'),
+                        remoteUrl = netObj.optString("remote_url", "").trim().trimEnd('/'),
+                        vpnUrl = netObj.optString("vpn_url", "").trim().trimEnd('/'),
+                        vpnProvider = netObj.optString("vpn_provider", ""),
+                    )
+                } else null
+                if (networkInfo != null) {
+                    if (networkInfo.lanUrl.isNotBlank() && store.lanUrl.isBlank()) {
+                        store.lanUrl = networkInfo.lanUrl
+                    }
+                    if (networkInfo.remoteUrl.isNotBlank()) {
+                        val curRemote = store.remoteUrl
+                        val curIsAutoMesh = curRemote.isBlank() || (networkInfo.vpnUrl.isNotBlank() && isCgnatMeshUrl(curRemote))
+                        if (curIsAutoMesh && curRemote != networkInfo.remoteUrl) {
+                            store.remoteUrl = networkInfo.remoteUrl
+                        }
+                    }
+                }
                 val pcName = obj.optString("device_name", store.deviceName)
                 store.deviceName = pcName
                 ApiResult(
@@ -197,10 +254,11 @@ class PilotApi(
                         wakeApps = wakeApps,
                         pendingConfirms = confirms,
                         apk = apkInfo,
+                        network = networkInfo,
                     ),
                 )
             }
-        }.getOrElse { ApiResult(false, 0, message = "网络异常：${it.message}") }
+        }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(store.baseUrl, it)) }
     }
 
     suspend fun getTasks(limit: Int = 40): ApiResult<List<TaskItem>> = withContext(Dispatchers.IO) {

@@ -474,8 +474,17 @@ private fun DeviceBar(vm: PilotViewModel, state: PilotUiState, onWindows: () -> 
             .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).background(if (live) cs.tertiary else cs.outline, CircleShape))
             Spacer(Modifier.width(6.dp))
-            Text(when { paused -> "暂停"; live -> "实时"; state.streamInterrupted -> "重连中"; else -> "等待" },
-                style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            Text(
+                when {
+                    paused -> "暂停"
+                    live && state.usingRemoteLink -> "远程"
+                    live -> "实时"
+                    state.streamInterrupted -> "重连中"
+                    else -> "等待"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (live && state.usingRemoteLink) cs.secondary else cs.onSurfaceVariant,
+            )
         }
         Surface(
             onClick = vm::cycleStreamQuality,

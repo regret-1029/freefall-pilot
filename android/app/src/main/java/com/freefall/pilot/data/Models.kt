@@ -85,6 +85,13 @@ data class ApkUpdateInfo(
     val downloadPath: String = "/app.apk",
 )
 
+data class NetworkEndpoints(
+    val lanUrl: String = "",
+    val remoteUrl: String = "",
+    val vpnUrl: String = "",
+    val vpnProvider: String = "",
+)
+
 data class PilotStatus(
     val deviceName: String,
     val pinConfigured: Boolean,
@@ -96,6 +103,7 @@ data class PilotStatus(
     val wakeApps: List<WakeApp>,
     val pendingConfirms: List<ConfirmItem>,
     val apk: ApkUpdateInfo? = null,
+    val network: NetworkEndpoints? = null,
 )
 
 data class StagedAttachment(

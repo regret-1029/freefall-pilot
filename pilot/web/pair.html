@@ -105,9 +105,12 @@
       }
       const t = d.tunnel;
       const lan = (t.lan_ips || []).map((ip) => `http://${ip}:${d.port}/`).join(" / ");
-      const ts = t.tailscale?.connected ? `Tailscale: https://${t.tailscale.dns_name}` : "Tailscale 未连接";
+      const vpnList = (t.vpn_ips || []).map((ip) => `http://${ip}:${d.port}`).join(" / ");
+      const vpnLabel = vpnList
+        ? `异地组网（${t.vpn_provider || "VPN"}，5G 外出直连，配对自动同步）：<code>${vpnList}</code>`
+        : "异地组网（Tailscale / 蒲公英 / EasyTier）：未检测到（安装后手机 5G 外出可直接无感续连）";
       const cf = t.url ? `Cloudflare HTTPS: ${t.url}（公网模式下高风险命令默认禁用）` : `Cloudflare 穿透未开启（${t.cloudflared_available ? "cloudflared 已就绪" : "未找到 cloudflared"}）`;
-      $("tunnelInfo").innerHTML = `局域网：<code>${lan || "仅本机"}</code><br/>${ts}<br/>${cf}`;
+      $("tunnelInfo").innerHTML = `局域网：<code>${lan || "仅本机"}</code><br/>${vpnLabel}<br/>${cf}`;
       $("pinState").textContent = d.pin_configured ? "已配置 PIN" : "尚未设置 PIN（强烈建议设置）";
       if (d.agent_workdir && !$("workdirInput").value) {
         $("workdirInput").value = d.agent_workdir;

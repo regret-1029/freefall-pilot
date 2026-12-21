@@ -11,6 +11,39 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Check whether a host belongs to 100.64.0.0/10 CGNAT mesh VPN range (Tailscale/EasyTier/PGY) or *.ts.net. */
+fun isCgnatMeshHost(host: String): Boolean {
+    val h = host.trim().lowercase()
+    if (h.endsWith(".ts.net")) return true
+    val parts = h.split(".")
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 100 && octets[1] in 64..127
+}
+
+/** Check whether a host is a private LAN or encrypted mesh VPN address where HTTP on port 8790 is safe/standard. */
+fun isPrivateOrMeshHost(host: String): Boolean {
+    val h = host.trim().lowercase()
+    if (h == "localhost" || h.endsWith(".local") || isCgnatMeshHost(h)) return true
+    val parts = h.split(".")
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return when {
+        octets[0] == 10 -> true
+        octets[0] == 127 -> true
+        octets[0] == 192 && octets[1] == 168 -> true
+        octets[0] == 172 && octets[1] in 16..31 -> true
+        else -> false
+    }
+}
+
+fun isCgnatMeshUrl(url: String): Boolean {
+    val host = runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty()
+    return host.isNotBlank() && isCgnatMeshHost(host)
+}
+
 /** Minimal credential & failover URL contract so PilotApi is cleanly JVM unit-testable. */
 interface PilotCredentialsStore {
     var baseUrl: String
@@ -35,7 +68,7 @@ class PilotStore(context: Context) : PilotCredentialsStore {
         set(value) {
             val clean = value.trim().trimEnd('/')
             prefs.edit().putString("base_url", clean).apply()
-            if (clean.startsWith("https://")) {
+            if (clean.startsWith("https://") || isCgnatMeshUrl(clean)) {
                 if (remoteUrl.isBlank()) remoteUrl = clean
             } else if (clean.startsWith("http://")) {
                 if (lanUrl.isBlank()) lanUrl = clean

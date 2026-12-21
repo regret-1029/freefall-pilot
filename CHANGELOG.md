@@ -2,6 +2,12 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.9] — 2026-12-21 (Mesh VPN Remote Access, Auto Dual-URL Sync & Friendly Diagnostics)
+
+- **Smart Network Classification (`pilot/tunnel.py`)**: Separates real physical LAN adapters (with default gateway) from mesh VPN adapters (**Tailscale / 蒲公英 Oray / EasyTier / ZeroTier / WireGuard**), filters out proxy TUN (`Clash`/`cfw`/`198.18.0.0/15`) and VirtualBox host-only (`192.168.56.*`) adapters, and outputs directly reachable `http://<vpn_ip>:8790` endpoints instead of broken port-443 `https://*.ts.net`.
+- **Automatic Dual-URL Sync & Adaptive 5G Quality**: `/api/v1/pair` and `/api/v1/status` advertise `network.lan_url` + `network.remote_url`; Android auto-saves both for zero-config Wi-Fi ↔ 5G failover, allows `http://` for private/CGNAT mesh IPs in Settings, and auto-steps down from `native` to `1080p` when failing over to remote cellular mesh links (auto-restoring `native` back on LAN).
+- **Actionable Chinese Network Diagnostics**: Detects cellular CGNAT (`100.64.0.0/10`) → private LAN mismatches, firewall port-8790 timeouts, and proxy TUN/AP isolation with clear Chinese guidance.
+
 ## [0.4.8] — 2026-12-21 (1:1 Native / True 4K Zero-Scale 4:4:4 Stream)
 
 - Replaced downscaled `1440p`/`1920p` default capture with **`native` (1:1 zero-downscale up to true 4K `3840px`, JPEG `q=94`, `4:4:4` full chroma)**: faster than CPU downscaling (~55ms / ~17 FPS on `2560×1600`, zero ClearType pixel blur, and automatic true `3840×2160` 4K output on 4K displays).

@@ -45,6 +45,7 @@ import com.freefall.pilot.data.AgentInfo
 import com.freefall.pilot.data.DesktopWindow
 import com.freefall.pilot.data.TaskItem
 import com.freefall.pilot.data.WakeApp
+import com.freefall.pilot.data.isPrivateOrMeshHost
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -680,7 +681,7 @@ internal fun SettingsDialog(
                 )
                 Rule(16)
                 AddressField(
-                    "远程地址（选填）", "https://", remote,
+                    "远程/组网地址（选填）", "http://100.x.x.x:8790 或 https://...", remote,
                     onChange = { remote = it }, invalid = remoteInvalid, isRemote = true,
                 )
                 Rule(16)
@@ -701,7 +702,7 @@ internal fun SettingsDialog(
                     Text(if (changed) "保存地址" else "地址已保存")
                 }
             }
-            Hint("当前地址无法连接时，会尝试备用地址。请只填写同一台电脑的服务地址。",
+            Hint("在家自动走局域网 Wi-Fi，外出切 5G 时自动切换远程/组网地址。支持 Tailscale / 蒲公英 / EasyTier 等私网 http://IP:8790（电脑开启组网时会自动同步），公网域名需使用 https://。",
                 Modifier.padding(horizontal = 6.dp, vertical = 10.dp))
         }
         item {
@@ -741,7 +742,8 @@ internal fun SettingsDialog(
 private fun validAddress(value: String, remote: Boolean): Boolean {
     if (value.isBlank()) return true
     val address = value.trim().toHttpUrlOrNull() ?: return false
-    return (!remote || address.isHttps) && address.username.isEmpty() && address.password.isEmpty() &&
+    val schemeOk = if (!remote) true else (address.isHttps || isPrivateOrMeshHost(address.host))
+    return schemeOk && address.username.isEmpty() && address.password.isEmpty() &&
         address.query == null && address.fragment == null
 }
 
@@ -775,7 +777,8 @@ private fun AddressField(
     )
     if (invalid) {
         Hint(
-            if (isRemote) "请输入有效的 HTTPS 服务地址" else "请输入完整的 HTTP 或 HTTPS 服务地址",
+            if (isRemote) "公网域名请用 https://，Tailscale/蒲公英等组网 IP 可填 http://100.x.x.x:8790"
+            else "请输入完整的 HTTP 或 HTTPS 服务地址",
             Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
             color = MaterialTheme.colorScheme.error,
         )

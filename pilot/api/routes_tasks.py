@@ -35,6 +35,7 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
         if not state._cached_wake_apps:
             await state.refresh_caches_once()
         public_tunnel = state.is_public_tunnel(request)
+        tunnel_info = state._cached_tunnel or state.tunnel.info()
         return {
             "ok": True,
             "version": __version__,
@@ -42,7 +43,8 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             "device_name": state.cfg.device_name,
             "brain": state.brain.status_snapshot(),
             "launcher": state._cached_launcher,
-            "tunnel": state._cached_tunnel or state.tunnel.info(),
+            "tunnel": tunnel_info,
+            "network": tunnel_info.get("endpoints") or state.tunnel.client_endpoints(),
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
             "estop_locked": state.stop_gate.is_stopped,
