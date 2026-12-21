@@ -100,7 +100,7 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         self.viewport_status: str = "ok"  # ok | paused_unavailable
         self.viewport_error: str | None = None
         self.viewport_version: int = 1
-        self.stream_quality: str = "hd"  # smooth | hd | ultra
+        self.stream_quality: str = "native"  # smooth | hd | native (up to 4K 3840px 1:1)
         self.active_mjpeg_viewers: int = 0
         self._frame_event: asyncio.Event | None = None
         self._capture_wakeup: asyncio.Event | None = None

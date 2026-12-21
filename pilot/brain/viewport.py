@@ -22,8 +22,10 @@ class ViewportCaptureMixin:
 
     def set_stream_quality(self, quality: str) -> str:
         q = (quality or "").strip().lower()
-        if q not in ("smooth", "hd", "ultra"):
-            q = "hd"
+        if q == "ultra":
+            q = "native"
+        if q not in ("smooth", "hd", "native"):
+            q = "native"
         with self._viewport_lock:
             self.stream_quality = q
         self.request_immediate_frame()
@@ -31,15 +33,16 @@ class ViewportCaptureMixin:
 
     def _default_capture(self, seq: int, *, target_hwnd: int | None = None) -> CapturedFrame | None:
         streaming = self.active_mjpeg_viewers > 0
-        q = getattr(self, "stream_quality", "hd")
+        q = getattr(self, "stream_quality", "native")
         if streaming:
-            if q == "ultra":
-                max_edge, jq, sub = 1920, 84, 0
+            if q in ("native", "ultra"):
+                # 1:1 pixel-exact zero-downscale native capture up to true 4K (3840px), 4:4:4 q=94
+                max_edge, jq, sub = 3840, 94, 0
             elif q == "smooth":
-                max_edge, jq, sub = 1152, 68, 2
+                max_edge, jq, sub = 1280, 72, 2
             else:
-                # Default "hd": razor-sharp 1440px + 4:4:4 chroma (subsampling=0)
-                max_edge, jq, sub = 1440, 78, 0
+                # "hd": 1080p/1200p 4:4:4 for constrained Wi-Fi
+                max_edge, jq, sub = 1920, 86, 0
             return capture_screen_jpeg(
                 seq,
                 max_edge=max_edge,
@@ -51,8 +54,8 @@ class ViewportCaptureMixin:
             )
         return capture_screen_jpeg(
             seq,
-            max_edge=max(self.cfg.capture_max_edge, 1440),
-            jpeg_quality=max(self.cfg.jpeg_quality, 78),
+            max_edge=max(self.cfg.capture_max_edge, 3840),
+            jpeg_quality=max(self.cfg.jpeg_quality, 94),
             subsampling=0,
             target_hwnd=target_hwnd,
             draw_cursor=True,
@@ -284,9 +287,10 @@ class ViewportCaptureMixin:
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
             elapsed = time.monotonic() - t0
-            # Adaptive pacing: target ~15-18 FPS HD/Ultra (60ms) or ~20 FPS Smooth (50ms)
+            # Adaptive pacing: ~16-18 FPS Native/4K (58ms), ~18 FPS HD (55ms), ~20 FPS Smooth (50ms)
             if self.active_mjpeg_viewers > 0:
-                target_period = 0.050 if getattr(self, "stream_quality", "hd") == "smooth" else 0.060
+                q_cur = getattr(self, "stream_quality", "native")
+                target_period = 0.050 if q_cur == "smooth" else (0.055 if q_cur == "hd" else 0.058)
                 delay_s = max(0.004, target_period - elapsed)
             elif self.watch_active:
                 delay_s = max(0.05, 0.8 - elapsed)

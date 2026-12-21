@@ -62,7 +62,7 @@ data class PilotUiState(
     val windows: List<DesktopWindow> = emptyList(),
     val imeText: String = "",
     val streaming: Boolean = true,
-    val streamQuality: String = "hd", // smooth | hd | ultra
+    val streamQuality: String = "native", // smooth | hd | native (1:1 up to 4K 3840px)
     val fullscreen: Boolean = false,
     val fullscreenFill: Boolean = false,
     val streamInterrupted: Boolean = false,
@@ -132,7 +132,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val wasdHoldJobs = ConcurrentHashMap<String, Job>()
     private var voiceJob: Job? = null
     private var attachmentJob: Job? = null
-    private var preFullscreenQuality: String = "hd"
+    private var preFullscreenQuality: String = "native"
     @Volatile
     private var activeVoicePcDirect: Boolean = false
 
@@ -307,16 +307,16 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setStreamQuality(quality: String, silent: Boolean = false) {
         val q = when (quality.lowercase()) {
-            "smooth", "ultra" -> quality.lowercase()
-            else -> "hd"
+            "smooth", "hd" -> quality.lowercase()
+            else -> "native"
         }
         val changed = _ui.value.streamQuality != q
         _ui.update { it.copy(streamQuality = q) }
         if (!silent) {
             val label = when (q) {
-                "ultra" -> "超清 1080p 4:4:4"
-                "smooth" -> "流畅低延迟"
-                else -> "高清 1440p"
+                "native" -> "原画/4K 零缩放 4:4:4"
+                "smooth" -> "流畅低带宽"
+                else -> "高清 1080p 4:4:4"
             }
             showToast("画质已切换：$label")
         }
@@ -334,9 +334,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cycleStreamQuality() {
         val next = when (_ui.value.streamQuality) {
-            "hd" -> "ultra"
-            "ultra" -> "smooth"
-            else -> "hd"
+            "native" -> "hd"
+            "hd" -> "smooth"
+            else -> "native"
         }
         setStreamQuality(next)
     }
@@ -346,8 +346,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (enabled) {
             preFullscreenQuality = _ui.value.streamQuality
             _ui.update { it.copy(fullscreen = true) }
-            if (_ui.value.streamQuality != "ultra") {
-                setStreamQuality("ultra", silent = true)
+            if (_ui.value.streamQuality != "native") {
+                setStreamQuality("native", silent = true)
             }
             ensureInputSocket()
         } else {

@@ -71,7 +71,7 @@ data class BrainStatus(
     val viewportScope: String = "full_screen",
     val viewportStatus: String = "ok",
     val viewportError: String? = null,
-    val streamQuality: String = "hd",
+    val streamQuality: String = "native",
     val watchActive: Boolean = false,
 )
 

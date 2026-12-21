@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -52,10 +53,14 @@ private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
     else -> null
 }
 
-private fun qualityShortLabel(q: String): String = when (q) {
-    "ultra" -> "超清"
+private fun qualityShortLabel(q: String, bmp: Bitmap? = null): String = when (q) {
+    "native", "ultra" -> when {
+        bmp != null && bmp.width >= 3200 -> "4K原画"
+        bmp != null && bmp.height >= 1000 -> "原画${bmp.height}p"
+        else -> "原画4K"
+    }
     "smooth" -> "流畅"
-    else -> "高清"
+    else -> "1080p"
 }
 
 @Composable
@@ -479,11 +484,11 @@ private fun DeviceBar(vm: PilotViewModel, state: PilotUiState, onWindows: () -> 
             modifier = Modifier.padding(horizontal = 3.dp),
         ) {
             Text(
-                qualityShortLabel(state.streamQuality),
+                qualityShortLabel(state.streamQuality, state.screenBitmap),
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (state.streamQuality == "ultra") cs.secondary else cs.onSurfaceVariant,
+                color = if (state.streamQuality == "native" || state.streamQuality == "ultra") cs.secondary else cs.onSurfaceVariant,
             )
         }
         IconButton(onClick = vm::toggleWatchWindow, modifier = Modifier.size(40.dp)) {
@@ -545,9 +550,9 @@ private fun LandscapeFullscreenCockpit(
                     onClick = vm::toggleFullscreenFill,
                 )
                 FsHudButton(
-                    qualityShortLabel(state.streamQuality),
+                    qualityShortLabel(state.streamQuality, state.screenBitmap),
                     Icons.Outlined.HighQuality,
-                    active = state.streamQuality == "ultra",
+                    active = state.streamQuality == "native" || state.streamQuality == "ultra",
                     onClick = vm::cycleStreamQuality,
                 )
                 FsHudButton(

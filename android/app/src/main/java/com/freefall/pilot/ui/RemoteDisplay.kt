@@ -82,7 +82,7 @@ internal fun RemoteDisplay(
             Box(Modifier.fillMaxSize()
                 .pointerInput(drawWidth, drawHeight, center, brain?.viewportHwnd) {
                     detectTransformGestures { pivot, drag, change, _ ->
-                        val next = (zoom * change).coerceIn(1f, 5f)
+                        val next = (zoom * change).coerceIn(1f, 6f)
                         val offset = pivot - center
                         pan = bounded((bounded(pan, zoom) - offset) * (next / zoom) + offset + drag, next)
                         zoom = next
@@ -99,7 +99,7 @@ internal fun RemoteDisplay(
                     frame.asImageBitmap(),
                     "电脑画面，可双指缩放",
                     contentScale = if (fillScreen) ContentScale.Crop else ContentScale.Fit,
-                    filterQuality = FilterQuality.Medium,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         scaleX = zoom
                         scaleY = zoom

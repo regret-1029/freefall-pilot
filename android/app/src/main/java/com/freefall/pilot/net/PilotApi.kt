@@ -163,7 +163,7 @@ class PilotApi(
                     viewportScope = b.optString("viewport_scope", "full_screen"),
                     viewportStatus = b.optString("viewport_status", "ok"),
                     viewportError = b.optString("viewport_error").takeIf { it.isNotBlank() && it != "null" },
-                    streamQuality = b.optString("stream_quality", "hd").ifBlank { "hd" },
+                    streamQuality = b.optString("stream_quality", "native").ifBlank { "native" },
                     watchActive = b.optBoolean("watch_active", false),
                 )
                 val agents = parseAgents(obj.optJSONArray("agents"))
@@ -648,8 +648,8 @@ class PilotApi(
      * 2) Feeds a `Channel.CONFLATED` buffer so stale frames are dropped instantly instead of building lag
      * 3) Decodes using true 32-bit `ARGB_8888` so desktop Chinese/UI text renders razor-sharp
      */
-    suspend fun streamMjpeg(quality: String = "hd", onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
-        val q = quality.ifBlank { "hd" }
+    suspend fun streamMjpeg(quality: String = "native", onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
+        val q = quality.ifBlank { "native" }
         val req = reqBuilder("/api/v1/screen.mjpeg?quality=$q&t=${System.currentTimeMillis()}").get().build()
         val call = streamClient.newCall(req)
         val latestFrames = Channel<ByteArray>(Channel.CONFLATED)

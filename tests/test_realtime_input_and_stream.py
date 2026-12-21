@@ -175,13 +175,15 @@ def test_builtin_voice_commands_and_stream_quality_presets(tmp_path: Path) -> No
         tok = _pair_android(client)
         hdrs = {"X-Pilot-Token": tok}
 
-        # Stream quality switching: default hd -> ultra -> smooth
+        # Stream quality switching: default native (1:1 up to 4K) -> hd -> smooth -> ultra alias
         st0 = client.get("/api/v1/status", headers=hdrs).json()
-        assert st0["brain"]["stream_quality"] == "hd"
-        vp = client.post("/api/v1/viewport", json={"quality": "ultra"}, headers=hdrs).json()
-        assert vp["ok"] is True and vp["stream_quality"] == "ultra"
+        assert st0["brain"]["stream_quality"] == "native"
+        vp = client.post("/api/v1/viewport", json={"quality": "hd"}, headers=hdrs).json()
+        assert vp["ok"] is True and vp["stream_quality"] == "hd"
         vp2 = client.post("/api/v1/viewport", json={"quality": "smooth"}, headers=hdrs).json()
         assert vp2["ok"] is True and vp2["stream_quality"] == "smooth"
+        vp3 = client.post("/api/v1/viewport", json={"quality": "ultra"}, headers=hdrs).json()
+        assert vp3["ok"] is True and vp3["stream_quality"] == "native"
 
         # Built-in voice commands work without external voice-ai-launcher
         r1 = client.post("/api/v1/commands", json={"text": "调大音量"}, headers=hdrs)

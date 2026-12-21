@@ -453,8 +453,8 @@ def get_primary_display_geometry() -> tuple[int, int, int, int]:
 def capture_screen_jpeg(
     seq: int,
     *,
-    max_edge: int = 1440,
-    jpeg_quality: int = 78,
+    max_edge: int = 3840,
+    jpeg_quality: int = 94,
     subsampling: int = 0,
     display_index: int = 1,
     target_hwnd: int | None = None,

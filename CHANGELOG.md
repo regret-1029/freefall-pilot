@@ -2,6 +2,11 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.4.8] — 2026-12-21 (1:1 Native / True 4K Zero-Scale 4:4:4 Stream)
+
+- Replaced downscaled `1440p`/`1920p` default capture with **`native` (1:1 zero-downscale up to true 4K `3840px`, JPEG `q=94`, `4:4:4` full chroma)**: faster than CPU downscaling (~55ms / ~17 FPS on `2560×1600`, zero ClearType pixel blur, and automatic true `3840×2160` 4K output on 4K displays).
+- Upgraded Android Compose renderer to `FilterQuality.High`, extended pinch-to-zoom to `6x`, and displayed the actual live frame resolution (`4K原画` / `原画1600p` / `1080p` / `流畅`) in both portrait and landscape HUDs.
+
 ## [0.4.7] — 2026-12-21 (In-App OTA Push Self-Update)
 
 - **Backend APK Auto-Broadcast**: Cached APK metadata (`mtime + size`) exposed in `/api/v1/status` (`apk` object), automatic `apk.updated` SSE broadcast whenever a newer APK is written to `dist/freefall-pilot.apk`, plus loopback-only `POST /api/v1/apk/notify` for instant push triggers.
