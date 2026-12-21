@@ -14,6 +14,7 @@ import com.freefall.pilot.data.PilotStore
 import com.freefall.pilot.data.StagedAttachment
 import com.freefall.pilot.data.StopReceipt
 import com.freefall.pilot.data.TaskItem
+import com.freefall.pilot.data.TrackpadAccumulator
 import com.freefall.pilot.net.PilotApi
 import com.freefall.pilot.service.PilotEventRelay
 import com.freefall.pilot.service.PilotForegroundService
@@ -27,7 +28,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.WebSocket
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PilotUiState(
@@ -46,6 +49,11 @@ data class PilotUiState(
     val guideDismissed: Boolean = false,
     val touchControlEnabled: Boolean = true,
     val activePanel: String = "none", // none | trackpad | keyboard | remote
+    val trackpadSubMode: String = "pad", // pad | wasd
+    val trackpadSensitivity: Int = 1, // 0 = 精细, 1 = 标准, 2 = 快速
+    val wasdMode: String = "mouse", // mouse | wasd | arrows
+    val wasdStepLevel: Int = 1, // 0 = 2px, 1 = 8px, 2 = 24px
+    val inputWsConnected: Boolean = false,
     val trackpadDragging: Boolean = false,
     val uploadingFile: Boolean = false,
     val windows: List<DesktopWindow> = emptyList(),
@@ -99,9 +107,14 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private var inForeground = false
     private var mjpegJob: Job? = null
     private var refreshDebounceJob: Job? = null
+    private val trackpadAcc = TrackpadAccumulator()
     private val pendingRelX = AtomicInteger(0)
     private val pendingRelY = AtomicInteger(0)
     private var relFlushJob: Job? = null
+    private var inputWs: WebSocket? = null
+    @Volatile
+    private var inputWsOpen = false
+    private val wasdHoldJobs = ConcurrentHashMap<String, Job>()
     private var voiceJob: Job? = null
     private var attachmentJob: Job? = null
 
@@ -131,6 +144,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        releaseAllHeldControls()
+        closeInputSocket()
         recorder.cancel()
         mjpegJob?.cancel()
         refreshDebounceJob?.cancel()
@@ -143,8 +158,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (!store.isPaired) return
         if (foreground) {
             refreshAll()
+            ensureInputSocket()
             if (_ui.value.streaming) startMjpegLoop() else refreshSnapshot()
         } else {
+            releaseAllHeldControls()
+            closeInputSocket()
             mjpegJob?.cancel()
             mjpegJob = null
             if (_ui.value.isRecording) cancelVoiceRecording()
@@ -340,6 +358,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { PilotForegroundService.start(getApplication()) }
                 if (inForeground) {
                     refreshAll()
+                    ensureInputSocket()
                     if (_ui.value.streaming) startMjpegLoop()
                 }
             } else {
@@ -349,6 +368,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() {
+        releaseAllHeldControls()
+        closeInputSocket()
         cancelVoiceRecording()
         clearStagedAttachment()
         mjpegJob?.cancel()
@@ -665,6 +686,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendQuickKeys(keys: List<String>) {
+        val arr = keys.joinToString(",") { "\"$it\"" }
+        if (sendWsInput("""{"a":"press","keys":[$arr]}""")) return
         viewModelScope.launch {
             val r = api.sendTouchInput("press", keys = keys)
             if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
@@ -672,17 +695,167 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendScroll(dy: Int) {
+        if (sendWsInput("""{"a":"scroll_here","dy":$dy}""")) return
         viewModelScope.launch {
             val r = api.sendTouchInput("scroll_here", dy = dy)
             if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
     }
 
-    // -- Desktop controls: Window Switcher, Watch, Virtual Trackpad, IME, File Upload --
+    // -- Low-latency Real-Time Input WebSocket ------------------------------
+
+    private fun ensureInputSocket() {
+        if (!inForeground || !store.isPaired) return
+        if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return
+        if (inputWs != null) return
+        inputWs = api.openInputWebSocket(
+            onOpen = {
+                inputWsOpen = true
+                _ui.update { it.copy(inputWsConnected = true) }
+            },
+            onLocked = {
+                releaseAllHeldControls()
+                showToast("已处于急停锁定状态，点击恢复控制后可继续操作")
+            },
+            onClosed = {
+                inputWsOpen = false
+                inputWs = null
+                _ui.update { it.copy(inputWsConnected = false) }
+            },
+        )
+    }
+
+    private fun closeInputSocket() {
+        val ws = inputWs
+        inputWs = null
+        inputWsOpen = false
+        if (ws != null) {
+            runCatching { ws.send("""{"a":"release_all"}""") }
+            runCatching { ws.close(1000, "closed") }
+        }
+        _ui.update { it.copy(inputWsConnected = false) }
+    }
+
+    private fun sendWsInput(payload: String): Boolean {
+        if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return false
+        val ws = inputWs
+        if (ws == null) {
+            ensureInputSocket()
+            return false
+        }
+        if (!inputWsOpen) return false
+        return runCatching { ws.send(payload) }.getOrDefault(false)
+    }
+
+    // -- Desktop controls: Window Switcher, Watch, Virtual Trackpad, WASD, IME, File Upload --
 
     fun setActivePanel(panel: String) {
         val next = if (_ui.value.activePanel == panel) "none" else panel
+        if (next != "trackpad") releaseAllHeldControls()
         _ui.update { it.copy(activePanel = next) }
+        if (next == "trackpad" || next == "keyboard") ensureInputSocket()
+    }
+
+    fun setTrackpadSubMode(mode: String) {
+        if (mode != "pad" && mode != "wasd") return
+        releaseAllHeldControls()
+        trackpadAcc.reset()
+        _ui.update { it.copy(trackpadSubMode = mode) }
+        ensureInputSocket()
+    }
+
+    fun setTrackpadSensitivity(level: Int) {
+        val clamped = level.coerceIn(0, 2)
+        trackpadAcc.reset()
+        _ui.update { it.copy(trackpadSensitivity = clamped) }
+    }
+
+    fun setWasdMode(mode: String) {
+        if (mode !in listOf("mouse", "wasd", "arrows")) return
+        releaseAllHeldControls()
+        _ui.update { it.copy(wasdMode = mode) }
+        ensureInputSocket()
+    }
+
+    fun setWasdStepLevel(level: Int) {
+        _ui.update { it.copy(wasdStepLevel = level.coerceIn(0, 2)) }
+    }
+
+    fun resetTrackpadAccum() {
+        trackpadAcc.reset()
+    }
+
+    fun releaseAllHeldControls() {
+        wasdHoldJobs.values.forEach { it.cancel() }
+        wasdHoldJobs.clear()
+        relFlushJob?.cancel()
+        pendingRelX.set(0)
+        pendingRelY.set(0)
+        trackpadAcc.reset()
+        if (!sendWsInput("""{"a":"release_all"}""")) {
+            if (store.isPaired && _ui.value.status?.highRiskBlocked != true) {
+                viewModelScope.launch { runCatching { api.sendTouchInput("release_all") } }
+            }
+        }
+    }
+
+    fun onWasdPress(dir: String) {
+        if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return
+        ensureInputSocket()
+        val mode = _ui.value.wasdMode
+        if (mode == "mouse") {
+            wasdHoldJobs.remove(dir)?.cancel()
+            val step = TrackpadAccumulator.wasdStepPx(_ui.value.wasdStepLevel)
+            val (ix, iy) = TrackpadAccumulator.wasdDirectionVector(dir, step)
+            sendRelativeDeltaImmediate(ix, iy)
+            wasdHoldJobs[dir] = viewModelScope.launch {
+                delay(160) // Distinguishes crisp single pixel tap vs continuous hold glide
+                val holdStart = System.currentTimeMillis()
+                while (isActive && _ui.value.activePanel == "trackpad" && _ui.value.wasdMode == "mouse" && _ui.value.status?.estopLocked != true) {
+                    val curStep = TrackpadAccumulator.wasdStepPx(_ui.value.wasdStepLevel)
+                    val elapsed = System.currentTimeMillis() - holdStart
+                    val accel = if (elapsed > 650) 1.6f else 1.0f
+                    val tickPx = ((curStep * 0.65f) * accel).toInt().coerceAtLeast(1)
+                    val (dx, dy) = TrackpadAccumulator.wasdDirectionVector(dir, tickPx)
+                    sendRelativeDeltaImmediate(dx, dy)
+                    delay(24) // ~42Hz smooth continuous aim
+                }
+            }
+            return
+        }
+        val keyName = TrackpadAccumulator.wasdKeyForMode(dir, mode)
+        onKeyHoldPress(keyName)
+    }
+
+    fun onWasdRelease(dir: String) {
+        val mode = _ui.value.wasdMode
+        wasdHoldJobs.remove(dir)?.cancel()
+        if (mode == "mouse") return
+        val keyName = TrackpadAccumulator.wasdKeyForMode(dir, mode)
+        onKeyHoldRelease(keyName)
+    }
+
+    fun onKeyHoldPress(keyName: String) {
+        if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return
+        ensureInputSocket()
+        if (sendWsInput("""{"a":"key_down","key":"$keyName"}""")) return
+        viewModelScope.launch {
+            val r = api.sendTouchInput("key_down", key = keyName)
+            if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
+        }
+    }
+
+    fun onKeyHoldRelease(keyName: String) {
+        if (sendWsInput("""{"a":"key_up","key":"$keyName"}""")) return
+        viewModelScope.launch {
+            runCatching { api.sendTouchInput("key_up", key = keyName) }
+        }
+    }
+
+    private fun sendRelativeDeltaImmediate(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        if (sendWsInput("""{"a":"move_rel","dx":$dx,"dy":$dy}""")) return
+        viewModelScope.launch { api.sendTouchInput("move_rel", dx = dx, dy = dy) }
     }
 
     fun updateImeText(text: String) {
@@ -726,31 +899,36 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun trackpadMove(dx: Float, dy: Float) {
-        if (_ui.value.status?.highRiskBlocked == true) return
-        val sx = (dx * 1.9f).toInt()
-        val sy = (dy * 1.9f).toInt()
+        if (_ui.value.status?.highRiskBlocked == true || _ui.value.status?.estopLocked == true) return
+        val (sx, sy) = trackpadAcc.accumulate(dx, dy, _ui.value.trackpadSensitivity)
         if (sx == 0 && sy == 0) return
         pendingRelX.addAndGet(sx)
         pendingRelY.addAndGet(sy)
         if (relFlushJob?.isActive == true) return
+        ensureInputSocket()
         relFlushJob = viewModelScope.launch {
             while (isActive && (pendingRelX.get() != 0 || pendingRelY.get() != 0)) {
-                delay(32)
                 val rx = pendingRelX.getAndSet(0)
                 val ry = pendingRelY.getAndSet(0)
                 if (_ui.value.activePanel != "trackpad" || _ui.value.status?.estopLocked == true) break
-                if (rx != 0 || ry != 0) api.sendTouchInput("move_rel", dx = rx, dy = ry)
+                if (rx != 0 || ry != 0) {
+                    if (!sendWsInput("""{"a":"move_rel","dx":$rx,"dy":$ry}""")) {
+                        api.sendTouchInput("move_rel", dx = rx, dy = ry)
+                    }
+                }
+                delay(16) // 60Hz coalescing (<20ms LAN response!)
             }
         }
     }
 
     fun trackpadClick(right: Boolean = false, doubleClick: Boolean = false) {
+        val act = when {
+            right -> "right_click_here"
+            doubleClick -> "double_here"
+            else -> "click_here"
+        }
+        if (sendWsInput("""{"a":"$act"}""")) return
         viewModelScope.launch {
-            val act = when {
-                right -> "right_click_here"
-                doubleClick -> "double_here"
-                else -> "click_here"
-            }
             val r = api.sendTouchInput(act)
             if (!r.ok && (r.code == 403 || r.code == 423)) showToast(r.message)
         }
@@ -759,8 +937,10 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleTrackpadDrag() {
         val next = !_ui.value.trackpadDragging
         _ui.update { it.copy(trackpadDragging = next) }
+        val act = if (next) "mouse_down_here" else "mouse_up_here"
+        if (sendWsInput("""{"a":"$act"}""")) return
         viewModelScope.launch {
-            val r = api.sendTouchInput(if (next) "mouse_down_here" else "mouse_up_here")
+            val r = api.sendTouchInput(act)
             if (!r.ok && (r.code == 403 || r.code == 423)) {
                 _ui.update { it.copy(trackpadDragging = false) }
                 showToast(r.message)
@@ -834,12 +1014,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun emergencyStop() {
         if (_ui.value.stopPending) return
+        releaseAllHeldControls()
+        closeInputSocket()
         cancelVoiceRecording()
         clearStagedAttachment()
-        relFlushJob?.cancel()
-        pendingRelX.set(0)
-        pendingRelY.set(0)
-        _ui.update { it.copy(replyTargetTask = null, stopPending = true, activePanel = "none") }
+        _ui.update { it.copy(replyTargetTask = null, stopPending = true, activePanel = "none", trackpadDragging = false) }
         viewModelScope.launch {
             val r = api.emergencyStop()
             val receipt = r.data ?: StopReceipt(

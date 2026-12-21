@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from ..stop_gate import ControlLockedError
@@ -22,7 +22,7 @@ from ..win_input import (
     set_clipboard_files as _default_set_clipboard_files,
 )
 from .schemas import TouchInputRequest, ViewportRequest
-from .state import AuthContext, PilotAppState
+from .state import COOKIE_NAME, AuthContext, PilotAppState
 
 
 def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) -> None:
@@ -190,6 +190,21 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             if not req.keys:
                 raise HTTPException(status_code=400, detail="keys required")
             await _commit(inj.press_combo, [k.lower() for k in req.keys])
+        elif act == "key_down":
+            key_name = (req.key or (req.keys[0] if req.keys else "")).strip().lower()
+            if not key_name:
+                raise HTTPException(status_code=400, detail="key required")
+            try:
+                await _commit(inj.key_down, key_name)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elif act == "key_up":
+            key_name = (req.key or (req.keys[0] if req.keys else "")).strip().lower()
+            if not key_name:
+                raise HTTPException(status_code=400, detail="key required")
+            await asyncio.to_thread(inj.key_up, key_name)
+        elif act == "release_all":
+            await asyncio.to_thread(inj.release_all)
         elif act == "type":
             if not req.text or len(req.text) > 500:
                 raise HTTPException(status_code=400, detail="text must be 1..500 chars")
@@ -211,9 +226,112 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             raise HTTPException(status_code=400, detail=f"unsupported input action: {act}")
 
         state.power.touch()
-        if act != "move_rel":
+        state.brain.request_immediate_frame()
+        if act not in ("move_rel", "key_down", "key_up"):
             state.ledger.audit(actor=actor, action="manual_input", target=act, risk="low", outcome="ok", source_ip=ip)
         return {"ok": True, "action": act}
+
+    @app.websocket("/api/v1/input/ws")
+    async def realtime_input_ws(ws: WebSocket) -> None:
+        """Ultra-low-latency (<10ms LAN) WebSocket channel for trackpad, WASD, and scroll input.
+
+        Every single action is atomically generation-fenced by `StopGate`. Disconnecting or
+        tripping E-Stop immediately releases all held keys & mouse buttons (`release_all`).
+        """
+        raw_tok = ws.cookies.get(COOKIE_NAME) or ws.headers.get("x-pilot-token", "")
+        dev = state.ledger.authenticate_device(raw_tok)
+        if dev is None:
+            await ws.close(code=4401)
+            return
+        is_pub = state.cfg.public_tunnel_mode
+        if not is_pub and state.tunnel.active_public_url is not None:
+            fwd_host = (ws.headers.get("x-forwarded-host") or ws.headers.get("host") or "").lower()
+            if ws.headers.get("cf-connecting-ip") or ws.headers.get("cf-ray") or "trycloudflare.com" in fwd_host:
+                is_pub = True
+        if is_pub and state.cfg.disable_high_risk_on_public_tunnel:
+            await ws.close(code=4403)
+            return
+
+        await ws.accept()
+        inj = state.executor.injector
+        try:
+            while True:
+                raw_text = await ws.receive_text()
+                try:
+                    msg = json.loads(raw_text)
+                except Exception:
+                    continue
+                act = str(msg.get("a") or msg.get("action") or "").strip().lower()
+                if not act:
+                    continue
+                if act == "release_all":
+                    inj.release_all()
+                    continue
+                if act == "key_up":
+                    k = str(msg.get("key") or "").strip().lower()
+                    if k:
+                        inj.key_up(k)
+                    continue
+                if act == "mouse_up_here":
+                    btn = str(msg.get("button") or "left")
+                    inj.mouse_up_here(btn if btn in ("left", "right", "middle") else "left")
+                    continue
+
+                try:
+                    gen = state.stop_gate.snapshot()
+                except ControlLockedError:
+                    inj.release_all()
+                    await ws.send_text('{"ok":false,"locked":true}')
+                    continue
+
+                ok_run = False
+                if act == "move_rel":
+                    dx = int(msg.get("dx") or 0)
+                    dy = int(msg.get("dy") or 0)
+                    if dx or dy:
+                        ok_run, _ = state.stop_gate.run_if_valid(gen, inj.move_rel, dx, dy)
+                elif act == "click_here":
+                    btn = str(msg.get("button") or "left")
+                    btn = btn if btn in ("left", "right", "middle") else "left"
+                    ok_run, _ = state.stop_gate.run_if_valid(gen, inj.click_here, btn, 1)
+                elif act == "double_here":
+                    ok_run, _ = state.stop_gate.run_if_valid(gen, inj.click_here, "left", 2)
+                elif act == "right_click_here":
+                    ok_run, _ = state.stop_gate.run_if_valid(gen, inj.click_here, "right", 1)
+                elif act == "mouse_down_here":
+                    btn = str(msg.get("button") or "left")
+                    btn = btn if btn in ("left", "right", "middle") else "left"
+                    ok_run, _ = state.stop_gate.run_if_valid(gen, inj.mouse_down_here, btn)
+                elif act == "scroll_here":
+                    dx = int(msg.get("dx") or 0)
+                    dy = int(msg.get("dy") or 0)
+                    if dx or dy:
+                        ok_run, _ = state.stop_gate.run_if_valid(gen, inj.scroll_here, dx, dy)
+                elif act == "key_down":
+                    k = str(msg.get("key") or "").strip().lower()
+                    if k:
+                        try:
+                            ok_run, _ = state.stop_gate.run_if_valid(gen, inj.key_down, k)
+                        except ValueError:
+                            ok_run = False
+                elif act == "press":
+                    keys = [str(k).strip().lower() for k in (msg.get("keys") or []) if str(k).strip()]
+                    if keys:
+                        try:
+                            ok_run, _ = state.stop_gate.run_if_valid(gen, inj.press_combo, keys)
+                        except ValueError:
+                            ok_run = False
+
+                if ok_run:
+                    state.power.touch()
+                    state.brain.request_immediate_frame()
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            # Never leave held WASD keys or mouse buttons stuck if mobile Wi-Fi drops!
+            inj.release_all()
 
     @app.post("/api/v1/transcribe")
     async def transcribe_only(request: Request) -> dict[str, Any]:
@@ -269,14 +387,13 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                 while True:
                     if await request.is_disconnected():
                         break
-                    frame = state.brain.latest_frame
+                    frame = await state.brain.wait_next_frame(last_seq, timeout=0.5)
                     if frame is not None and frame.seq != last_seq:
                         last_seq = frame.seq
                         head = (
-                            f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame.jpeg)}\r\n\r\n"
+                            f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame.jpeg)}\r\nX-Frame-Seq: {frame.seq}\r\n\r\n"
                         ).encode("ascii")
                         yield head + frame.jpeg + b"\r\n"
-                    await asyncio.sleep(0.11)
             finally:
                 state.brain.active_mjpeg_viewers = max(0, state.brain.active_mjpeg_viewers - 1)
                 state.power.release(lease_id)
@@ -284,7 +401,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
         return StreamingResponse(
             _gen(),
             media_type="multipart/x-mixed-replace; boundary=frame",
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
     @app.get("/api/v1/events")

@@ -101,6 +101,9 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         self.viewport_error: str | None = None
         self.viewport_version: int = 1
         self.active_mjpeg_viewers: int = 0
+        self._frame_event: asyncio.Event | None = None
+        self._capture_wakeup: asyncio.Event | None = None
+        self._last_brain_frame_ts: float = 0.0
         self.watch_active: bool = False
         self._watch_prev_thumb: bytes | None = None
         self._watch_saw_motion: bool = False

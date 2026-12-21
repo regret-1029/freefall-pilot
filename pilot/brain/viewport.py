@@ -21,13 +21,45 @@ class ViewportCaptureMixin:
     """Provides thread-safe viewport scoping, versioned frame barriers, and adaptive FPS capture."""
 
     def _default_capture(self, seq: int, *, target_hwnd: int | None = None) -> CapturedFrame | None:
+        streaming = self.active_mjpeg_viewers > 0
         return capture_screen_jpeg(
             seq,
-            max_edge=self.cfg.capture_max_edge,
-            jpeg_quality=self.cfg.jpeg_quality,
+            max_edge=min(self.cfg.capture_max_edge, 960) if streaming else self.cfg.capture_max_edge,
+            jpeg_quality=min(self.cfg.jpeg_quality, 55) if streaming else self.cfg.jpeg_quality,
             target_hwnd=target_hwnd,
             draw_cursor=True,
+            fast_scale=streaming,
         )
+
+    def _ensure_frame_events(self) -> tuple[asyncio.Event, asyncio.Event]:
+        if self._frame_event is None:
+            self._frame_event = asyncio.Event()
+        if self._capture_wakeup is None:
+            self._capture_wakeup = asyncio.Event()
+        return self._frame_event, self._capture_wakeup
+
+    def request_immediate_frame(self) -> None:
+        """Wake the capture loop immediately after user input so screen reaction stays <80ms."""
+        if self._capture_wakeup is not None:
+            self._capture_wakeup.set()
+
+    async def wait_next_frame(self, last_seq: int, timeout: float = 0.5) -> CapturedFrame | None:
+        """Wait with zero polling lag until a frame newer than `last_seq` is available."""
+        frame = self._latest_frame
+        if frame is not None and frame.seq != last_seq:
+            return frame
+        ev, _ = self._ensure_frame_events()
+        ev.clear()
+        # Re-check after clear to eliminate lost-wakeup race
+        frame = self._latest_frame
+        if frame is not None and frame.seq != last_seq:
+            return frame
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
+        frame = self._latest_frame
+        return frame if (frame is not None and frame.seq != last_seq) else None
 
     def _invoke_capture(self, seq: int, target_hwnd: int | None) -> CapturedFrame | None:
         fn = self._capture_fn
@@ -148,7 +180,7 @@ class ViewportCaptureMixin:
     def latest_frame(self) -> CapturedFrame | None:
         return self._latest_frame
 
-    async def push_single_frame(self) -> CapturedFrame | None:
+    async def push_single_frame(self, *, force_brain: bool = False) -> CapturedFrame | None:
         with self._viewport_lock:
             self._frame_seq += 1
             seq = self._frame_seq
@@ -192,11 +224,17 @@ class ViewportCaptureMixin:
                 old = self._frame_order.popleft()
                 if old != seq:
                     self._frames_by_seq.pop(old, None)
+        if self._frame_event is not None:
+            self._frame_event.set()
         if self.connected and self._ws is not None:
-            try:
-                await self._ws_send_frame(frame)
-            except Exception:
-                pass
+            now_mono = time.monotonic()
+            # Throttle brain WebSocket uploads to <=2 FPS during high-FPS mobile streaming
+            if force_brain or self.active_mjpeg_viewers <= 0 or (now_mono - self._last_brain_frame_ts) >= 0.5:
+                self._last_brain_frame_ts = now_mono
+                try:
+                    await self._ws_send_frame(frame)
+                except Exception:
+                    pass
         if self.watch_active:
             ready, title = self._tick_window_watch(frame)
             if ready:
@@ -207,7 +245,9 @@ class ViewportCaptureMixin:
 
     async def _frame_loop(self) -> None:
         base_interval = max(0.15, 1.0 / max(0.5, self.cfg.capture_fps))
+        _, wakeup = self._ensure_frame_events()
         while self._running:
+            t0 = time.monotonic()
             try:
                 await self.push_single_frame()
                 self.power.tick_idle_check()
@@ -215,10 +255,16 @@ class ViewportCaptureMixin:
                 raise
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
-            # Adaptive FPS: crisp ~8 FPS while a phone is streaming, idle 1.0s when nobody is watching
+            elapsed = time.monotonic() - t0
+            # Adaptive pacing: target ~24 FPS (42ms/frame) with zero unnecessary sleep while streaming
             if self.active_mjpeg_viewers > 0:
-                await asyncio.sleep(0.12)
+                delay_s = max(0.004, 0.042 - elapsed)
             elif self.watch_active:
-                await asyncio.sleep(0.8)
+                delay_s = max(0.05, 0.8 - elapsed)
             else:
-                await asyncio.sleep(max(base_interval, 1.0))
+                delay_s = max(0.1, max(base_interval, 1.0) - elapsed)
+            wakeup.clear()
+            try:
+                await asyncio.wait_for(wakeup.wait(), timeout=delay_s)
+            except TimeoutError:
+                pass

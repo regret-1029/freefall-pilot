@@ -351,7 +351,7 @@ class BrainEventsMixin:
             if is_live and res.get("ok") and self.stop_gate.is_valid(gen):
                 await asyncio.sleep(0.08)
                 if self.stop_gate.is_valid(gen):
-                    await self.push_single_frame()
+                    await self.push_single_frame(force_brain=True)
 
         if self.connected and self._ws is not None and results:
             try:

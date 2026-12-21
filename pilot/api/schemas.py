@@ -12,12 +12,13 @@ class PairRequest(BaseModel):
 
 
 class TouchInputRequest(BaseModel):
-    action: str  # click | double | right_click | move | move_rel | click_here | double_here | right_click_here | mouse_down_here | mouse_up_here | scroll | scroll_here | press | type | paste_text
+    action: str  # click | double | right_click | move | move_rel | click_here | double_here | right_click_here | mouse_down_here | mouse_up_here | scroll | scroll_here | press | key_down | key_up | release_all | type | paste_text
     nx: float | None = None
     ny: float | None = None
     dx: int = 0
     dy: int = 0
     keys: list[str] = []
+    key: str = ""
     text: str = ""
     button: str = "left"
 

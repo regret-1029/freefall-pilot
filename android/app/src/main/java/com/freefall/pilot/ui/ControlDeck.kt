@@ -1,8 +1,11 @@
 package com.freefall.pilot.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -19,7 +22,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,50 +41,50 @@ internal fun ControlDeck(vm: PilotViewModel, state: PilotUiState, modifier: Modi
         when (state.activePanel) {
             "trackpad" -> {
                 DisposableEffect(vm) {
-                    onDispose { if (vm.ui.value.trackpadDragging) vm.toggleTrackpadDrag() }
+                    onDispose {
+                        vm.releaseAllHeldControls()
+                        if (vm.ui.value.trackpadDragging) vm.toggleTrackpadDrag()
+                    }
                 }
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp))
-                            .background(if (dragging) cs.secondaryContainer else cs.surfaceVariant)
-                            .pointerInput(vm) {
-                                detectDragGestures { event, delta ->
-                                    event.consume()
-                                    vm.trackpadMove(delta.x, delta.y)
-                                }
-                            }
-                            .pointerInput(vm) {
-                                detectTapGestures(onTap = { vm.trackpadClick() },
-                                    onDoubleTap = { vm.trackpadClick(doubleClick = true) },
-                                    onLongPress = { vm.trackpadClick(right = true) })
-                            }, contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Icon(Icons.Rounded.Mouse, null, tint = cs.onSurfaceVariant)
-                                Text(if (dragging) "拖拽中，滑动以移动" else "轻点左键  ·  长按右键", color = cs.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
+                    // Top compact switcher: [触控板 | WASD]  <->  [精细/标准/快速] or [鼠标/WASD键/方向键]
+                    Row(
+                        Modifier.fillMaxWidth().height(34.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            DeckChip("触控板", state.trackpadSubMode == "pad") { vm.setTrackpadSubMode("pad") }
+                            DeckChip("WASD", state.trackpadSubMode == "wasd") { vm.setTrackpadSubMode("wasd") }
                         }
-                        Column(Modifier.width(50.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (up in listOf(true, false)) {
-                                Surface(onClick = { vm.sendScroll(if (up) 4 else -4) },
-                                    modifier = Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(16.dp)) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(if (up) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                            if (up) "向上滚动" else "向下滚动")
-                                    }
-                                }
+                        if (state.trackpadSubMode == "pad") {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                DeckChip("精细", state.trackpadSensitivity == 0) { vm.setTrackpadSensitivity(0) }
+                                DeckChip("标准", state.trackpadSensitivity == 1) { vm.setTrackpadSensitivity(1) }
+                                DeckChip("快速", state.trackpadSensitivity == 2) { vm.setTrackpadSensitivity(2) }
+                            }
+                        } else {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                DeckChip("鼠标", state.wasdMode == "mouse") { vm.setWasdMode("mouse") }
+                                DeckChip("WASD键", state.wasdMode == "wasd") { vm.setWasdMode("wasd") }
+                                DeckChip("方向键", state.wasdMode == "arrows") { vm.setWasdMode("arrows") }
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("左键", if (dragging) "松开拖拽" else "开始拖拽", "右键").forEachIndexed { index, title ->
-                            Surface(onClick = {
-                                if (index == 1) vm.toggleTrackpadDrag() else vm.trackpadClick(right = index == 2)
-                            }, shape = RoundedCornerShape(15.dp), modifier = Modifier.weight(1f).height(50.dp),
-                                color = if (index == 1 && dragging) cs.primary else cs.surface) {
-                                Box(contentAlignment = Alignment.Center) { Text(title, style = MaterialTheme.typography.titleSmall) }
-                            }
-                        }
+
+                    if (state.trackpadSubMode == "pad") {
+                        PrecisionTrackpadBody(vm, state, dragging, Modifier.weight(1f))
+                    } else {
+                        WasdControllerBody(vm, state, dragging, Modifier.weight(1f))
                     }
                 }
             }
@@ -88,6 +93,370 @@ internal fun ControlDeck(vm: PilotViewModel, state: PilotUiState, modifier: Modi
             }
             "remote" -> Column(Modifier.verticalScroll(rememberScrollState())) {
                 SystemQuickCommandsGrid(vm::sendSystemCommand)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeckChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) cs.surface else cs.surfaceVariant,
+        tonalElevation = if (selected) 1.dp else 0.dp,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) cs.primary else cs.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PrecisionTrackpadBody(
+    vm: PilotViewModel,
+    state: PilotUiState,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sensHint = when (state.trackpadSensitivity) {
+        0 -> "精细微调"
+        2 -> "快速滑动"
+        else -> "标准加速"
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp))
+                    .background(if (dragging) cs.secondaryContainer else cs.surfaceVariant)
+                    .pointerInput(vm) {
+                        detectDragGestures(
+                            onDragEnd = { vm.resetTrackpadAccum() },
+                            onDragCancel = { vm.resetTrackpadAccum() },
+                        ) { event, delta ->
+                            event.consume()
+                            vm.trackpadMove(delta.x, delta.y)
+                        }
+                    }
+                    .pointerInput(vm) {
+                        detectTapGestures(
+                            onTap = { vm.trackpadClick() },
+                            onDoubleTap = { vm.trackpadClick(doubleClick = true) },
+                            onLongPress = { vm.trackpadClick(right = true) },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Mouse, null, tint = cs.onSurfaceVariant)
+                    Text(
+                        if (dragging) "拖拽中，滑动以移动" else "轻点左键  ·  长按右键",
+                        color = cs.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "$sensHint · ${if (state.inputWsConnected) "极速直连" else "标准通道"}",
+                        color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            Column(Modifier.width(50.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (up in listOf(true, false)) {
+                    Surface(
+                        onClick = { vm.sendScroll(if (up) 4 else -4) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (up) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                if (up) "向上滚动" else "向下滚动",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("左键", if (dragging) "松开拖拽" else "开始拖拽", "右键").forEachIndexed { index, title ->
+                Surface(
+                    onClick = {
+                        if (index == 1) vm.toggleTrackpadDrag() else vm.trackpadClick(right = index == 2)
+                    },
+                    shape = RoundedCornerShape(15.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    color = if (index == 1 && dragging) cs.primary else cs.surface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (index == 1 && dragging) cs.onPrimary else cs.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WasdControllerBody(
+    vm: PilotViewModel,
+    state: PilotUiState,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val isMouse = state.wasdMode == "mouse"
+    val isArrows = state.wasdMode == "arrows"
+
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Left/Main: Ergonomic 3x3 WASD Cross D-Pad with instant down/up response
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp))
+                    .background(cs.surfaceVariant.copy(alpha = 0.7f)).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Row 1: [ _ ] [ W ] [ _ ]
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.weight(1f))
+                    WasdHoldKey(
+                        label = if (isArrows) "↑" else "W",
+                        sub = if (isMouse) "上移" else if (isArrows) "Up" else "↑",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onDown = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); vm.onWasdPress("w") },
+                        onUp = { vm.onWasdRelease("w") },
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
+                // Row 2: [ A ] [ Center Action ] [ D ]
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WasdHoldKey(
+                        label = if (isArrows) "←" else "A",
+                        sub = if (isMouse) "左移" else if (isArrows) "Left" else "←",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onDown = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); vm.onWasdPress("a") },
+                        onUp = { vm.onWasdRelease("a") },
+                    )
+                    // Center Action Button (Left click in mouse mode; Space in WASD mode; Enter in arrows mode)
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp))
+                            .background(cs.primaryContainer)
+                            .pointerInput(vm, state.wasdMode) {
+                                detectTapGestures(
+                                    onTap = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        when (state.wasdMode) {
+                                            "mouse" -> vm.trackpadClick()
+                                            "arrows" -> vm.sendQuickKeys(listOf("return"))
+                                            else -> vm.sendQuickKeys(listOf("space"))
+                                        }
+                                    },
+                                    onDoubleTap = {
+                                        if (state.wasdMode == "mouse") vm.trackpadClick(doubleClick = true)
+                                    },
+                                    onLongPress = {
+                                        if (state.wasdMode == "mouse") {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            vm.trackpadClick(right = true)
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                when (state.wasdMode) {
+                                    "mouse" -> "点击"
+                                    "arrows" -> "回车"
+                                    else -> "空格"
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onPrimaryContainer,
+                            )
+                            if (isMouse) {
+                                Text("长按右键", fontSize = 10.sp, color = cs.onPrimaryContainer.copy(alpha = 0.72f))
+                            }
+                        }
+                    }
+                    WasdHoldKey(
+                        label = if (isArrows) "→" else "D",
+                        sub = if (isMouse) "右移" else if (isArrows) "Right" else "→",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onDown = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); vm.onWasdPress("d") },
+                        onUp = { vm.onWasdRelease("d") },
+                    )
+                }
+                // Row 3: [ _ ] [ S ] [ _ ]
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.weight(1f))
+                    WasdHoldKey(
+                        label = if (isArrows) "↓" else "S",
+                        sub = if (isMouse) "下移" else if (isArrows) "Down" else "↓",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onDown = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); vm.onWasdPress("s") },
+                        onUp = { vm.onWasdRelease("s") },
+                    )
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+
+            // Right compact column: Pixel Step selector (Mouse mode) or Shift/Space/Esc (Keyboard/Arrows mode)
+            Column(Modifier.width(66.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isMouse) {
+                    listOf(0 to "极细\n2px", 1 to "精准\n8px", 2 to "快速\n24px").forEach { (lvl, label) ->
+                        val active = state.wasdStepLevel == lvl
+                        Surface(
+                            onClick = { vm.setWasdStepLevel(lvl) },
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            shape = RoundedCornerShape(15.dp),
+                            color = if (active) cs.primary else cs.surface,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    label,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) cs.onPrimary else cs.onSurface,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    WasdHoldKey(
+                        label = "Shift",
+                        sub = "按住",
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        onDown = { vm.onKeyHoldPress("shift") },
+                        onUp = { vm.onKeyHoldRelease("shift") },
+                    )
+                    Surface(
+                        onClick = { vm.sendQuickKeys(listOf("space")) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(15.dp),
+                        color = cs.surface,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("空格", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Surface(
+                        onClick = { vm.sendQuickKeys(listOf("escape")) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(15.dp),
+                        color = cs.surface,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("Esc", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom action row
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isMouse) {
+                listOf("左键", if (dragging) "松开拖拽" else "开始拖拽", "右键").forEachIndexed { index, title ->
+                    Surface(
+                        onClick = {
+                            if (index == 1) vm.toggleTrackpadDrag() else vm.trackpadClick(right = index == 2)
+                        },
+                        shape = RoundedCornerShape(15.dp),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        color = if (index == 1 && dragging) cs.primary else cs.surface,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (index == 1 && dragging) cs.onPrimary else cs.onSurface,
+                            )
+                        }
+                    }
+                }
+            } else {
+                listOf("左键", "回车", "右键").forEachIndexed { index, title ->
+                    Surface(
+                        onClick = {
+                            when (index) {
+                                0 -> vm.trackpadClick(right = false)
+                                1 -> vm.sendQuickKeys(listOf("return"))
+                                else -> vm.trackpadClick(right = true)
+                            }
+                        },
+                        shape = RoundedCornerShape(15.dp),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        color = cs.surface,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WasdHoldKey(
+    label: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+    onDown: () -> Unit,
+    onUp: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var pressed by remember { mutableStateOf(false) }
+    val curDown by rememberUpdatedState(onDown)
+    val curUp by rememberUpdatedState(onUp)
+    Box(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (pressed) cs.primary else cs.surface)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    curDown()
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        pressed = false
+                        curUp()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                label,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (pressed) cs.onPrimary else cs.onSurface,
+            )
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    fontSize = 10.sp,
+                    color = if (pressed) cs.onPrimary.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                )
             }
         }
     }

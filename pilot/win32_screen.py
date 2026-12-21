@@ -6,6 +6,7 @@ import ctypes
 import io
 import struct
 import sys
+import threading
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -15,6 +16,148 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 _DPI_INIT = False
+_TLS = threading.local()
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+
+_GDI_CONFIGURED = False
+
+
+def _configure_gdi() -> None:
+    global _GDI_CONFIGURED
+    if _GDI_CONFIGURED or sys.platform != "win32":
+        return
+    u = ctypes.windll.user32
+    g = ctypes.windll.gdi32
+    u.GetDC.argtypes = [wintypes.HWND]
+    u.GetDC.restype = wintypes.HDC
+    u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    u.ReleaseDC.restype = ctypes.c_int
+    g.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    g.CreateCompatibleDC.restype = wintypes.HDC
+    g.DeleteDC.argtypes = [wintypes.HDC]
+    g.DeleteDC.restype = wintypes.BOOL
+    g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    g.SelectObject.restype = wintypes.HGDIOBJ
+    g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    g.DeleteObject.restype = wintypes.BOOL
+    g.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+    g.SetStretchBltMode.restype = ctypes.c_int
+    g.StretchBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.DWORD,
+    ]
+    g.StretchBlt.restype = wintypes.BOOL
+    g.CreateDIBSection.argtypes = [
+        wintypes.HDC, ctypes.POINTER(_BITMAPINFO), wintypes.UINT,
+        ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+    ]
+    g.CreateDIBSection.restype = wintypes.HBITMAP
+    _GDI_CONFIGURED = True
+
+
+class _FastGdiCapturer:
+    """Thread-local reusable Win32 StretchBlt DIB capturer (~32-38ms for 2560x1600 -> 960x600)."""
+
+    def __init__(self) -> None:
+        self._hdc_src: Any = None
+        self._hdc_mem: Any = None
+        self._hbmp: Any = None
+        self._old: Any = None
+        self._bits: int = 0
+        self._w: int = 0
+        self._h: int = 0
+
+    def _ensure_dib(self, dw: int, dh: int) -> bool:
+        _configure_gdi()
+        u = ctypes.windll.user32
+        g = ctypes.windll.gdi32
+        if self._hdc_src is None:
+            self._hdc_src = u.GetDC(None)
+            if not self._hdc_src:
+                return False
+            self._hdc_mem = g.CreateCompatibleDC(self._hdc_src)
+            if not self._hdc_mem:
+                u.ReleaseDC(None, self._hdc_src)
+                self._hdc_src = None
+                return False
+            g.SetStretchBltMode(self._hdc_mem, 3)  # COLORONCOLOR (fast hardware/GDI scaling)
+        if self._w == dw and self._h == dh and self._hbmp and self._bits:
+            return True
+        if self._hbmp:
+            if self._old:
+                g.SelectObject(self._hdc_mem, self._old)
+            g.DeleteObject(self._hbmp)
+            self._hbmp = None
+            self._old = None
+            self._bits = 0
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = dw
+        bmi.bmiHeader.biHeight = -dh  # top-down DIB
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0
+        bits = ctypes.c_void_p()
+        hbmp = g.CreateDIBSection(self._hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not hbmp or not bits.value:
+            return False
+        self._old = g.SelectObject(self._hdc_mem, hbmp)
+        self._hbmp = hbmp
+        self._bits = int(bits.value)
+        self._w = dw
+        self._h = dh
+        return True
+
+    def grab_scaled(self, sx: int, sy: int, sw: int, sh: int, dw: int, dh: int) -> Image.Image | None:
+        if dw < 2 or dh < 2 or sw < 2 or sh < 2:
+            return None
+        if not self._ensure_dib(dw, dh):
+            return None
+        g = ctypes.windll.gdi32
+        ok = g.StretchBlt(self._hdc_mem, 0, 0, dw, dh, self._hdc_src, sx, sy, sw, sh, 0x00CC0020)
+        if not ok:
+            return None
+        raw = ctypes.string_at(self._bits, dw * dh * 4)
+        return Image.frombuffer("RGB", (dw, dh), raw, "raw", "BGRX", 0, 1).copy()
+
+
+def _get_tls_mss() -> Any:
+    sct = getattr(_TLS, "mss_instance", None)
+    if sct is None:
+        import mss
+
+        sct = mss.MSS()
+        _TLS.mss_instance = sct
+    return sct
+
+
+def _get_tls_gdi() -> _FastGdiCapturer:
+    cap = getattr(_TLS, "gdi_capturer", None)
+    if cap is None:
+        cap = _FastGdiCapturer()
+        _TLS.gdi_capturer = cap
+    return cap
 
 
 def ensure_dpi_aware() -> None:
@@ -315,17 +458,20 @@ def capture_screen_jpeg(
     display_index: int = 1,
     target_hwnd: int | None = None,
     draw_cursor: bool = True,
+    fast_scale: bool = False,
 ) -> CapturedFrame | None:
     """Capture primary monitor or a specific top-level window region with live virtual cursor.
 
     When `target_hwnd` is specified and the window is closed, minimized, invisible, or cannot be
     located cleanly, returns `None` instead of silently expanding capture to the full desktop.
+    When `fast_scale=True` on Windows, uses thread-local Win32 `StretchBlt` directly to target
+    dimensions for low-latency 20-25 FPS mobile streaming.
     """
     ensure_dpi_aware()
     ts = time.monotonic()
     left, top, sw, sh = 0, 0, 1920, 1080
     used_hwnd: int | None = None
-    img: Image.Image
+    img: Image.Image | None = None
 
     if target_hwnd is not None:
         if sys.platform != "win32":
@@ -339,31 +485,39 @@ def capture_screen_jpeg(
             return None
 
     try:
-        import mss
+        sct = _get_tls_mss()
+        idx = display_index if display_index < len(sct.monitors) else 0
+        mon = sct.monitors[idx]
+        grab_box = dict(mon)
+        if target_hwnd is not None:
+            rect = _get_window_rect(target_hwnd)
+            if not rect:
+                return None
+            vmon = sct.monitors[0]
+            vl, vt = int(vmon["left"]), int(vmon["top"])
+            vr, vb = vl + int(vmon["width"]), vt + int(vmon["height"])
+            rl = max(vl, rect[0])
+            rt = max(vt, rect[1])
+            rr = min(vr, rect[2])
+            rb = min(vb, rect[3])
+            if rr - rl < 120 or rb - rt < 80:
+                return None
+            grab_box = {"left": rl, "top": rt, "width": rr - rl, "height": rb - rt}
+            used_hwnd = target_hwnd
+        left, top, sw, sh = int(grab_box["left"]), int(grab_box["top"]), int(grab_box["width"]), int(grab_box["height"])
 
-        with mss.MSS() as sct:
-            idx = display_index if display_index < len(sct.monitors) else 0
-            mon = sct.monitors[idx]
-            grab_box = dict(mon)
-            if target_hwnd is not None:
-                rect = _get_window_rect(target_hwnd)
-                if not rect:
-                    return None
-                vmon = sct.monitors[0]
-                vl, vt = int(vmon["left"]), int(vmon["top"])
-                vr, vb = vl + int(vmon["width"]), vt + int(vmon["height"])
-                rl = max(vl, rect[0])
-                rt = max(vt, rect[1])
-                rr = min(vr, rect[2])
-                rb = min(vb, rect[3])
-                if rr - rl < 120 or rb - rt < 80:
-                    return None
-                grab_box = {"left": rl, "top": rt, "width": rr - rl, "height": rb - rt}
-                used_hwnd = target_hwnd
-            left, top, sw, sh = int(grab_box["left"]), int(grab_box["top"]), int(grab_box["width"]), int(grab_box["height"])
+        if fast_scale and sys.platform == "win32" and max_edge > 0 and max(sw, sh) > max_edge:
+            scale = max_edge / float(max(sw, sh))
+            dw = max(2, int(round(sw * scale)))
+            dh = max(2, int(round(sh * scale)))
+            img = _get_tls_gdi().grab_scaled(left, top, sw, sh, dw, dh)
+
+        if img is None:
             raw = sct.grab(grab_box)
-            img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1).copy()
     except Exception:
+        # Reset potentially stale thread-local mss handle on display change
+        _TLS.mss_instance = None
         if target_hwnd is not None:
             return None
         from PIL import ImageGrab

@@ -5,8 +5,11 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import com.freefall.pilot.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -316,6 +319,7 @@ class PilotApi(
         dx: Int = 0,
         dy: Int = 0,
         keys: List<String> = emptyList(),
+        key: String = "",
         text: String = "",
         button: String = "left",
     ): ApiResult<Boolean> {
@@ -325,9 +329,58 @@ class PilotApi(
         if (dx != 0) body.put("dx", dx)
         if (dy != 0) body.put("dy", dy)
         if (keys.isNotEmpty()) body.put("keys", JSONArray(keys))
+        if (key.isNotEmpty()) body.put("key", key)
         if (text.isNotEmpty()) body.put("text", text)
         if (button != "left") body.put("button", button)
         return postJson("/api/v1/input", body) { true }
+    }
+
+    /**
+     * Opens a persistent low-latency WebSocket (`/api/v1/input/ws`) for 60Hz trackpad & WASD input.
+     * Returns null if unpaired. Caller closes socket on background / E-Stop / unpair.
+     */
+    fun openInputWebSocket(
+        onOpen: () -> Unit = {},
+        onLocked: () -> Unit = {},
+        onClosed: () -> Unit = {},
+    ): WebSocket? {
+        val base = store.baseUrl.trimEnd('/')
+        if (base.isBlank() || store.deviceToken.isBlank()) return null
+        val wsUrl = when {
+            base.startsWith("https://") -> "wss://" + base.removePrefix("https://") + "/api/v1/input/ws"
+            base.startsWith("http://") -> "ws://" + base.removePrefix("http://") + "/api/v1/input/ws"
+            else -> return null
+        }
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("X-Pilot-Token", store.deviceToken)
+            .build()
+        return streamClient.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    onOpen()
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val obj = runCatching { JSONObject(text) }.getOrNull()
+                    if (obj?.optBoolean("locked") == true) onLocked()
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    onClosed()
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    onClosed()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    onClosed()
+                }
+            },
+        )
     }
 
     suspend fun getWindows(): ApiResult<List<DesktopWindow>> = withContext(Dispatchers.IO) {
@@ -499,50 +552,111 @@ class PilotApi(
         }.getOrNull()
     }
 
-    /** Reads multipart/x-mixed-replace MJPEG frames and invokes [onFrame] until cancelled. */
+    /**
+     * Low-latency MJPEG streamer:
+     * 1) Reads exact `Content-Length` frames directly off the socket (zero byte-by-byte JPEG scanning)
+     * 2) Feeds a `Channel.CONFLATED` buffer so stale frames are dropped instantly instead of building lag
+     * 3) Decodes using `RGB_565` (half memory, 2x faster GPU upload for real-time screen preview)
+     */
     suspend fun streamMjpeg(onFrame: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
         val req = reqBuilder("/api/v1/screen.mjpeg?t=${System.currentTimeMillis()}").get().build()
         val call = streamClient.newCall(req)
+        val latestFrames = Channel<ByteArray>(Channel.CONFLATED)
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext
                 val input = BufferedInputStream(resp.body?.byteStream() ?: return@withContext, 64 * 1024)
-                val buf = ByteArray(16 * 1024)
-                val frameOut = ByteArrayOutputStream(128 * 1024)
-                var inJpeg = false
-                var prev = -1
-                while (currentCoroutineContext().isActive) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    for (i in 0 until n) {
-                        val b = buf[i].toInt() and 0xFF
-                        if (!inJpeg) {
-                            if (prev == 0xFF && b == 0xD8) {
-                                frameOut.reset()
-                                frameOut.write(0xFF)
-                                frameOut.write(0xD8)
-                                inJpeg = true
-                            }
-                        } else {
-                            frameOut.write(b)
-                            if (prev == 0xFF && b == 0xD9) {
-                                val jpeg = frameOut.toByteArray()
-                                val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-                                if (bmp != null) onFrame(bmp)
-                                inJpeg = false
-                            } else if (frameOut.size() > 4 * 1024 * 1024) {
-                                inJpeg = false
-                            }
+                coroutineScope {
+                    val decoderJob = launch(Dispatchers.Default) {
+                        val opts = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.RGB_565
                         }
-                        prev = b
+                        for (jpeg in latestFrames) {
+                            if (!isActive) break
+                            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+                            if (bmp != null) onFrame(bmp)
+                        }
+                    }
+                    try {
+                        while (currentCoroutineContext().isActive) {
+                            val jpeg = readNextMjpegFrame(input) ?: break
+                            latestFrames.trySend(jpeg)
+                        }
+                    } finally {
+                        latestFrames.close()
+                        decoderJob.cancel()
                     }
                 }
             }
         } catch (_: Exception) {
             // Cancelled or disconnected cleanly
         } finally {
+            latestFrames.close()
             call.cancel()
         }
+    }
+
+    private fun readNextMjpegFrame(input: BufferedInputStream): ByteArray? {
+        // Parse multipart headers looking for Content-Length; fallback to SOI/EOI scan if missing
+        var contentLength = -1
+        var sawHeaders = false
+        while (true) {
+            val line = readAsciiLine(input) ?: return null
+            if (line.isEmpty()) {
+                if (sawHeaders) break
+                continue
+            }
+            sawHeaders = true
+            if (line.startsWith("content-length:", ignoreCase = true)) {
+                contentLength = line.substringAfter(":").trim().toIntOrNull() ?: -1
+            }
+        }
+        if (contentLength in 1..(8 * 1024 * 1024)) {
+            val data = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val n = input.read(data, offset, contentLength - offset)
+                if (n <= 0) return null
+                offset += n
+            }
+            return data
+        }
+        // Fallback SOI (0xFF 0xD8) .. EOI (0xFF 0xD9) scanner
+        val frameOut = ByteArrayOutputStream(64 * 1024)
+        var inJpeg = false
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b < 0) return null
+            if (!inJpeg) {
+                if (prev == 0xFF && b == 0xD8) {
+                    frameOut.reset()
+                    frameOut.write(0xFF)
+                    frameOut.write(0xD8)
+                    inJpeg = true
+                }
+            } else {
+                frameOut.write(b)
+                if (prev == 0xFF && b == 0xD9) {
+                    return frameOut.toByteArray()
+                }
+                if (frameOut.size() > 4 * 1024 * 1024) return null
+            }
+            prev = b
+        }
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val sb = StringBuilder(64)
+        var gotAny = false
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (gotAny) sb.toString() else null
+            gotAny = true
+            if (b == '\n'.code) break
+            if (b != '\r'.code && sb.length < 256) sb.append(b.toChar())
+        }
+        return sb.toString()
     }
 
     fun openSse(

@@ -28,8 +28,8 @@ internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled
     val paused = brain?.viewportStatus == "paused_unavailable"
     val frame = state.screenBitmap
     val shape = RoundedCornerShape(14.dp)
-    var zoom by remember(brain?.viewportHwnd, frame?.width, frame?.height) { mutableFloatStateOf(1f) }
-    var pan by remember(brain?.viewportHwnd, frame?.width, frame?.height) { mutableStateOf(Offset.Zero) }
+    var zoom by remember(brain?.viewportHwnd) { mutableFloatStateOf(1f) }
+    var pan by remember(brain?.viewportHwnd) { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(modifier.clip(shape).background(Color(0xFF101622)), contentAlignment = Alignment.Center) {
         if (paused || frame == null) {
             Box(Modifier.fillMaxSize().background(Brush.radialGradient(
@@ -87,6 +87,7 @@ internal fun RemoteDisplay(vm: PilotViewModel, state: PilotUiState, touchEnabled
                     )
                 }) {
                 Image(frame.asImageBitmap(), "电脑画面，可双指缩放", contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Low,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         scaleX = zoom
                         scaleY = zoom

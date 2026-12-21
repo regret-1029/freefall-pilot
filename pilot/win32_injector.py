@@ -10,7 +10,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .win32_screen import ensure_dpi_aware, normalize_virtual_screen
+from .win32_screen import ensure_dpi_aware, get_cursor_pos, normalize_virtual_screen
 
 # Matches Freefall's OUR_TAG so Freefall's own interrupt hooks recognize injected events.
 OUR_TAG = 0x4646414C
@@ -246,8 +246,17 @@ class WinInputInjector:
             self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny)])
 
     def move_rel(self, dx: int, dy: int) -> None:
-        """Relative mouse movement for laptop-style virtual trackpad control."""
+        """Pixel-exact relative mouse movement (bypasses Windows Enhance Pointer Precision drift)."""
         if dx == 0 and dy == 0:
+            return
+        pos = get_cursor_pos()
+        if pos is not None:
+            vl, vt, vw, vh = self._virtual_screen()
+            tx = max(vl, min(vl + max(1, vw) - 1, pos[0] + int(dx)))
+            ty = max(vt, min(vt + max(1, vh) - 1, pos[1] + int(dy)))
+            nx, ny = normalize_virtual_screen(tx, ty, vl, vt, vw, vh)
+            with self._lock:
+                self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny)])
             return
         with self._lock:
             self._send([self._mouse(MOUSEEVENTF_MOVE, int(dx), int(dy))])

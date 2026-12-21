@@ -149,7 +149,7 @@ class BrainControlMixin:
             raise ValueError(f"Unsupported mode: {use_mode}")
 
         self.last_said = ""
-        await self.push_single_frame()
+        await self.push_single_frame(force_brain=True)
         if not self.stop_gate.is_valid(gen):
             raise ControlLockedError("派发前触发了急停，已取消任务")
 
