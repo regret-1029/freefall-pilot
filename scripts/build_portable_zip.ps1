@@ -58,6 +58,8 @@ $PyInstallerArgs = @(
     "--collect-submodules", "fastapi",
     "--collect-submodules", "starlette",
     "--collect-submodules", "websockets",
+    "--collect-submodules", "edge_tts",
+    "--collect-submodules", "aiohttp",
     "--collect-submodules", "pystray",
     "--collect-all", "webview",
     "--collect-all", "pythonnet",

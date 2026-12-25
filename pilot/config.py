@@ -139,9 +139,13 @@ class PilotConfig(BaseModel):
     island_hide_when_captured: bool = True
     island_always_show_idle: bool = True
 
-    # Desktop Voice Cockpit (local PC mic, smart routing, offline TTS & opt-in wake word)
+    # Desktop Voice Cockpit (J.A.R.V.I.S. brain, neural male TTS, progress broadcast & opt-in wake word)
     voice_tts_enabled: bool = True
+    voice_preset: str = "jarvis"  # jarvis | yunxi | xiaoxiao | offline
+    voice_user_title: str = "先生"
     voice_smart_route: bool = True
+    voice_progress_broadcast: bool = True
+    voice_auto_vad_stop: bool = True
     voice_wake_enabled: bool = False  # Strictly opt-in; never listens silently by default
     voice_global_hotkey_enabled: bool = True
     voice_followup_seconds: float = 12.0

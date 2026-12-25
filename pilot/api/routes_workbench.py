@@ -310,7 +310,11 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
         try:
             st = state.voice_hub.configure(
                 tts_enabled=req.tts_enabled,
+                voice_preset=req.voice_preset,
+                user_title=req.user_title,
                 smart_route=req.smart_route,
+                progress_broadcast=req.progress_broadcast,
+                auto_vad_stop=req.auto_vad_stop,
                 wake_enabled=req.wake_enabled,
                 global_hotkey_enabled=req.global_hotkey_enabled,
                 followup_seconds=req.followup_seconds,

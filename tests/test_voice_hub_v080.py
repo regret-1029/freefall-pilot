@@ -170,3 +170,91 @@ def test_voice_hub_api_config_toggle_and_loopback_privacy(tmp_path: Path, monkey
 
         r_spk = client.post("/api/v1/workbench/voice/speak", json={"stop": True})
         assert r_spk.status_code == 200 and r_spk.json()["speaking"] is False
+
+
+def test_jarvis_brain_multi_tool_loop_memory_and_progress_broadcast(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import pilot.jarvis as jarvis_mod
+
+    # 1. Wake word supports both 贾维斯 / Jarvis and 掌舵
+    assert strip_wake_prefix("贾维斯，看看电脑现在卡不卡") == (True, "看看电脑现在卡不卡")
+    assert strip_wake_prefix("Jarvis, 打开B站") == (True, "打开B站")
+    assert strip_wake_prefix("贾维斯") == (True, "")
+
+    # 2. Live system telemetry returns real snapshot cleanly
+    tel = jarvis_mod.collect_system_telemetry_sync()
+    assert "time" in tel and "ram_percent" in tel
+
+    # 3. End-to-end J.A.R.V.I.S. multi-tool turn + persistent memory + live progress announcements
+    cfg = PilotConfig(data_dir=str(tmp_path / "data"), voice_tts_enabled=True, voice_progress_broadcast=True)
+    app = create_app(cfg, tmp_path / "data" / "config.json", spawn_brain=False)
+
+    spoken_progress: list[str] = []
+    spoken_final: list[str] = []
+    monkeypatch.setattr(app.state.pilot.voice_hub.tts, "announce_progress", lambda t, **kw: spoken_progress.append(t) or True)
+    monkeypatch.setattr(app.state.pilot.voice_hub.tts, "speak", lambda t, **kw: spoken_final.append(t) or True)
+    monkeypatch.setattr(
+        jarvis_mod,
+        "probe_ollama",
+        lambda *_a, **_kw: {
+            "online": True,
+            "base_url": "http://127.0.0.1:11434",
+            "models": ["qwen25-7b-abliterated:latest", "qwen3-vl:4b"],
+            "default_model": "qwen25-7b-abliterated:latest",
+        },
+    )
+
+    call_idx = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return self._data
+
+    class _FakeClient:
+        def __init__(self, *a, **kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url: str, json: dict[str, Any]):
+            call_idx["n"] += 1
+            if call_idx["n"] == 1:
+                return _FakeResp(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"function": {"name": "get_system_status", "arguments": {}}},
+                                {"function": {"name": "remember_user_fact", "arguments": {"key": "老师邮箱", "value": "prof@demo.edu"}}},
+                            ],
+                        }
+                    }
+                )
+            return _FakeResp({"message": {"role": "assistant", "content": "先生，电脑内存状态正常，并且已为您记住老师邮箱。"}})
+
+    monkeypatch.setattr(jarvis_mod.httpx, "AsyncClient", _FakeClient)
+
+    res = asyncio.run(app.state.pilot.voice_hub.jarvis.process("看看电脑状态，顺便记住老师邮箱是 prof@demo.edu", tools=_mock_tools()))
+    assert res["ok"] is True
+    assert "先生" in res["reply"]
+    assert len(res["tool_trace"]) == 2
+    assert app.state.pilot.voice_hub.jarvis.memory.all_facts()["老师邮箱"] == "prof@demo.edu"
+    assert any("检测电脑状态" in p for p in spoken_progress)
+
+    # 4. Real-time EventBus progress broadcaster announces task running / confirm / done!
+    app.state.pilot.bus.publish("task.running", local_id=99, agent="codex")
+    assert any("Codex" in p for p in spoken_progress)
+    app.state.pilot.bus.publish("confirm.required", confirm_id="c1", countdown_s=60)
+    assert any("高风险" in s for s in spoken_final)
+    app.state.pilot.voice_hub.shutdown()

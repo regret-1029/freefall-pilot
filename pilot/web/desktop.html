@@ -1645,7 +1645,7 @@
         <div class="brand-meta">
           <div class="brand-title-row">
             <span class="wordmark-text">掌舵</span>
-            <span class="ver-tag" id="sbVer">v0.8.0</span>
+            <span class="ver-tag" id="sbVer">v0.9.0</span>
           </div>
           <div class="live-sub" id="sbLiveBadge">
             <span class="live-dot"></span>
@@ -1747,7 +1747,7 @@
                 </span>
               </div>
               <div class="wb-composer" id="wbComposer">
-                <textarea id="wbInput" class="wb-textarea" placeholder="直接打字，或按全局热键 Alt+Space / 点下方「说话」直接对着电脑讲（支持说“打开抖音”“写代码”“切到豆包”）…"></textarea>
+                <textarea id="wbInput" class="wb-textarea" placeholder="按 Alt+Space 或点「说话」呼叫贾维斯（支持自然口语多步操作、实时看屏、系统诊断、起草邮件与定时提醒）…"></textarea>
                 <div class="wb-comp-bar">
                   <div class="row" style="gap:5px;min-width:0;flex:1;">
                     <button class="quick-chip" data-tpl="帮我从架构、风险和落地成本三个角度分析这个方案：">分析方案</button>
@@ -1756,11 +1756,12 @@
                     <span class="wb-comp-hint" id="wbModeHint"></span>
                   </div>
                   <div class="row" style="gap:5px;flex-shrink:0;">
-                    <button type="button" class="voice-mode-chip auto" id="wbSmartRouteBtn" title="开启后只说需求（如“打开抖音”“改代码”“聊天”），系统自动选最合适的 AI 或直接操作电脑">智能调度</button>
-                    <button type="button" class="voice-mode-chip auto" id="wbTtsBtn" title="开启后电脑离线语音播报回复（播报时点击可立即静音）">语音播报</button>
-                    <button type="button" class="voice-mode-chip auto" id="wbVoiceAutoBtn" title="切换语音识别后行为：说完直发 / 先看字">说完直发</button>
+                    <button type="button" class="voice-mode-chip auto" id="wbSmartRouteBtn" title="开启后由本地贾维斯大脑自主多步调用工具（看屏/查系统/控电脑/调专职 AI）；关闭则固定发给当前助手">贾维斯</button>
+                    <button type="button" class="voice-mode-chip auto" id="wbProgressBtn" title="开启后实时语音播报任务启动、耗时进展、风险确认与完成摘要">进度播报</button>
+                    <button type="button" class="voice-mode-chip auto" id="wbTtsBtn" title="左键静音/停播；右键循环切换声线（贾维斯沉稳男声 / 云希 / 晓晓 / 本机离线）">男声</button>
+                    <button type="button" class="voice-mode-chip auto" id="wbVoiceAutoBtn" title="切换语音识别后行为：说完直发 / 先看字">直发</button>
                     <button type="button" class="mic-cancel-btn" id="wbMicCancelBtn" title="取消当前录音（Esc）">取消</button>
-                    <button type="button" class="mic-btn" id="wbMicBtn" title="按住说话松手发送，或单击开讲（全局热键 Alt+Space）">
+                    <button type="button" class="mic-btn" id="wbMicBtn" title="点击或按 Alt+Space 说话，说完停顿 1 秒自动结束并回应">
                       <svg id="wbMicSvg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                       <span class="mic-wave" id="wbMicWave"><i></i><i></i><i></i><i></i><i></i></span>
                       <span id="wbMicLabel">说话</span>
@@ -1819,8 +1820,8 @@
               </div>
               <div id="inspWorktreeList" class="insp-action-list"></div>
               <div class="insp-action-list">
-                <button class="insp-flow-item" id="inspVoiceBtn"><span>🎙 全局说话 (Alt+Space)</span><span style="color:var(--muted);">→</span></button>
-                <button class="insp-flow-item" id="inspWakeBtn" title="开启后无需按键，直接说「掌舵…」自动唤醒并支持连续多轮追问"><span>👂 免按键唤醒（掌舵）</span><span style="color:var(--muted);">关</span></button>
+                <button class="insp-flow-item" id="inspVoiceBtn"><span>🎙 呼叫贾维斯 (Alt+Space)</span><span style="color:var(--muted);">→</span></button>
+                <button class="insp-flow-item" id="inspWakeBtn" title="开启后无需按键，直接喊「贾维斯…」自动唤醒、播报进度并支持连续多轮对话"><span>👂 免按键唤醒（贾维斯）</span><span style="color:var(--muted);">关</span></button>
                 <button class="insp-flow-item" id="inspToggleCompareBtn"><span>⚡ 切换同屏群发对比</span><span style="color:var(--muted);">→</span></button>
                 <button class="insp-flow-item" id="inspQuickSplitBtn"><span>◫ 左右分屏打开豆包</span><span style="color:var(--muted);">→</span></button>
                 <button class="insp-flow-item" id="inspOpenKanbanBtn"><span>▦ 查看三列任务看板</span><span style="color:var(--muted);">→</span></button>
@@ -3141,16 +3142,17 @@
         if (t.provider) metaParts.push(t.provider);
         if (relTime) metaParts.push(relTime);
         const hasDiff = !!t.worktree_path;
+        const nameShown = String(t.provider || "").startsWith("jarvis:") ? "贾维斯" : shortNameOf(t.agent);
         return `
           <div class="wb-msg">
             <div class="msg-user-wrap">
               <div class="msg-user-bubble selectable">${esc(t.text)}</div>
             </div>
             <div class="msg-ai-row">
-              <div class="msg-ai-avatar" style="background:${b.color};">${b.glyph}</div>
+              <div class="msg-ai-avatar" style="background:${String(t.provider || "").startsWith("jarvis:") ? "linear-gradient(135deg,#0ea5e9,#2563eb)" : b.color};">${String(t.provider || "").startsWith("jarvis:") ? "◎" : b.glyph}</div>
               <div class="msg-ai-body">
                 <div class="msg-meta" title="${esc(t.created_ts || "")}">
-                  <span class="msg-agent-name">${esc(shortNameOf(t.agent))}</span>
+                  <span class="msg-agent-name">${esc(nameShown)}</span>
                   ${showStatusTag ? `<span class="msg-status-tag ${sCls}">${esc(sLabel)}</span>` : ""}
                   <span>${esc(metaParts.join(" · "))}</span>
                   ${t.worktree_branch ? `<span class="msg-status-tag warn">⎇ ${esc(t.worktree_branch)}</span>` : ""}
@@ -3355,25 +3357,31 @@
     let pcVoiceHub = {
       tts_enabled: true,
       tts_speaking: false,
+      voice_preset: "jarvis",
       smart_route: true,
+      progress_broadcast: true,
+      auto_vad_stop: true,
       wake_enabled: false,
       wake_running: false,
       in_conversation: false,
       global_hotkey: "Alt+Space",
     };
+    const VOICE_PRESET_SHORT = { jarvis: "男声", yunxi: "云希", xiaoxiao: "晓晓", offline: "离线" };
+    const VOICE_PRESET_FULL = { jarvis: "贾维斯 · 沉稳男声", yunxi: "云希 · 清爽男声", xiaoxiao: "晓晓 · 温柔女声", offline: "本机离线声线" };
+    const VOICE_PRESET_ORDER = ["jarvis", "yunxi", "xiaoxiao", "offline"];
 
     function syncVoiceAutoBtn() {
       const btn = $("wbVoiceAutoBtn");
       if (!btn) return;
       btn.classList.toggle("auto", pcVoiceAutoSend);
-      btn.textContent = pcVoiceAutoSend ? "说完直发" : "先看字";
+      btn.textContent = pcVoiceAutoSend ? "直发" : "先看";
     }
     syncVoiceAutoBtn();
     $("wbVoiceAutoBtn").addEventListener("click", () => {
       pcVoiceAutoSend = !pcVoiceAutoSend;
       localStorage.setItem("pilot_pc_voice_auto_send", pcVoiceAutoSend ? "1" : "0");
       syncVoiceAutoBtn();
-      toast(pcVoiceAutoSend ? "语音模式：说完自动识别并智能执行" : "语音模式：识别后先填入输入框核对");
+      toast(pcVoiceAutoSend ? "语音模式：说完自动识别并由贾维斯执行" : "语音模式：识别后先填入输入框核对");
     });
 
     function syncVoiceHubStatus(st) {
@@ -3382,33 +3390,40 @@
       const srBtn = $("wbSmartRouteBtn");
       if (srBtn) {
         srBtn.classList.toggle("auto", !!pcVoiceHub.smart_route);
-        srBtn.textContent = pcVoiceHub.smart_route ? "智能调度" : "固定当前";
+        srBtn.textContent = pcVoiceHub.smart_route ? "贾维斯" : "固定AI";
+      }
+      const pbBtn = $("wbProgressBtn");
+      if (pbBtn) {
+        pbBtn.classList.toggle("auto", !!pcVoiceHub.progress_broadcast && !!pcVoiceHub.tts_enabled);
+        pbBtn.textContent = pcVoiceHub.progress_broadcast ? "进度播报" : "静默进度";
       }
       const ttsBtn = $("wbTtsBtn");
       if (ttsBtn) {
         ttsBtn.classList.toggle("speaking", !!pcVoiceHub.tts_speaking);
         ttsBtn.classList.toggle("auto", !!pcVoiceHub.tts_enabled && !pcVoiceHub.tts_speaking);
-        ttsBtn.textContent = pcVoiceHub.tts_speaking ? "⏹ 停播" : (pcVoiceHub.tts_enabled ? "语音播报" : "已静音");
+        const pLbl = VOICE_PRESET_SHORT[pcVoiceHub.voice_preset] || "男声";
+        ttsBtn.textContent = pcVoiceHub.tts_speaking ? "⏹ 停播" : (pcVoiceHub.tts_enabled ? pLbl : "静音");
+        ttsBtn.title = `当前声线：${VOICE_PRESET_FULL[pcVoiceHub.voice_preset] || "贾维斯"}（左键静音/停播，右键切换声线）`;
       }
       const hk = pcVoiceHub.global_hotkey || "Alt+Space";
       const micBtn = $("wbMicBtn");
-      if (micBtn) micBtn.title = `按住说话松手发送，或单击开讲（全局热键 ${hk}）`;
+      if (micBtn) micBtn.title = `点击或按 ${hk} 呼叫贾维斯，说完停顿 1 秒自动结束并回应`;
       const wakeBtn = $("inspWakeBtn");
       if (wakeBtn) {
         const armed = !!(pcVoiceHub.wake_enabled && pcVoiceHub.wake_running);
         const inConv = !!pcVoiceHub.in_conversation;
         wakeBtn.classList.toggle("wake-live", armed);
         if (inConv) {
-          wakeBtn.innerHTML = `<span>💬 连续对话中（直接说）</span><span style="font-weight:800;">开</span>`;
+          wakeBtn.innerHTML = `<span>💬 贾维斯连续对话中</span><span style="font-weight:800;">开</span>`;
         } else if (armed) {
-          wakeBtn.innerHTML = `<span>👂 唤醒待命（叫「掌舵」）</span><span style="font-weight:800;">开</span>`;
+          wakeBtn.innerHTML = `<span>👂 唤醒待命（叫「贾维斯」）</span><span style="font-weight:800;">开</span>`;
         } else {
-          wakeBtn.innerHTML = `<span>👂 免按键唤醒（掌舵）</span><span style="color:var(--muted);">关</span>`;
+          wakeBtn.innerHTML = `<span>👂 免按键唤醒（贾维斯）</span><span style="color:var(--muted);">关</span>`;
         }
       }
       if (pcVoiceState === "idle") {
         const inspBtn = $("inspVoiceBtn");
-        if (inspBtn) inspBtn.innerHTML = `<span>🎙 全局说话 (${esc(hk)})</span><span style="color:var(--muted);">→</span>`;
+        if (inspBtn) inspBtn.innerHTML = `<span>🎙 呼叫贾维斯 (${esc(hk)})</span><span style="color:var(--muted);">→</span>`;
       }
     }
 
@@ -3433,7 +3448,12 @@
 
     $("wbSmartRouteBtn").addEventListener("click", () => {
       const next = !pcVoiceHub.smart_route;
-      updateVoiceConfig({ smart_route: next }, next ? "已开启需求级智能自动调度" : "已关闭智能调度，语音固定发给当前助手");
+      updateVoiceConfig({ smart_route: next }, next ? "已开启贾维斯自主工具大脑（支持看屏、查系统、多步操控）" : "已切回固定当前助手模式");
+    });
+
+    $("wbProgressBtn").addEventListener("click", () => {
+      const next = !pcVoiceHub.progress_broadcast;
+      updateVoiceConfig({ progress_broadcast: next }, next ? "已开启实时语音进度播报" : "已关闭过程进度播报（仅播报最终回答）");
     });
 
     $("wbTtsBtn").addEventListener("click", async () => {
@@ -3449,14 +3469,20 @@
         return;
       }
       const next = !pcVoiceHub.tts_enabled;
-      updateVoiceConfig({ tts_enabled: next }, next ? "已开启电脑离线语音播报回复" : "已关闭语音播报");
+      updateVoiceConfig({ tts_enabled: next }, next ? `已开启语音播报（${VOICE_PRESET_SHORT[pcVoiceHub.voice_preset] || "贾维斯男声"}）` : "已静音语音播报");
+    });
+    $("wbTtsBtn").addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      const idx = VOICE_PRESET_ORDER.indexOf(pcVoiceHub.voice_preset || "jarvis");
+      const nextPreset = VOICE_PRESET_ORDER[(idx + 1) % VOICE_PRESET_ORDER.length];
+      updateVoiceConfig({ voice_preset: nextPreset, tts_enabled: true }, `已切换声线：${VOICE_PRESET_FULL[nextPreset]}`);
     });
 
     $("inspWakeBtn").addEventListener("click", () => {
       const next = !pcVoiceHub.wake_enabled;
       updateVoiceConfig(
         { wake_enabled: next },
-        next ? "已开启免按键唤醒：随时说「掌舵，…」即可对话，答完自动续听 12 秒" : "已关闭免按键语音唤醒"
+        next ? "已开启免按键唤醒：随时喊「贾维斯，…」即可对话，答完自动续听 12 秒" : "已关闭免按键语音唤醒"
       );
     });
 
@@ -3829,6 +3855,8 @@
                 if (pcVoiceState !== "idle") setMicUiState("idle");
                 syncVoiceHubStatus(pcVoiceHub);
               }
+            } else if (tp === "jarvis.tool") {
+              if (data.label) toast(`◎ 贾维斯：${data.label}…`);
             } else if (tp === "voice.config") {
               syncVoiceHubStatus(data);
             } else if (tp === "voice.result") {

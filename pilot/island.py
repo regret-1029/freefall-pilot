@@ -806,6 +806,13 @@ class DesktopIslandController:
                         self._title = "掌舵"
                         self._subtitle = ""
                         self._expires_at = 0.0
+            elif event_type == "jarvis.tool":
+                lbl = sanitize_short_label(str(payload.get("label") or "正在执行"), 24)
+                if self._phase not in ("estop", "confirm"):
+                    self._phase = "running"
+                    self._title = f"贾维斯 · {lbl}"
+                    self._subtitle = "自主调度执行中"
+                    self._expires_at = now + 20.0
             elif event_type == "voice.result":
                 reason = sanitize_short_label(str(payload.get("reason") or payload.get("exec_message") or ""), 28)
                 tname = sanitize_short_label(str(payload.get("target_name") or ""), 16)

@@ -182,7 +182,11 @@ class WorkbenchVoiceStopRequest(BaseModel):
 
 class WorkbenchVoiceConfigRequest(BaseModel):
     tts_enabled: bool | None = None
+    voice_preset: str | None = None
+    user_title: str | None = None
     smart_route: bool | None = None
+    progress_broadcast: bool | None = None
+    auto_vad_stop: bool | None = None
     wake_enabled: bool | None = None
     global_hotkey_enabled: bool | None = None
     followup_seconds: float | None = None

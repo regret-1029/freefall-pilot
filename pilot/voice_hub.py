@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .desktop_actions import detect_instant_desktop_action, execute_builtin_voice_command, execute_instant_desktop_action
+from .jarvis import JarvisBrain
 from .mic_recorder import (
     BITS_PER_SAMPLE,
     BLOCK_ALIGN,
@@ -44,13 +45,14 @@ from .mic_recorder import (
 from .orca import resolve_voice_intent
 from .security import classify_command
 from .stop_gate import ControlLockedError
-from .tts import LocalTtsEngine, clean_text_for_tts
+from .tts import VOICE_PRESETS, LocalTtsEngine, clean_text_for_tts, play_hud_chime
 
 logger = logging.getLogger("pilot.voice_hub")
 
-# Wake words ("掌舵" / "小舵" / "掌舵同学" / "嘿掌舵")
+# Wake words ("贾维斯" / "Jarvis" / "掌舵" / "小舵")
 _WAKE_PREFIX_RE = re.compile(
-    r"^(?:嘿|嗨|喂|你好|您好|嗯|哎|小)?\s*(?:掌舵同学|掌舵助手|掌舵|小舵|舵手|长舵)[，,。！!？?:：\s]*(.*)$"
+    r"^(?:嘿|嗨|喂|你好|您好|嗯|哎|小)?\s*(?:贾维斯|佳维斯|嘉维斯|jarvis|掌舵同学|掌舵助手|掌舵|小舵|舵手|长舵)[，,。！!？?:：\s]*(.*)$",
+    re.IGNORECASE,
 )
 _END_CONV_TOKEN = r"(?:好了|行了|没事了|不用了|退下吧?|结束对话|关闭对话|拜拜|再见|谢谢你?|闭嘴|安静|停止播报|别说了)"
 _END_CONV_RE = re.compile(
@@ -619,7 +621,7 @@ class WakeWordVadListener:
 
 
 class DesktopVoiceHub:
-    """Coordinates desktop mic capture, hands-free wake/continuous chat, smart routing, global hotkey & TTS."""
+    """Coordinates J.A.R.V.I.S. LLM brain, real-time spoken progress, auto-VAD mic, wake word & global hotkey."""
 
     def __init__(self, state: Any) -> None:
         self.state = state
@@ -628,8 +630,19 @@ class DesktopVoiceHub:
         self._busy_transcribing = False
         self._conversation_until: float = 0.0
         self._voice_task_ids: set[int] = set()
+        self._active_tasks: dict[int, tuple[str, float, float]] = {}  # lid -> (agent_label, started_at, last_hb_at)
+        self._heartbeat_task: asyncio.Task[Any] | None = None
         self._last_result: dict[str, Any] = {}
-        self.tts = LocalTtsEngine(on_speaking_change=self._on_tts_speaking_change)
+        self._manual_source: str = "desktop"
+        self.tts = LocalTtsEngine(
+            voice_preset=str(getattr(state.cfg, "voice_preset", "jarvis") or "jarvis"),
+            on_speaking_change=self._on_tts_speaking_change,
+        )
+        self.jarvis = JarvisBrain(
+            state,
+            on_speak=self._jarvis_speak,
+            on_progress=self._jarvis_progress,
+        )
         self.hotkey = GlobalHotkeyListener(on_trigger=self._on_global_hotkey)
         self.wake = WakeWordVadListener(
             on_segment=self._on_wake_segment,
@@ -637,6 +650,20 @@ class DesktopVoiceHub:
             on_speech_state=self._on_wake_speech_state,
         )
         self.state.bus.add_listener(self._on_bus_event)
+
+    def _honorific(self) -> str:
+        return str(getattr(self.state.cfg, "voice_user_title", "先生") or "先生").strip()
+
+    def _jarvis_speak(self, text: str) -> None:
+        if bool(getattr(self.state.cfg, "voice_tts_enabled", True)):
+            self.tts.speak(text)
+
+    def _jarvis_progress(self, text: str) -> None:
+        if (
+            bool(getattr(self.state.cfg, "voice_tts_enabled", True))
+            and bool(getattr(self.state.cfg, "voice_progress_broadcast", True))
+        ):
+            self.tts.announce_progress(text)
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -646,12 +673,43 @@ class DesktopVoiceHub:
             self.tts.prewarm()
         if bool(getattr(self.state.cfg, "voice_wake_enabled", False)) and not self.state.stop_gate.is_stopped:
             self.wake.start()
+        try:
+            loop.create_task(self.jarvis.prewarm(), name="jarvis-prewarm")
+            self._heartbeat_task = loop.create_task(self._progress_heartbeat_loop(), name="jarvis-progress-hb")
+        except Exception:
+            pass
 
     def shutdown(self) -> None:
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            self._heartbeat_task.cancel()
+        self.jarvis.cancel_timers()
         self.hotkey.stop()
         self.wake.stop()
         self.state.mic.cancel()
         self.tts.close()
+
+    async def _progress_heartbeat_loop(self) -> None:
+        """Periodically narrate elapsed progress for long-running background AI tasks (every ~18s)."""
+        while True:
+            await asyncio.sleep(4.0)
+            if (
+                self.state.stop_gate.is_stopped
+                or not bool(getattr(self.state.cfg, "voice_tts_enabled", True))
+                or not bool(getattr(self.state.cfg, "voice_progress_broadcast", True))
+                or self.state.mic.is_recording
+            ):
+                continue
+            now = time.monotonic()
+            announce: str | None = None
+            with self._lock:
+                for lid, (ag, started_at, last_hb) in list(self._active_tasks.items()):
+                    if now - last_hb >= 18.0:
+                        elapsed_s = int(round(now - started_at))
+                        self._active_tasks[lid] = (ag, started_at, now)
+                        announce = f"{self._honorific()}，{ag} 仍在执行任务，已耗时 {elapsed_s} 秒。"
+                        break
+            if announce:
+                self.tts.announce_progress(announce, min_interval_s=8.0)
 
     def _should_pause_wake(self) -> bool:
         return (
@@ -673,7 +731,6 @@ class DesktopVoiceHub:
         if speaking:
             self.state.bus.publish("voice.state", state="speaking", actor="local-pc")
         else:
-            # After finishing a voice reply while wake mode is on, extend follow-up chat window!
             if bool(getattr(self.state.cfg, "voice_wake_enabled", False)) and not self.state.stop_gate.is_stopped:
                 self._refresh_conversation_window()
                 self.state.bus.publish("voice.state", state="wake_followup", actor="local-pc")
@@ -684,28 +741,104 @@ class DesktopVoiceHub:
         if active and self._in_conversation_window():
             self.state.bus.publish("voice.state", state="listening", actor="local-pc", source="wake")
 
+    def _agent_spoken_name(self, raw_agent: Any) -> str:
+        k = str(raw_agent or "AI").strip().lower()
+        return {
+            "codex": "Codex",
+            "ollama": "本地模型",
+            "doubao": "豆包",
+            "dsh": "DeepSeek",
+            "deepseek": "DeepSeek",
+            "gemini": "Gemini",
+            "workbuddy": "办公助手",
+            "antigravity": "Antigravity",
+            "freefall": "控屏引擎",
+            "贾维斯": "贾维斯",
+        }.get(k, str(raw_agent or "助手"))
+
     def _on_bus_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if event_type in ("stop.result", "estop.tripped"):
             self._conversation_until = 0.0
+            with self._lock:
+                self._active_tasks.clear()
             self.tts.stop()
             self.state.mic.cancel()
             return
-        if event_type == "task.completed":
-            lid = payload.get("local_id")
-            if isinstance(lid, int) and lid in self._voice_task_ids:
+
+        tts_on = bool(getattr(self.state.cfg, "voice_tts_enabled", True))
+        prog_on = tts_on and bool(getattr(self.state.cfg, "voice_progress_broadcast", True))
+        honorific = self._honorific()
+        lid = payload.get("local_id")
+        raw_ag = str(payload.get("agent") or "")
+        ag_label = self._agent_spoken_name(raw_ag)
+        is_jarvis = raw_ag == "贾维斯" or str(payload.get("provider") or "").startswith("jarvis:")
+
+        if event_type in ("task.running", "task.queued"):
+            if isinstance(lid, int):
+                now = time.monotonic()
+                with self._lock:
+                    self._active_tasks[lid] = (ag_label, now, now)
+            if prog_on and not is_jarvis and not self.state.mic.is_recording:
+                st_txt = "已加入队列" if event_type == "task.queued" else "已开始处理"
+                self.tts.announce_progress(f"{ag_label}{st_txt}，{honorific}。")
+        elif event_type == "confirm.required":
+            if prog_on:
+                play_hud_chime("alert")
+                self.tts.speak(f"{honorific}，有一项高风险操作等待您的确认。", clean=False)
+        elif event_type == "worktree.merged":
+            if prog_on:
+                self.tts.announce_progress(f"隔离分支代码已安全合并到主分支，{honorific}。")
+        elif event_type == "task.completed":
+            if isinstance(lid, int):
+                with self._lock:
+                    self._active_tasks.pop(lid, None)
+            was_voice = isinstance(lid, int) and lid in self._voice_task_ids
+            if was_voice:
                 self._voice_task_ids.discard(lid)
-                if bool(getattr(self.state.cfg, "voice_tts_enabled", True)):
-                    rec = self.state.ledger.get_task(lid)
-                    reply = str((rec or {}).get("reply") or "").strip()
-                    if reply:
-                        self.tts.speak(reply)
+            if is_jarvis:
+                return  # J.A.R.V.I.S. speaks its own crafted reply directly
+            if tts_on and (was_voice or prog_on) and not self.state.mic.is_recording:
+                rec = self.state.ledger.get_task(lid) if isinstance(lid, int) else None
+                reply = str((rec or {}).get("reply") or "").strip()
+                if was_voice and reply:
+                    self.tts.speak(reply)
+                elif reply:
+                    brief = clean_text_for_tts(reply, max_chars=90)
+                    self.tts.speak(f"{ag_label} 已完成，{honorific}。{brief}", clean=False)
+                else:
+                    self.tts.announce_progress(f"{ag_label} 任务已完成，{honorific}。")
         elif event_type == "task.relayed":
-            lid = payload.get("local_id")
-            if isinstance(lid, int) and lid in self._voice_task_ids:
+            if isinstance(lid, int):
+                with self._lock:
+                    self._active_tasks.pop(lid, None)
+            was_voice = isinstance(lid, int) and lid in self._voice_task_ids
+            if was_voice:
                 self._voice_task_ids.discard(lid)
-                if bool(getattr(self.state.cfg, "voice_tts_enabled", True)):
-                    ag = str(payload.get("agent") or "助手")
-                    self.tts.speak(f"已经发给{ag}了，请查看电脑窗口。")
+            if tts_on and (was_voice or prog_on) and not self.state.mic.is_recording:
+                self.tts.announce_progress(f"已将指令投递到{ag_label}窗口，请查看屏幕，{honorific}。")
+        elif event_type == "task.failed":
+            if isinstance(lid, int):
+                with self._lock:
+                    self._active_tasks.pop(lid, None)
+            if isinstance(lid, int):
+                self._voice_task_ids.discard(lid)
+            if prog_on and not is_jarvis and not self.state.mic.is_recording:
+                self.tts.announce_progress(f"{honorific}，{ag_label} 执行失败，请查看详情。")
+
+    def _on_mic_auto_stop(self) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        src = self._manual_source
+        asyncio.run_coroutine_threadsafe(
+            self.stop_manual_voice(
+                cancel=False,
+                resolve_intent=True,
+                auto_execute=True,
+                source=src,
+            ),
+            loop,
+        )
 
     def _on_global_hotkey(self) -> None:
         loop = self._loop
@@ -744,7 +877,6 @@ class DesktopVoiceHub:
             woke, _rem = strip_wake_prefix(transcript)
             in_conv = self._in_conversation_window()
             if not woke and not in_conv:
-                # Ignore ambient background speech without wake word!
                 return
 
             result = await self.execute_transcript(
@@ -769,7 +901,12 @@ class DesktopVoiceHub:
             "tts_enabled": bool(getattr(self.state.cfg, "voice_tts_enabled", True)),
             "tts_speaking": self.tts.is_speaking,
             "tts_voice": self.tts.voice_name,
+            "voice_preset": self.tts.voice_preset,
+            "voice_presets": [{"id": k, "label": v[1]} for k, v in VOICE_PRESETS.items()],
+            "user_title": self._honorific(),
             "smart_route": bool(getattr(self.state.cfg, "voice_smart_route", True)),
+            "progress_broadcast": bool(getattr(self.state.cfg, "voice_progress_broadcast", True)),
+            "auto_vad_stop": bool(getattr(self.state.cfg, "voice_auto_vad_stop", True)),
             "wake_enabled": bool(getattr(self.state.cfg, "voice_wake_enabled", False)),
             "wake_running": self.wake.is_running,
             "in_conversation": in_conv,
@@ -783,13 +920,24 @@ class DesktopVoiceHub:
         self,
         *,
         tts_enabled: bool | None = None,
+        voice_preset: str | None = None,
+        user_title: str | None = None,
         smart_route: bool | None = None,
+        progress_broadcast: bool | None = None,
+        auto_vad_stop: bool | None = None,
         wake_enabled: bool | None = None,
         global_hotkey_enabled: bool | None = None,
         followup_seconds: float | None = None,
     ) -> dict[str, Any]:
         from .config import save_config
 
+        if voice_preset is not None:
+            p = self.tts.set_voice_preset(voice_preset)
+            self.state.cfg.voice_preset = p
+            if bool(getattr(self.state.cfg, "voice_tts_enabled", True)):
+                self.tts.prewarm()
+        if user_title is not None and user_title.strip():
+            self.state.cfg.voice_user_title = user_title.strip()[:12]
         if tts_enabled is not None:
             self.state.cfg.voice_tts_enabled = bool(tts_enabled)
             if not self.state.cfg.voice_tts_enabled:
@@ -798,6 +946,10 @@ class DesktopVoiceHub:
                 self.tts.prewarm()
         if smart_route is not None:
             self.state.cfg.voice_smart_route = bool(smart_route)
+        if progress_broadcast is not None:
+            self.state.cfg.voice_progress_broadcast = bool(progress_broadcast)
+        if auto_vad_stop is not None:
+            self.state.cfg.voice_auto_vad_stop = bool(auto_vad_stop)
         if followup_seconds is not None:
             self.state.cfg.voice_followup_seconds = max(4.0, min(30.0, float(followup_seconds)))
         if global_hotkey_enabled is not None:
@@ -826,10 +978,25 @@ class DesktopVoiceHub:
                 self.state.bus.publish("voice.state", state="idle", actor="local-pc")
         save_config(self.state.cfg, self.state.config_path)
         st = self.status()
-        self.state.bus.publish("voice.config", **{k: st[k] for k in ("tts_enabled", "smart_route", "wake_enabled", "wake_running", "global_hotkey")})
+        self.state.bus.publish(
+            "voice.config",
+            **{
+                k: st[k]
+                for k in (
+                    "tts_enabled",
+                    "voice_preset",
+                    "smart_route",
+                    "progress_broadcast",
+                    "auto_vad_stop",
+                    "wake_enabled",
+                    "wake_running",
+                    "global_hotkey",
+                )
+            },
+        )
         return st
 
-    async def start_manual_voice(self, *, source: str = "desktop") -> dict[str, Any]:
+    async def start_manual_voice(self, *, source: str = "desktop", allow_auto_stop: bool | None = None) -> dict[str, Any]:
         try:
             self.state.stop_gate.snapshot()
         except ControlLockedError as exc:
@@ -837,12 +1004,26 @@ class DesktopVoiceHub:
         if not self.state.asr_capabilities_snapshot().get("pc_asr_ready"):
             raise RuntimeError("本机未就绪离线语音识别模型（SenseVoice）")
         self.tts.stop()
-        # Give wake listener a moment to release winmm handle if it was active
+        self._manual_source = source
         if self.wake.is_running:
             self._busy_transcribing = True
             await asyncio.sleep(0.18)
             self._busy_transcribing = False
-        st = await asyncio.to_thread(self.state.mic.start)
+        use_vad_stop = (
+            bool(getattr(self.state.cfg, "voice_auto_vad_stop", True))
+            if allow_auto_stop is None
+            else bool(allow_auto_stop)
+        )
+        if use_vad_stop and self._loop is not None:
+            st = await asyncio.to_thread(
+                self.state.mic.start,
+                auto_stop_silence_s=0.95,
+                no_speech_timeout_s=9.0,
+                on_auto_stop=self._on_mic_auto_stop,
+            )
+        else:
+            st = await asyncio.to_thread(self.state.mic.start)
+        play_hud_chime("listen")
         self.state.bus.publish("voice.state", state="listening", actor="local-pc", source=source)
         return st
 
@@ -960,14 +1141,14 @@ class DesktopVoiceHub:
             self._refresh_conversation_window()
             executed = True
             self.state.bus.publish("voice.state", state="wake_followup", actor="local-pc")
-            if tts_on and route.get("spoken_ack"):
-                self.tts.speak(str(route["spoken_ack"]), clean=False)
+            if tts_on:
+                self.tts.speak(f"我在，{self._honorific()}，请讲。", clean=False)
         elif rkind == "end_conversation":
             self._conversation_until = 0.0
             executed = True
             self.state.bus.publish("voice.state", state="idle", actor="local-pc")
-            if tts_on and route.get("spoken_ack"):
-                self.tts.speak(str(route["spoken_ack"]), clean=False)
+            if tts_on:
+                self.tts.speak(f"好的，有需要随时叫我，{self._honorific()}。", clean=False)
         elif rkind == "stop_takeover" and auto_execute:
             self._conversation_until = 0.0
             self.tts.stop()
@@ -980,8 +1161,72 @@ class DesktopVoiceHub:
                 executed = True
                 tname = str(route.get("target_name") or route["target_agent"])
                 self.state.bus.publish("session.agent_selected", selected_agent=route["target_agent"], short_name=tname, model_label="")
-                if tts_on and route.get("spoken_ack"):
-                    self.tts.speak(str(route["spoken_ack"]), clean=False)
+                if tts_on:
+                    self.tts.speak(f"已为您切换到{tname}，{self._honorific()}。", clean=False)
+        elif smart_route and auto_execute:
+            # Primary J.A.R.V.I.S. autonomous LLM tool-calling brain (Qwen2.5 + Qwen3-VL vision + 10 tools!)
+            _woke, clean_for_jarvis = strip_wake_prefix(transcript)
+            jarvis_input = clean_for_jarvis if _woke and clean_for_jarvis else transcript
+            jres = await self.jarvis.process(jarvis_input, tools=tools)
+            if jres.get("ok"):
+                executed = True
+                reply_txt = str(jres.get("reply") or "").strip()
+                trace = jres.get("tool_trace") or []
+                rkind = "jarvis"
+                route["kind"] = "jarvis"
+                route["target_agent"] = "ollama"
+                route["target_name"] = "贾维斯"
+                route["reason"] = (
+                    " · ".join(str(x.get("label") or "").replace("正在", "已") for x in trace[:2])
+                    if trace
+                    else "贾维斯已回复"
+                )
+                exec_message = reply_txt[:80] or route["reason"]
+                if tts_on and reply_txt:
+                    self.tts.speak(reply_txt)
+                elif trace:
+                    play_hud_chime("done")
+            else:
+                # Graceful fallback to deterministic fast-path if Ollama is temporarily offline
+                if rkind == "instant_desktop" and route.get("desktop_plan"):
+                    try:
+                        gen = self.state.stop_gate.snapshot()
+                        committed = await asyncio.to_thread(
+                            execute_instant_desktop_action,
+                            route["desktop_plan"],
+                            stop_gate=self.state.stop_gate,
+                            generation=gen,
+                        )
+                        executed = committed
+                        exec_message = str(route["desktop_plan"].get("reply") or route.get("reason") or "已执行")
+                        if committed and tts_on and route.get("spoken_ack"):
+                            self.tts.speak(str(route["spoken_ack"]), clean=False)
+                    except ControlLockedError as exc:
+                        exec_message = str(exc)
+                elif rkind == "builtin_pc_cmd":
+                    cmd_text = str(route.get("payload") or "").strip()
+                    if cmd_text and classify_command(cmd_text).level == "low":
+                        try:
+                            gen = self.state.stop_gate.snapshot()
+                            builtin = await asyncio.to_thread(
+                                execute_builtin_voice_command,
+                                cmd_text,
+                                injector=self.state.executor.injector,
+                                stop_gate=self.state.stop_gate,
+                                generation=gen,
+                                launcher_dir=Path(self.state.cfg.launcher_dir),
+                                allow_high_risk=False,
+                            )
+                            if builtin is not None:
+                                pc_cmd_result = builtin
+                                executed = bool(builtin.get("ok"))
+                                exec_message = str(builtin.get("message") or "已执行")
+                                if executed and tts_on:
+                                    self.tts.speak(exec_message, clean=False)
+                        except ControlLockedError as exc:
+                            exec_message = str(exc)
+                else:
+                    exec_message = str(jres.get("error") or "贾维斯大脑暂不可用")
         elif rkind == "instant_desktop" and route.get("desktop_plan") and auto_execute:
             try:
                 gen = self.state.stop_gate.snapshot()
@@ -1041,16 +1286,15 @@ class DesktopVoiceHub:
                     lid = rec.get("local_id")
                     if isinstance(lid, int):
                         self._voice_task_ids.add(lid)
-                        # If fast synchronous reply already populated:
                         if rec.get("state") == "done" and rec.get("reply") and tts_on:
                             self._voice_task_ids.discard(lid)
                             self.tts.speak(str(rec["reply"]))
                 except Exception as exc:
                     exec_message = str(exc)
 
-        if not self.tts.is_speaking and rkind not in ("wake_only", "delegate_ai", "normal"):
+        if not self.tts.is_speaking and rkind not in ("wake_only", "delegate_ai", "normal", "jarvis"):
             self.state.bus.publish("voice.state", state="idle", actor="local-pc")
-        elif rkind in ("delegate_ai", "normal") and not executed:
+        elif rkind in ("delegate_ai", "normal", "jarvis") and not executed:
             self.state.bus.publish("voice.state", state="idle", actor="local-pc")
 
         result_payload = {

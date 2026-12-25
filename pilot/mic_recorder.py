@@ -149,7 +149,13 @@ class LocalMicRecorder:
             "last_error": err,
         }
 
-    def start(self) -> dict[str, Any]:
+    def start(
+        self,
+        *,
+        auto_stop_silence_s: float = 0.0,
+        no_speech_timeout_s: float = 9.0,
+        on_auto_stop: Any = None,
+    ) -> dict[str, Any]:
         if sys.platform != "win32":
             raise RuntimeError("本机麦克风直录仅支持 Windows 桌面端")
         if not mic_available():
@@ -261,6 +267,13 @@ class LocalMicRecorder:
                 ready_evt.set()
 
                 deadline = time.monotonic() + self.max_seconds
+                noise_floor = 0.04
+                hot_frames = 0
+                silent_frames = 0
+                heard_speech = False
+                auto_silence_frames = max(6, int(round(auto_stop_silence_s / (_CHUNK_MS / 1000.0)))) if auto_stop_silence_s > 0 else 0
+                auto_triggered = False
+
                 while not self._stop_evt.is_set() and time.monotonic() < deadline:
                     kernel32.WaitForSingleObject(h_event, 80)
                     for idx, hdr in enumerate(hdrs):
@@ -272,6 +285,28 @@ class LocalMicRecorder:
                                 with self._lock:
                                     self._pcm_chunks.append(chunk)
                                     self._level = lvl
+                                if auto_silence_frames > 0:
+                                    thresh = max(0.11, min(0.40, noise_floor * 2.4 + 0.055))
+                                    if not heard_speech:
+                                        if lvl > thresh:
+                                            hot_frames += 1
+                                            if hot_frames >= 2:
+                                                heard_speech = True
+                                                silent_frames = 0
+                                        else:
+                                            hot_frames = 0
+                                            noise_floor = noise_floor * 0.93 + lvl * 0.07
+                                            if (time.monotonic() - self._started_at) >= max(3.0, no_speech_timeout_s):
+                                                auto_triggered = True
+                                                self._stop_evt.set()
+                                    else:
+                                        if lvl > thresh * 0.72:
+                                            silent_frames = 0
+                                        else:
+                                            silent_frames += 1
+                                            if silent_frames >= auto_silence_frames:
+                                                auto_triggered = True
+                                                self._stop_evt.set()
                             if not self._stop_evt.is_set():
                                 hdr.dwBytesRecorded = 0
                                 hdr.dwFlags &= ~_WHDR_DONE
@@ -285,6 +320,8 @@ class LocalMicRecorder:
                         chunk = raw_bufs[idx].raw[: int(hdr.dwBytesRecorded)]
                         with self._lock:
                             self._pcm_chunks.append(chunk)
+                if auto_triggered and callable(on_auto_stop):
+                    threading.Thread(target=on_auto_stop, name="pilot-mic-autostop", daemon=True).start()
             except Exception as exc:
                 logger.warning("LocalMicRecorder capture error: %s", exc)
                 if not ready_evt.is_set():
