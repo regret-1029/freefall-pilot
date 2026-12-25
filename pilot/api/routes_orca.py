@@ -256,3 +256,9 @@ def register_orca_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
         )
         state.ledger.audit(actor=actor, action="island_config", target="desktop_island", risk="low", outcome="ok", source_ip=ip)
         return {"ok": True, "island": snap}
+
+    @app.post("/api/v1/island/preview")
+    async def preview_island(request: Request) -> dict[str, Any]:
+        _require_device_or_loopback(request)
+        snap = state.island.trigger_preview()
+        return {"ok": True, "island": snap}

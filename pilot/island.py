@@ -1,14 +1,18 @@
-"""Independent lightweight Windows desktop status pill (Dynamic Island) with optional Lume layout follow.
+"""Independent native 60fps Windows desktop Dynamic Island with optional Lume layout follow.
 
-Design & Privacy Invariants:
-- 100% standalone: works on any Windows 10/11 PC with ZERO requirement to install Lume.
-- Optional passive Lume layout follow: read-only window bounds check; NEVER modifies Lume files,
-  NEVER injects into Lume processes, and NEVER binds to any specific drive letter.
-- Strict privacy boundary: displays ONLY short status badges, tool name, model provenance badge,
-  and task number — NEVER displays voice transcripts, prompts, file paths, secrets, or screenshots.
-- Non-intrusive: uses WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST so it never steals focus,
-  and applies WDA_EXCLUDEFROMCAPTURE so it never mirrors back into mobile screen streaming.
-  If capture exclusion fails while streaming is active, automatically hides and falls back to tray.
+100% original MIT implementation — ZERO Lume code copied, ZERO AGPL contamination, ZERO Tkinter:
+- Native Win32 per-pixel-alpha layered window (`UpdateLayeredWindow` + `ULW_ALPHA`) rendered via
+  `pilot.island_renderer.IslandRenderer` (obsidian liquid-glass pill, 2x SSAA emblems, soft drop shadow,
+  second-order spring morphing, 7-bar audio waveform, liquid progress shimmer).
+- Non-intrusive & click-through: `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`
+  so it NEVER steals keyboard focus or blocks clicks on browser tabs / titlebars.
+- Capture-safe: applies `WDA_EXCLUDEFROMCAPTURE` directly on the top-level native HWND so the
+  floating pill never mirrors back into mobile screen streaming (auto-hides if exclusion fails).
+- Fullscreen-smart: detects true fullscreen videos/games and smoothly fades out (except critical
+  E-Stop / Approval safety banners).
+- Optional passive Lume layout follow: read-only window bounds check; NEVER modifies Lume files
+  and works identically on PCs without Lume.
+- Strict privacy boundary: NEVER displays voice transcripts, prompts, file paths, or secrets.
 """
 
 from __future__ import annotations
@@ -22,13 +26,44 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .island_renderer import IslandRenderer, SpringValue, rgba_to_premultiplied_bgra
+from .win32_screen import ensure_dpi_aware
+
 logger = logging.getLogger("pilot.island")
 
 GWL_EXSTYLE = -20
-WS_EX_TOOLWINDOW = 0x00000080
+WS_POPUP = 0x80000000
 WS_EX_TOPMOST = 0x00000008
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+PM_REMOVE = 0x0001
+WM_QUIT = 0x0012
+ULW_ALPHA = 0x00000002
+AC_SRC_OVER = 0x00
+AC_SRC_ALPHA = 0x01
+DIB_RGB_COLORS = 0
+BI_RGB = 0
+MONITOR_DEFAULTTONEAREST = 2
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+
+_FULLSCREEN_IGNORE_CLASSES = frozenset({
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "windows.ui.core.corewindow",
+})
 
 
 @dataclass(frozen=True)
@@ -47,13 +82,58 @@ class IslandRect:
         return max(0, self.bottom - self.top)
 
 
+_LUME_WIDGET_TITLE_EXCLUDE = (
+    "calendar",
+    "clock",
+    "dock",
+    "music",
+    "liquid glass",
+    "weather",
+    "todo",
+    "天气",
+    "待办",
+    "日历",
+    "时钟",
+)
+
+
+def is_lume_island_window_candidate(
+    *,
+    proc_name: str,
+    title: str,
+    rect: IslandRect,
+    screen_w: int,
+) -> bool:
+    """Distinguish Lume's compact top-center Dynamic Island from desktop widgets (Calendar/Dock/Glass)."""
+    low_proc = (proc_name or "").lower()
+    low_title = (title or "").strip().lower()
+    is_lume = ("lume" in low_proc) or ("lume" in low_title and ("island" in low_title or "灵动岛" in low_title))
+    if not is_lume:
+        return False
+    if any(kw in low_title for kw in _LUME_WIDGET_TITLE_EXCLUDE):
+        return False
+    w = rect.width
+    h = rect.height
+    if w < 100 or w > 760 or h < 20 or h > 150:
+        return False
+    if rect.top > 130 or rect.bottom < 0:
+        return False
+    if screen_w > 0:
+        cx = rect.left + w / 2.0
+        if abs(cx - screen_w / 2.0) > screen_w * 0.28:
+            return False
+    return True
+
+
 def detect_lume_island_rect() -> IslandRect | None:
-    """Passively detect a visible Lume Dynamic Island window near top of screen (read-only)."""
+    """Passively detect a visible Lume Dynamic Island pill near top-center of screen (read-only)."""
     if sys.platform != "win32":
         return None
     try:
+        ensure_dpi_aware()
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        sw = int(user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
         found: list[IslandRect] = []
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -63,17 +143,15 @@ def detect_lume_island_rect() -> IslandRect | None:
             rect = wintypes.RECT()
             if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return True
-            w = rect.right - rect.left
-            h = rect.bottom - rect.top
-            # Dynamic island pills live near top edge and are compact
-            if rect.top > 180 or w < 80 or w > 900 or h < 20 or h > 260:
+            cand = IslandRect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+            if cand.top > 130 or cand.width < 100 or cand.width > 760 or cand.height < 20 or cand.height > 150:
                 return True
             length = user32.GetWindowTextLengthW(hwnd)
             title = ""
             if length > 0:
                 buf = ctypes.create_unicode_buffer(min(length + 1, 128))
                 user32.GetWindowTextW(hwnd, buf, len(buf))
-                title = buf.value.lower()
+                title = buf.value
             proc_name = ""
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -87,9 +165,8 @@ def detect_lume_island_rect() -> IslandRect | None:
                             proc_name = pbuf.value.rsplit("\\", 1)[-1].lower()
                     finally:
                         kernel32.CloseHandle(hproc)
-            is_lume = ("lume" in proc_name) or ("lume" in title and ("island" in title or "灵动岛" in title))
-            if is_lume:
-                found.append(IslandRect(int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)))
+            if is_lume_island_window_candidate(proc_name=proc_name, title=title, rect=cand, screen_w=sw):
+                found.append(cand)
                 return False
             return True
 
@@ -126,8 +203,313 @@ def sanitize_short_label(value: str | None, max_len: int = 24) -> str:
     return s[:max_len]
 
 
+def is_foreground_fullscreen(own_hwnd: int = 0) -> bool:
+    """Detect true exclusive/borderless fullscreen video or game via Windows SHQueryUserNotificationState.
+
+    Using Shell32's official `SHQueryUserNotificationState` avoids false positives on maximized
+    normal windows (Chrome/VSCode/Antigravity) even when a custom taskbar or auto-hide taskbar is active.
+    QUNS_BUSY (2), QUNS_RUNNING_D3D_FULL_SCREEN (3), and QUNS_PRESENTATION_MODE (4) indicate true fullscreen.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        state = ctypes.c_int(0)
+        hr = int(ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)))
+        if hr == 0:
+            return state.value in (2, 3, 4)
+        return False
+    except Exception:
+        return False
+
+
+class _Win32LayeredIslandWindow:
+    """Pure Win32 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE top-level window."""
+
+    _CLASS_REGISTERED = False
+    _CLASS_NAME = "FreefallPilotDynamicIslandWnd"
+    _WNDPROC_REF: Any = None
+
+    def __init__(self) -> None:
+        self.user32 = ctypes.windll.user32
+        self.gdi32 = ctypes.windll.gdi32
+        self.kernel32 = ctypes.windll.kernel32
+        self.hwnd: int = 0
+        self.capture_excluded: bool = False
+        self._visible: bool = False
+        self._setup_prototypes()
+
+    def _setup_prototypes(self) -> None:
+        u = self.user32
+        g = self.gdi32
+        k = self.kernel32
+
+        k.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        k.GetModuleHandleW.restype = wintypes.HMODULE
+
+        u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.DefWindowProcW.restype = ctypes.c_ssize_t
+
+        u.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+        ]
+        u.CreateWindowExW.restype = wintypes.HWND
+
+        u.DestroyWindow.argtypes = [wintypes.HWND]
+        u.DestroyWindow.restype = wintypes.BOOL
+
+        u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.ShowWindow.restype = wintypes.BOOL
+
+        u.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
+        ]
+        u.SetWindowPos.restype = wintypes.BOOL
+
+        u.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u.SetWindowDisplayAffinity.restype = wintypes.BOOL
+
+        u.GetDC.argtypes = [wintypes.HWND]
+        u.GetDC.restype = wintypes.HDC
+        u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u.ReleaseDC.restype = ctypes.c_int
+
+        g.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        g.CreateCompatibleDC.restype = wintypes.HDC
+        g.DeleteDC.argtypes = [wintypes.HDC]
+        g.DeleteDC.restype = wintypes.BOOL
+        g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        g.SelectObject.restype = wintypes.HGDIOBJ
+        g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        g.DeleteObject.restype = wintypes.BOOL
+
+        u.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+        u.PeekMessageW.restype = wintypes.BOOL
+        u.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        u.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        u.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u.GetSystemMetrics.restype = ctypes.c_int
+
+    def create(self) -> bool:
+        ensure_dpi_aware()
+        WNDPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        )
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", WNDPROC),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HICON),
+            ]
+
+        hinst = self.kernel32.GetModuleHandleW(None)
+        if not _Win32LayeredIslandWindow._CLASS_REGISTERED:
+            def _wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+                return int(self.user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+
+            cb = WNDPROC(_wndproc)
+            _Win32LayeredIslandWindow._WNDPROC_REF = cb
+            wc = WNDCLASSEXW()
+            wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+            wc.lpfnWndProc = cb
+            wc.hInstance = hinst
+            wc.lpszClassName = self._CLASS_NAME
+            self.user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+            self.user32.RegisterClassExW.restype = wintypes.ATOM
+            atom = self.user32.RegisterClassExW(ctypes.byref(wc))
+            # ERROR_CLASS_ALREADY_EXISTS (1410) is fine across restarts
+            if atom or ctypes.get_last_error() == 1410:
+                _Win32LayeredIslandWindow._CLASS_REGISTERED = True
+
+        ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+        hwnd = self.user32.CreateWindowExW(
+            ex_style,
+            self._CLASS_NAME,
+            "Freefall Pilot Island",
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        if not hwnd:
+            return False
+        self.hwnd = int(hwnd)
+        self.capture_excluded = bool(
+            self.user32.SetWindowDisplayAffinity(wintypes.HWND(self.hwnd), WDA_EXCLUDEFROMCAPTURE)
+        )
+        return True
+
+    def get_scale_and_screen_width(self) -> tuple[float, int]:
+        sw = int(self.user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
+        dpi = 96
+        try:
+            self.user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            self.user32.GetDpiForWindow.restype = wintypes.UINT
+            got = int(self.user32.GetDpiForWindow(wintypes.HWND(self.hwnd)) or 0)
+            if got >= 72:
+                dpi = got
+        except Exception:
+            pass
+        return max(1.0, min(2.5, dpi / 96.0)), sw
+
+    def pump_messages(self) -> bool:
+        msg = wintypes.MSG()
+        while self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
+            if msg.message == WM_QUIT:
+                return False
+            self.user32.TranslateMessage(ctypes.byref(msg))
+            self.user32.DispatchMessageW(ctypes.byref(msg))
+        return True
+
+    def hide(self) -> None:
+        if self.hwnd and self._visible:
+            self.user32.ShowWindow(wintypes.HWND(self.hwnd), SW_HIDE)
+            self._visible = False
+
+    def present(self, bgra: bytes, width: int, height: int, x: int, y: int) -> bool:
+        if not self.hwnd or width <= 0 or height <= 0:
+            return False
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        class BITMAPINFO(ctypes.Structure):
+            _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+        class BLENDFUNCTION(ctypes.Structure):
+            _fields_ = [
+                ("BlendOp", ctypes.c_ubyte),
+                ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte),
+                ("AlphaFormat", ctypes.c_ubyte),
+            ]
+
+        screen_dc = self.user32.GetDC(None)
+        if not screen_dc:
+            return False
+        mem_dc = self.gdi32.CreateCompatibleDC(screen_dc)
+        if not mem_dc:
+            self.user32.ReleaseDC(None, screen_dc)
+            return False
+
+        bmi = BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = width
+        bmi.bmiHeader.biHeight = -height  # top-down DIB
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = BI_RGB
+
+        bits_ptr = ctypes.c_void_p()
+        self.gdi32.CreateDIBSection.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(BITMAPINFO),
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p),
+            wintypes.HANDLE,
+            wintypes.DWORD,
+        ]
+        self.gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+
+        hbmp = self.gdi32.CreateDIBSection(mem_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits_ptr), None, 0)
+        if not hbmp or not bits_ptr.value:
+            self.gdi32.DeleteDC(mem_dc)
+            self.user32.ReleaseDC(None, screen_dc)
+            return False
+
+        old_obj = self.gdi32.SelectObject(mem_dc, hbmp)
+        try:
+            ctypes.memmove(bits_ptr.value, bgra, len(bgra))
+            pt_dst = wintypes.POINT(int(x), int(y))
+            pt_src = wintypes.POINT(0, 0)
+            sz = wintypes.SIZE(int(width), int(height))
+            blend = BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+
+            self.user32.UpdateLayeredWindow.argtypes = [
+                wintypes.HWND,
+                wintypes.HDC,
+                ctypes.POINTER(wintypes.POINT),
+                ctypes.POINTER(wintypes.SIZE),
+                wintypes.HDC,
+                ctypes.POINTER(wintypes.POINT),
+                wintypes.COLORREF,
+                ctypes.POINTER(BLENDFUNCTION),
+                wintypes.DWORD,
+            ]
+            self.user32.UpdateLayeredWindow.restype = wintypes.BOOL
+
+            ok = bool(
+                self.user32.UpdateLayeredWindow(
+                    wintypes.HWND(self.hwnd),
+                    screen_dc,
+                    ctypes.byref(pt_dst),
+                    ctypes.byref(sz),
+                    mem_dc,
+                    ctypes.byref(pt_src),
+                    0,
+                    ctypes.byref(blend),
+                    ULW_ALPHA,
+                )
+            )
+            if ok and not self._visible:
+                self.user32.ShowWindow(wintypes.HWND(self.hwnd), SW_SHOWNOACTIVATE)
+                self.user32.SetWindowPos(
+                    wintypes.HWND(self.hwnd),
+                    wintypes.HWND(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                self._visible = True
+            return ok
+        finally:
+            self.gdi32.SelectObject(mem_dc, old_obj)
+            self.gdi32.DeleteObject(hbmp)
+            self.gdi32.DeleteDC(mem_dc)
+            self.user32.ReleaseDC(None, screen_dc)
+
+    def destroy(self) -> None:
+        if self.hwnd:
+            try:
+                self.user32.DestroyWindow(wintypes.HWND(self.hwnd))
+            except Exception:
+                pass
+            self.hwnd = 0
+            self._visible = False
+
+
 class DesktopIslandController:
-    """Authoritative privacy-safe state machine for the desktop status pill (shared by tray UI & API)."""
+    """Authoritative privacy-safe state machine for the desktop Dynamic Island (shared by tray UI & API)."""
 
     def __init__(
         self,
@@ -143,7 +525,7 @@ class DesktopIslandController:
         self.hide_when_captured: bool = bool(hide_when_captured)
         self._lume_detector = lume_detector or detect_lume_island_rect
 
-        self._phase: str = "idle"  # idle | listening | switching | running | confirm | estop | done | failed
+        self._phase: str = "idle"  # idle | ready | listening | switching | running | confirm | estop | done | failed
         self._title: str = "掌舵待机"
         self._subtitle: str = ""
         self._tool_name: str = ""
@@ -152,11 +534,13 @@ class DesktopIslandController:
         self._expires_at: float = 0.0
         self._capture_excluded: bool = False
         self._fallback_to_tray: bool = False
+        self._fullscreen_hidden: bool = False
         self._anchor_mode: str = "standalone_top"
         self._lume_detected: bool = False
         self._overlay_thread: threading.Thread | None = None
         self._stop_overlay = threading.Event()
         self._streaming_active_fn: Callable[[], bool] | None = None
+        self._preview_seq: int = 0
 
     def configure(
         self,
@@ -164,20 +548,74 @@ class DesktopIslandController:
         enabled: bool | None = None,
         follow_lume: bool | None = None,
         hide_when_captured: bool | None = None,
+        show_welcome: bool = True,
     ) -> dict[str, Any]:
         with self._lock:
+            was_enabled = self.enabled
             if enabled is not None:
                 self.enabled = bool(enabled)
             if follow_lume is not None:
                 self.follow_lume = bool(follow_lume)
             if hide_when_captured is not None:
                 self.hide_when_captured = bool(hide_when_captured)
+            if show_welcome and self.enabled and not was_enabled and self._phase == "idle":
+                self._phase = "ready"
+                self._title = "掌舵灵动岛已开启"
+                self._subtitle = "Lume 贴边联动 · 投屏自动隐身" if self.follow_lume else "独立悬浮胶囊 · 投屏自动隐身"
+                self._expires_at = time.monotonic() + 3.8
+        return self.snapshot()
+
+    def trigger_preview(self) -> dict[str, Any]:
+        """Play a safe 9-second visual showcase across all Dynamic Island animations."""
+        with self._lock:
+            self.enabled = True
+            self._preview_seq += 1
+            seq = self._preview_seq
+
+        def _script() -> None:
+            steps: list[tuple[float, str, dict[str, Any]]] = [
+                (0.0, "voice.state", {"state": "listening"}),
+                (2.1, "session.agent_selected", {"short_name": "Gemini", "model_label": "谷歌桌面端"}),
+                (3.9, "task.running", {"agent": "Codex", "local_id": 88}),
+                (6.0, "confirm.required", {}),
+                (7.8, "confirm.resolved", {}),
+                (7.85, "task.completed", {"agent": "Codex", "local_id": 88}),
+            ]
+            t0 = time.monotonic()
+            for delay_s, ev, payload in steps:
+                while not self._stop_overlay.is_set():
+                    with self._lock:
+                        if self._preview_seq != seq or not self.enabled:
+                            return
+                    rem = (t0 + delay_s) - time.monotonic()
+                    if rem <= 0:
+                        break
+                    time.sleep(min(0.1, rem))
+                if self._stop_overlay.is_set():
+                    return
+                with self._lock:
+                    if self._preview_seq != seq or not self.enabled:
+                        return
+                self._apply_event_unlocked_safe(ev, payload, cancel_preview=False)
+
+        threading.Thread(target=_script, name="pilot-island-preview", daemon=True).start()
         return self.snapshot()
 
     def on_event(self, event_type: str, payload: dict[str, Any]) -> None:
         """Translate EventBus events into privacy-sanitized desktop pill states (zero prompt/path leakage!)."""
+        self._apply_event_unlocked_safe(event_type, payload, cancel_preview=True)
+
+    def _apply_event_unlocked_safe(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        cancel_preview: bool,
+    ) -> None:
         now = time.monotonic()
         with self._lock:
+            if cancel_preview:
+                self._preview_seq += 1
             if event_type in ("stop.result", "estop.tripped", "estop.partial"):
                 is_partial = event_type == "estop.partial" or str(payload.get("stop_status") or "") == "partial"
                 self._phase = "estop"
@@ -265,7 +703,7 @@ class DesktopIslandController:
                     self._subtitle = ""
                     self._expires_at = now + 4.0
 
-    def _current_view_unlocked(self) -> tuple[str, str, str, bool]:
+    def _current_view_unlocked(self) -> tuple[str, str, str, str, bool]:
         now = time.monotonic()
         if self._expires_at > 0 and now >= self._expires_at:
             self._phase = "idle"
@@ -275,11 +713,13 @@ class DesktopIslandController:
         visible = self.enabled and (self._phase != "idle")
         if visible and self._fallback_to_tray:
             visible = False
-        return self._phase, self._title, self._subtitle, visible
+        if visible and self._fullscreen_hidden and self._phase not in ("estop", "confirm"):
+            visible = False
+        return self._phase, self._title, self._subtitle, self._tool_name, visible
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            phase, title, subtitle, visible = self._current_view_unlocked()
+            phase, title, subtitle, tool_name, visible = self._current_view_unlocked()
             return {
                 "enabled": self.enabled,
                 "follow_lume": self.follow_lume,
@@ -288,17 +728,19 @@ class DesktopIslandController:
                 "phase": phase,
                 "title": title,
                 "subtitle": subtitle,
-                "tool_name": self._tool_name,
+                "tool_name": tool_name,
                 "model_badge": self._model_badge,
                 "task_id": self._task_id,
                 "lume_detected": self._lume_detected,
                 "anchor_mode": self._anchor_mode,
                 "capture_excluded": self._capture_excluded,
                 "fallback_to_tray": self._fallback_to_tray,
+                "fullscreen_hidden": self._fullscreen_hidden,
+                "renderer": "win32_layered_60fps",
             }
 
     def start_overlay(self, *, streaming_active_fn: Callable[[], bool] | None = None) -> None:
-        """Start optional non-blocking Windows Tk overlay loop (used only by desktop tray entrypoint)."""
+        """Start native Win32 60fps layered overlay loop (used by desktop tray entrypoint)."""
         if sys.platform != "win32":
             return
         self._streaming_active_fn = streaming_active_fn
@@ -313,125 +755,120 @@ class DesktopIslandController:
         self._stop_overlay.set()
         t = self._overlay_thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=1.0)
+            t.join(timeout=1.5)
 
     def _run_overlay_loop(self) -> None:
-        try:
-            import tkinter as tk
-        except Exception as exc:
-            logger.info("Desktop island unavailable (tkinter missing): %s", exc)
+        wnd = _Win32LayeredIslandWindow()
+        if not wnd.create():
+            logger.warning("Native Win32 layered island creation failed; falling back to tray notifications")
             return
+        with self._lock:
+            self._capture_excluded = wnd.capture_excluded
+
+        renderer = IslandRenderer()
+        w_spring = SpringValue(value=140.0, stiffness=290.0, damping=25.0)
+        h_spring = SpringValue(value=30.0, stiffness=310.0, damping=26.0)
+        a_spring = SpringValue(value=0.0, stiffness=210.0, damping=24.0)
+        y_spring: SpringValue | None = None
+
+        last_lume_check = 0.0
+        last_fs_check = 0.0
+        lume_rect: IslandRect | None = None
+        last_drawn_state: tuple[str, str, str, str] = ("idle", "掌舵待机", "", "")
+        last_t = time.monotonic()
 
         try:
-            root = tk.Tk()
-            root.overrideredirect(True)
-            root.attributes("-topmost", True)
-            root.configure(bg="#0F172A")
-            root.withdraw()
-
-            frame = tk.Frame(root, bg="#0F172A", padx=14, pady=7, highlightthickness=1, highlightbackground="#38BDF8")
-            frame.pack(fill="both", expand=True)
-            title_lbl = tk.Label(
-                frame,
-                text="掌舵待机",
-                fg="#F8FAFC",
-                bg="#0F172A",
-                font=("Microsoft YaHei UI", 10, "bold"),
-            )
-            title_lbl.pack(anchor="center")
-            sub_lbl = tk.Label(
-                frame,
-                text="",
-                fg="#94A3B8",
-                bg="#0F172A",
-                font=("Microsoft YaHei UI", 8),
-            )
-
-            root.update_idletasks()
-            raw_hwnd = int(root.winfo_id())
-            user32 = ctypes.windll.user32
-            user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-            user32.GetAncestor.restype = wintypes.HWND
-            user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
-            user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
-            # Tkinter's winfo_id() may return a child HWND; resolve top-level GA_ROOT (2) for Win32 styles & capture affinity!
-            hwnd = int(user32.GetAncestor(wintypes.HWND(raw_hwnd), 2) or raw_hwnd)
-            # Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST so overlay NEVER steals focus
-            ex = user32.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
-            user32.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
-            # Exclude floating island from mss / Win32 screen capture to prevent phone mirror loops
-            excl_ok = bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_EXCLUDEFROMCAPTURE))
-            with self._lock:
-                self._capture_excluded = excl_ok
-
-            last_lume_check = 0.0
-            lume_rect: IslandRect | None = None
-            accent_by_phase = {
-                "listening": "#38BDF8",
-                "switching": "#60A5FA",
-                "running": "#34D399",
-                "confirm": "#F59E0B",
-                "estop": "#EF4444",
-                "failed": "#EF4444",
-                "done": "#10B981",
-                "idle": "#334155",
-            }
-
-            def _tick() -> None:
-                nonlocal last_lume_check, lume_rect
-                if self._stop_overlay.is_set():
-                    root.quit()
-                    return
+            while not self._stop_overlay.is_set():
+                if not wnd.pump_messages():
+                    break
                 now = time.monotonic()
+                dt = now - last_t
+                last_t = now
+
                 if now - last_lume_check >= 2.0:
                     last_lume_check = now
                     lume_rect = self._lume_detector() if self.follow_lume else None
                     with self._lock:
                         self._lume_detected = lume_rect is not None
 
+                if now - last_fs_check >= 0.75:
+                    last_fs_check = now
+                    fs = is_foreground_fullscreen(wnd.hwnd)
+                    with self._lock:
+                        self._fullscreen_hidden = fs
+
                 streaming = bool(self._streaming_active_fn()) if self._streaming_active_fn else False
                 with self._lock:
                     self._fallback_to_tray = bool(streaming and self.hide_when_captured and not self._capture_excluded)
-                    phase, title, subtitle, visible = self._current_view_unlocked()
+                    phase, title, subtitle, tool_name, visible = self._current_view_unlocked()
                     follow = self.follow_lume
 
+                if visible:
+                    last_drawn_state = (phase, title, subtitle, tool_name)
+                draw_phase, draw_title, draw_sub, draw_tool = last_drawn_state
+
+                scale, sw = wnd.get_scale_and_screen_width()
+                target_w, target_h = renderer.measure_target_size(
+                    phase=draw_phase,
+                    title=draw_title,
+                    subtitle=draw_sub,
+                    scale=scale,
+                )
                 if not visible:
-                    root.withdraw()
-                else:
-                    frame.configure(highlightbackground=accent_by_phase.get(phase, "#38BDF8"))
-                    title_lbl.configure(text=title)
-                    if subtitle:
-                        sub_lbl.configure(text=subtitle)
-                        if not sub_lbl.winfo_ismapped():
-                            sub_lbl.pack(anchor="center")
-                    else:
-                        if sub_lbl.winfo_ismapped():
-                            sub_lbl.pack_forget()
-                    root.update_idletasks()
-                    pw = max(168, root.winfo_reqwidth())
-                    ph = max(34, root.winfo_reqheight())
-                    sw = root.winfo_screenwidth()
-                    x, y, mode = compute_island_position(
-                        screen_w=sw,
-                        pill_w=pw,
-                        lume_rect=lume_rect,
-                        follow_lume=follow,
-                    )
-                    with self._lock:
-                        self._anchor_mode = mode
-                    root.geometry(f"{pw}x{ph}+{x}+{y}")
-                    root.deiconify()
-                root.after(180, _tick)
+                    # Smoothly shrink & fade out on collapse
+                    target_w = max(round(120 * scale), int(target_w * 0.76))
+                    target_h = max(round(28 * scale), int(target_h * 0.80))
 
-            root.after(120, _tick)
-            root.mainloop()
-            try:
-                root.destroy()
-            except Exception:
-                pass
-            del title_lbl, sub_lbl, frame, root
-            import gc as _gc
+                cur_w = w_spring.step(float(target_w), dt)
+                cur_h = h_spring.step(float(target_h), dt)
+                cur_a = max(0.0, min(1.0, a_spring.step(1.0 if visible else 0.0, dt)))
 
-            _gc.collect()
+                if cur_a < 0.02 and not visible:
+                    wnd.hide()
+                    # Zero-CPU idle sleep while hidden
+                    self._stop_overlay.wait(0.08)
+                    last_t = time.monotonic()
+                    continue
+
+                img, pad = renderer.render_frame(
+                    phase=draw_phase,
+                    title=draw_title,
+                    subtitle=draw_sub,
+                    tool_name=draw_tool,
+                    pill_w=int(round(cur_w)),
+                    pill_h=int(round(cur_h)),
+                    scale=scale,
+                    t=now,
+                    alpha_factor=cur_a,
+                )
+                pill_x, target_y, mode = compute_island_position(
+                    screen_w=sw,
+                    pill_w=img.width - pad * 2,
+                    lume_rect=lume_rect,
+                    follow_lume=follow,
+                )
+                if y_spring is None:
+                    y_spring = SpringValue(value=float(target_y), stiffness=240.0, damping=24.0)
+                cur_y = int(round(y_spring.step(float(target_y), dt)))
+                with self._lock:
+                    self._anchor_mode = mode
+
+                bgra = rgba_to_premultiplied_bgra(img)
+                wnd.present(bgra, img.width, img.height, pill_x - pad, cur_y - pad)
+
+                # ~50-60fps when animating/morphing, ~20fps when settled on static done/ready badge
+                animating = (
+                    draw_phase in ("listening", "running", "confirm", "estop", "switching")
+                    or abs(w_spring.velocity) > 0.5
+                    or abs(h_spring.velocity) > 0.5
+                    or abs(a_spring.velocity) > 0.02
+                )
+                frame_budget = (1.0 / 55.0) if animating else (1.0 / 24.0)
+                elapsed = time.monotonic() - now
+                sleep_s = max(0.002, frame_budget - elapsed)
+                self._stop_overlay.wait(sleep_s)
         except Exception as exc:
-            logger.debug("Desktop island loop exited cleanly: %s", exc)
+            logger.warning("Native desktop island loop exited: %s", exc)
+        finally:
+            wnd.hide()
+            wnd.destroy()

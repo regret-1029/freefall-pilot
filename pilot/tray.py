@@ -373,6 +373,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
+    def _on_preview_island(icon: Any, _item: Any) -> None:
+        if pilot_state is None:
+            return
+        pilot_state.configure_island(enabled=True)
+        pilot_state.island.trigger_preview()
+
     def _on_quit(icon: Any, _item: Any) -> None:
         logger.info("Shutting down Freefall Pilot from tray menu")
         if pilot_state is not None:
@@ -401,6 +407,7 @@ def main(argv: list[str] | None = None) -> int:
             _on_toggle_island,
             checked=lambda _item: bool(pilot_state and pilot_state.island.enabled),
         ),
+        pystray.MenuItem("预览灵动岛动效 (9 秒演示)", _on_preview_island),
         pystray.MenuItem(
             "跟随 Lume 位置（检测到时生效）",
             _on_toggle_follow_lume,
