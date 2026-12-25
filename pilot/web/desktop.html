@@ -803,6 +803,89 @@
       border-color: var(--secondary);
       box-shadow: 0 0 0 3px var(--secondary-container);
     }
+    .wb-composer.recording {
+      border-color: var(--error);
+      box-shadow: 0 0 0 3px var(--error-container);
+    }
+    .wb-composer.transcribing {
+      border-color: var(--secondary);
+      box-shadow: 0 0 0 3px var(--secondary-container);
+    }
+    .mic-btn {
+      border: 1px solid var(--line-strong);
+      background: var(--glass-subtle);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+    }
+    .mic-btn:hover { background: var(--surface-variant); border-color: var(--secondary); color: var(--secondary); }
+    .mic-btn.recording {
+      background: var(--error);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 4px 16px rgba(207, 53, 66, 0.34);
+    }
+    .mic-btn.transcribing {
+      background: var(--secondary-container);
+      border-color: transparent;
+      color: var(--secondary);
+      cursor: wait;
+    }
+    .mic-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .mic-wave {
+      display: none;
+      align-items: center;
+      gap: 2.5px;
+      height: 14px;
+    }
+    .mic-btn.recording .mic-wave { display: inline-flex; }
+    .mic-wave i {
+      display: block;
+      width: 2.5px;
+      height: 5px;
+      border-radius: 99px;
+      background: #ffffff;
+      transition: height 0.08s ease-out;
+    }
+    .mic-cancel-btn {
+      display: none;
+      border: 1px solid var(--line-strong);
+      background: var(--glass-strong);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 5.5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mic-cancel-btn.show { display: inline-flex; align-items: center; }
+    .mic-cancel-btn:hover { color: var(--error); border-color: var(--error); }
+    .voice-mode-chip {
+      border: 1px solid var(--line);
+      background: var(--glass-subtle);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: 0.12s;
+    }
+    .voice-mode-chip.auto {
+      background: var(--tertiary-container);
+      border-color: transparent;
+      color: var(--tertiary);
+    }
+    .voice-mode-chip:hover { filter: brightness(0.97); }
     .wb-textarea {
       width: 100%;
       min-height: 40px;
@@ -1547,7 +1630,7 @@
         <div class="brand-meta">
           <div class="brand-title-row">
             <span class="wordmark-text">掌舵</span>
-            <span class="ver-tag" id="sbVer">v0.7.1</span>
+            <span class="ver-tag" id="sbVer">v0.7.2</span>
           </div>
           <div class="live-sub" id="sbLiveBadge">
             <span class="live-dot"></span>
@@ -1648,16 +1731,25 @@
                   <button type="button" id="wbClearReplyBtn" style="border:0;background:transparent;color:inherit;cursor:pointer;font-weight:800;padding:0 2px;">×</button>
                 </span>
               </div>
-              <div class="wb-composer">
-                <textarea id="wbInput" class="wb-textarea" placeholder="下达指令给当前助手，Enter 发送，Shift+Enter 换行…"></textarea>
+              <div class="wb-composer" id="wbComposer">
+                <textarea id="wbInput" class="wb-textarea" placeholder="下达指令给当前助手，Enter 发送，Shift+Enter 换行；或点下方「说话」直接对着电脑讲（Alt+V）…"></textarea>
                 <div class="wb-comp-bar">
                   <div class="row" style="gap:6px;min-width:0;flex:1;">
                     <button class="quick-chip" data-tpl="帮我从架构、风险和落地成本三个角度分析这个方案：">分析方案</button>
                     <button class="quick-chip" data-tpl="请帮我把下面这段文字润色得更自然简洁：">润色文案</button>
                     <button class="quick-chip" data-tpl="检查当前仓库最近改动有没有隐藏 Bug 或边界遗漏">审查代码</button>
-                    <span class="wb-comp-hint" id="wbModeHint">点击左侧 AI 切换目标</span>
+                    <span class="wb-comp-hint" id="wbModeHint"></span>
                   </div>
-                  <button class="btn btn-primary" style="padding:6.5px 15px;font-size:12px;" id="wbSendBtn">发送 ↑</button>
+                  <div class="row" style="gap:6px;flex-shrink:0;">
+                    <button type="button" class="voice-mode-chip auto" id="wbVoiceAutoBtn" title="切换语音识别后行为：说完直发 / 转文字先看">说完直发</button>
+                    <button type="button" class="mic-cancel-btn" id="wbMicCancelBtn" title="取消当前录音（Esc）">取消</button>
+                    <button type="button" class="mic-btn" id="wbMicBtn" title="按住说话松手发送，或单击开始/再点结束（快捷键 Alt+V）">
+                      <svg id="wbMicSvg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                      <span class="mic-wave" id="wbMicWave"><i></i><i></i><i></i><i></i><i></i></span>
+                      <span id="wbMicLabel">说话</span>
+                    </button>
+                    <button class="btn btn-primary" style="padding:6.5px 15px;font-size:12px;" id="wbSendBtn">发送 ↑</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1710,6 +1802,7 @@
               </div>
               <div id="inspWorktreeList" class="insp-action-list"></div>
               <div class="insp-action-list">
+                <button class="insp-flow-item" id="inspVoiceBtn"><span>🎙 语音对话 (Alt+V)</span><span style="color:var(--muted);">→</span></button>
                 <button class="insp-flow-item" id="inspToggleCompareBtn"><span>⚡ 切换同屏群发对比</span><span style="color:var(--muted);">→</span></button>
                 <button class="insp-flow-item" id="inspQuickSplitBtn"><span>◫ 左右分屏打开豆包</span><span style="color:var(--muted);">→</span></button>
                 <button class="insp-flow-item" id="inspOpenKanbanBtn"><span>▦ 查看三列任务看板</span><span style="color:var(--muted);">→</span></button>
@@ -2906,6 +2999,11 @@
           const aid = el.dataset.aid;
           const tool = wbTools.find((x) => x.id === aid);
           if (!tool || !tool.available) {
+            if (tool && tool.id === "codex" && tool.status === "installed_needs_setup") {
+              toast("请为 Codex 选择一个项目工作目录…");
+              pickAndSaveWorkdir();
+              return;
+            }
             toast(`${tool ? tool.short_name : aid} 当前不可用：${tool?.detail || "请先在 AI 中心配置"}`);
             return;
           }
@@ -3148,14 +3246,32 @@
       catch { toast("复制失败，请手动选中文本"); }
     };
 
-    async function sendWorkbenchPrompt() {
+    async function sendWorkbenchPrompt(overrideAgent = "", overrideText = "") {
       const input = $("wbInput");
-      const text = input.value.trim();
+      const text = (overrideText || input.value).trim();
       if (!text) return;
       const sendBtn = $("wbSendBtn");
       sendBtn.disabled = true;
       try {
-        if (wbMode === "compare") {
+        if (overrideAgent) {
+          const targetTool = wbTools.find((t) => t.id === overrideAgent);
+          const requested_model = (overrideAgent === "ollama" && targetTool && targetTool.model_name) ? targetTool.model_name : null;
+          const r = await fetch("/api/v1/workbench/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text,
+              agent: overrideAgent,
+              requested_model,
+              use_worktree: overrideAgent === "codex" && $("wbUseWorktree").checked,
+            }),
+          });
+          const d = await r.json();
+          if (!r.ok) { toast(d.detail || "发送失败"); return; }
+          if (!overrideText) input.value = "";
+          toast(`已语音派发给 ${shortNameOf(overrideAgent)}`);
+          await loadWorkbench();
+        } else if (wbMode === "compare") {
           if (wbCompareAgents.length < 2) { toast("请至少选择 2 个 AI 进行同屏对比"); return; }
           const models = {};
           const olTool = wbTools.find((t) => t.id === "ollama");
@@ -3209,11 +3325,234 @@
       }
     }
 
-    $("wbSendBtn").addEventListener("click", sendWorkbenchPrompt);
+    // =========================================================================
+    // Native Local PC Microphone Voice Chat (Hold-to-Talk + Click-to-Toggle + Alt+V)
+    // =========================================================================
+    let pcVoiceState = "idle"; // "idle" | "recording" | "transcribing"
+    let pcVoicePollTimer = null;
+    let pcVoiceDownAt = 0;
+    let pcVoiceStartedOnDown = false;
+    let pcVoiceAutoSend = localStorage.getItem("pilot_pc_voice_auto_send") !== "0";
+
+    function syncVoiceAutoBtn() {
+      const btn = $("wbVoiceAutoBtn");
+      if (!btn) return;
+      btn.classList.toggle("auto", pcVoiceAutoSend);
+      btn.textContent = pcVoiceAutoSend ? "说完直发" : "转文字先看";
+    }
+    syncVoiceAutoBtn();
+    $("wbVoiceAutoBtn").addEventListener("click", () => {
+      pcVoiceAutoSend = !pcVoiceAutoSend;
+      localStorage.setItem("pilot_pc_voice_auto_send", pcVoiceAutoSend ? "1" : "0");
+      syncVoiceAutoBtn();
+      toast(pcVoiceAutoSend ? "语音模式：说完自动识别并发送" : "语音模式：识别后先填入输入框核对");
+    });
+
+    function setMicUiState(nextState, elapsedSec = 0, level = 0) {
+      pcVoiceState = nextState;
+      const btn = $("wbMicBtn");
+      const svg = $("wbMicSvg");
+      const lbl = $("wbMicLabel");
+      const cancelBtn = $("wbMicCancelBtn");
+      const comp = $("wbComposer");
+      const inspBtn = $("inspVoiceBtn");
+
+      btn.classList.toggle("recording", nextState === "recording");
+      btn.classList.toggle("transcribing", nextState === "transcribing");
+      btn.disabled = (nextState === "transcribing");
+      comp.classList.toggle("recording", nextState === "recording");
+      comp.classList.toggle("transcribing", nextState === "transcribing");
+      cancelBtn.classList.toggle("show", nextState === "recording");
+      svg.style.display = nextState === "recording" ? "none" : "inline";
+
+      if (nextState === "recording") {
+        const s = Math.max(0, Math.floor(elapsedSec));
+        const mm = Math.floor(s / 60);
+        const ss = String(s % 60).padStart(2, "0");
+        lbl.textContent = `${mm}:${ss} 说完点我`;
+        const bars = $("wbMicWave").querySelectorAll("i");
+        const weights = [0.55, 0.85, 1.0, 0.78, 0.5];
+        bars.forEach((bar, idx) => {
+          const jitter = 0.8 + ((Date.now() / 110 + idx * 1.7) % 1) * 0.4;
+          const h = Math.round(4 + Math.min(1, level * weights[idx] * jitter) * 11);
+          bar.style.height = `${h}px`;
+        });
+        if (inspBtn) inspBtn.innerHTML = `<span>⏹ 停止录音并发送</span><span style="color:var(--error);font-weight:700;">${mm}:${ss}</span>`;
+      } else if (nextState === "transcribing") {
+        lbl.textContent = "离线转写中…";
+        if (inspBtn) inspBtn.innerHTML = `<span>⏳ 离线识别中…</span><span style="color:var(--muted);">…</span>`;
+      } else {
+        lbl.textContent = "说话";
+        if (inspBtn) inspBtn.innerHTML = `<span>🎙 语音对话 (Alt+V)</span><span style="color:var(--muted);">→</span>`;
+      }
+    }
+
+    function stopMicPolling() {
+      if (pcVoicePollTimer) {
+        clearInterval(pcVoicePollTimer);
+        pcVoicePollTimer = null;
+      }
+    }
+
+    async function startPcVoice() {
+      if (pcVoiceState !== "idle") return false;
+      try {
+        const r = await fetch("/api/v1/workbench/voice/start", { method: "POST" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          toast(d.detail || d.message || "无法启动本机麦克风");
+          return false;
+        }
+        setMicUiState("recording", 0, 0.12);
+        stopMicPolling();
+        pcVoicePollTimer = setInterval(async () => {
+          if (pcVoiceState !== "recording") { stopMicPolling(); return; }
+          try {
+            const sr = await fetch("/api/v1/workbench/voice/status");
+            const sd = await sr.json();
+            if (!sd.recording && pcVoiceState === "recording") {
+              stopMicPolling();
+              finishPcVoice(false);
+              return;
+            }
+            setMicUiState("recording", sd.elapsed_s || 0, sd.level || 0);
+          } catch {}
+        }, 90);
+        return true;
+      } catch {
+        toast("启动麦克风失败，请确认本机服务在线");
+        return false;
+      }
+    }
+
+    async function finishPcVoice(cancel = false) {
+      if (pcVoiceState !== "recording") return;
+      stopMicPolling();
+      if (cancel) {
+        setMicUiState("idle");
+        try {
+          await fetch("/api/v1/workbench/voice/stop", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cancel: true }),
+          });
+        } catch {}
+        toast("已取消本次语音输入");
+        return;
+      }
+
+      setMicUiState("transcribing");
+      try {
+        const r = await fetch("/api/v1/workbench/voice/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cancel: false, resolve_intent: true }),
+        });
+        const d = await r.json();
+        setMicUiState("idle");
+        if (!r.ok || !d.ok || !d.text) {
+          toast(d.message || d.detail || "没有听清，请靠近电脑麦克风再试");
+          return;
+        }
+
+        const intent = d.intent || { kind: "normal", payload: d.text };
+        const msHint = d.elapsed_ms ? ` · ${d.elapsed_ms}ms` : "";
+
+        // 1. Voice E-Stop
+        if (intent.kind === "stop_takeover") {
+          await fetch("/api/v1/local-stop", { method: "POST" });
+          await loadLocalInfo();
+          toast("已通过语音触发全局急停");
+          return;
+        }
+        // 2. Voice switch AI ("切到豆包" / "换成 Codex")
+        if (intent.kind === "switch_agent" && intent.target_agent) {
+          const target = wbTools.find((t) => t.id === intent.target_agent);
+          if (target && target.available) {
+            wbMode = "single";
+            document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "single"));
+            wbSelectedAgent = target.id;
+            wbReplyTarget = null;
+            renderWorkbenchAgents();
+            syncWorkbenchControls();
+            toast(`已切到 ${shortNameOf(target.id)}${msHint}`);
+            return;
+          }
+        }
+        // 3. Built-in PC voice command ("控电脑，调小音量")
+        if (intent.kind === "pc_command" && d.pc_command_result && d.pc_command_result.ok) {
+          toast(`${d.pc_command_result.message || "已执行电脑指令"}${msHint}`);
+          return;
+        }
+        // 4. One-shot delegate ("让豆包润色一下…" / "让 Codex 审查代码")
+        if (intent.kind === "oneshot_delegate" && intent.target_agent && intent.payload) {
+          const target = wbTools.find((t) => t.id === intent.target_agent);
+          if (target && target.available) {
+            if (pcVoiceAutoSend) {
+              await sendWorkbenchPrompt(target.id, intent.payload);
+              return;
+            }
+            wbSelectedAgent = target.id;
+            renderWorkbenchAgents();
+            syncWorkbenchControls();
+            $("wbInput").value = intent.payload;
+            $("wbInput").focus();
+            toast(`已识别并指向 ${shortNameOf(target.id)}，按 Enter 发送${msHint}`);
+            return;
+          }
+        }
+        // 5. Normal voice chat message
+        const inp = $("wbInput");
+        if (pcVoiceAutoSend) {
+          inp.value = d.text;
+          await sendWorkbenchPrompt();
+        } else {
+          inp.value = inp.value.trim() ? `${inp.value.trim()} ${d.text}` : d.text;
+          inp.focus();
+          toast(`已离线识别（${d.elapsed_ms || 0}ms），按 Enter 发送`);
+        }
+      } catch {
+        setMicUiState("idle");
+        toast("语音转写请求失败，请重试");
+      }
+    }
+
+    // Hybrid ergonomic mic trigger:
+    // - Hold >= 350ms then release: walkie-talkie style (release to send)
+    // - Quick click < 350ms: hands-free toggle (click again to send)
+    const micBtnEl = $("wbMicBtn");
+    micBtnEl.addEventListener("pointerdown", async (ev) => {
+      if (ev.button !== 0 || pcVoiceState === "transcribing") return;
+      ev.preventDefault();
+      if (pcVoiceState === "idle") {
+        pcVoiceDownAt = Date.now();
+        pcVoiceStartedOnDown = await startPcVoice();
+      } else if (pcVoiceState === "recording") {
+        pcVoiceStartedOnDown = false;
+        await finishPcVoice(false);
+      }
+    });
+    window.addEventListener("pointerup", () => {
+      if (pcVoiceStartedOnDown && pcVoiceState === "recording") {
+        const heldMs = Date.now() - pcVoiceDownAt;
+        pcVoiceStartedOnDown = false;
+        if (heldMs >= 350) {
+          finishPcVoice(false);
+        }
+      }
+    });
+    $("wbMicCancelBtn").addEventListener("click", () => finishPcVoice(true));
+    $("inspVoiceBtn").addEventListener("click", () => {
+      if (pcVoiceState === "idle") startPcVoice();
+      else if (pcVoiceState === "recording") finishPcVoice(false);
+    });
+
+    $("wbSendBtn").addEventListener("click", () => sendWorkbenchPrompt());
     $("wbInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        sendWorkbenchPrompt();
+        if (pcVoiceState === "recording") finishPcVoice(false);
+        else sendWorkbenchPrompt();
       }
     });
     document.querySelectorAll(".quick-chip[data-tpl]").forEach((c) => {
@@ -3334,7 +3673,19 @@
     });
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeDiffModal(); closeHandoffModal(); }
+      if (e.key === "Escape") {
+        if (pcVoiceState === "recording") {
+          e.preventDefault();
+          finishPcVoice(true);
+          return;
+        }
+        closeDiffModal();
+        closeHandoffModal();
+      } else if (e.altKey && (e.key === "v" || e.key === "V")) {
+        e.preventDefault();
+        if (pcVoiceState === "idle") startPcVoice();
+        else if (pcVoiceState === "recording") finishPcVoice(false);
+      }
     });
 
     // Real-time SSE push for Workbench + Kanban + E-Stop!

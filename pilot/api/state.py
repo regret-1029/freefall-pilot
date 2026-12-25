@@ -23,6 +23,7 @@ from ..discovery import LanDiscoveryResponder
 from ..island import DesktopIslandController
 from ..launcher_bridge import LauncherBridge
 from ..ledger import Ledger
+from ..mic_recorder import LocalMicRecorder
 from ..notifier import Notifier
 from ..orca import OrcaToolRegistry
 from ..power import PowerKeepAwake
@@ -201,6 +202,8 @@ class PilotAppState:
         self.updater = CloudUpdater(cfg, cfg.resolved_data_dir())
         self.launcher = LauncherBridge(cfg)
         self.asr = OfflineSenseVoiceWorker(Path(cfg.launcher_dir))
+        self.mic = LocalMicRecorder()
+        self.bus.add_listener(lambda ev: self.mic.cancel() if ev.get("type") == "stop.result" else None)
         self.notifier = Notifier(cfg, base_url_provider=self.tunnel.preferred_base_url)
         self.rate_limiter = AuthRateLimiter()
         self.stop_gate = StopGate()

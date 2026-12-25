@@ -280,6 +280,7 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             state.cfg.agent_workdir = ""
             save_config(state.cfg, state.config_path)
             state.ledger.audit(actor="local-pc", action="set_workdir", target="(cleared)", risk="medium", outcome="ok")
+            state.bus.publish("tools.updated", count=0)
             return {"ok": True, "agent_workdir": "", "agent_workdir_valid": False}
         p = Path(cleaned).expanduser()
         if not p.exists() or not p.is_dir():
@@ -288,6 +289,7 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
         state.cfg.agent_workdir = resolved
         save_config(state.cfg, state.config_path)
         state.ledger.audit(actor="local-pc", action="set_workdir", target=resolved, risk="medium", outcome="ok")
+        state.bus.publish("tools.updated", count=0)
         return {"ok": True, "agent_workdir": resolved, "agent_workdir_valid": True}
 
     @app.get("/api/v1/local-info")

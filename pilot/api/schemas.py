@@ -170,3 +170,8 @@ class WindowDockRequest(BaseModel):
 
 class WorktreeMergeRequest(BaseModel):
     commit_message: str = ""
+
+
+class WorkbenchVoiceStopRequest(BaseModel):
+    cancel: bool = False
+    resolve_intent: bool = True

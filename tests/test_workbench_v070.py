@@ -218,3 +218,93 @@ def test_ollama_stream_compare_handoff_and_estop_invariants(tmp_path: Path, monk
         assert client.post("/api/v1/workbench/send", json={"agent": "ollama", "text": "blocked"}).status_code == 423
         assert client.post("/api/v1/workbench/compare", json={"text": "blocked", "agents": ["ollama", "codex"]}).status_code == 423
         assert client.post("/api/v1/workbench/dock", json={"app_id": "doubao", "action": "split"}).status_code == 423
+        assert client.post("/api/v1/workbench/voice/start").status_code == 423
+
+
+def test_desktop_local_mic_voice_privacy_and_intent_flow(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import struct
+    import wave
+
+    from pilot.mic_recorder import compute_pcm16_level, pcm16_to_wav
+
+    # 1) Pure PCM level & RIFF WAV encoding checks
+    silence = b"\x00\x00" * 800
+    loud = struct.pack("<800h", *([8000, -8000] * 400))
+    assert compute_pcm16_level(silence) == 0.0
+    assert compute_pcm16_level(loud) > 0.5
+    wav_bytes = pcm16_to_wav(loud)
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert (wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.getnframes()) == (1, 2, 16000, 800)
+
+    cfg = PilotConfig(data_dir=str(tmp_path / "data"))
+    app = create_app(cfg, tmp_path / "data" / "config.json", spawn_brain=False)
+
+    class _FakeMic:
+        def __init__(self) -> None:
+            self.recording = False
+            self.cancelled = False
+
+        def status(self) -> dict[str, Any]:
+            return {
+                "recording": self.recording,
+                "elapsed_s": 1.2 if self.recording else 0.0,
+                "level": 0.42 if self.recording else 0.0,
+                "mic_available": True,
+                "mic_count": 1,
+                "last_error": "",
+            }
+
+        def start(self) -> dict[str, Any]:
+            self.recording = True
+            self.cancelled = False
+            return self.status()
+
+        def stop(self) -> tuple[bytes, float]:
+            self.recording = False
+            return wav_bytes, 1.2
+
+        def cancel(self) -> None:
+            self.recording = False
+            self.cancelled = True
+
+    fake_mic = _FakeMic()
+    app.state.pilot.mic = fake_mic
+    monkeypatch.setattr(app.state.pilot.asr, "available", lambda: True)
+
+    async def _fake_launcher_offline(_wav: bytes) -> dict[str, Any]:
+        return {"ok": False, "text": "", "message": "本地引擎不可达"}
+
+    async def _fake_asr_transcribe(_wav: bytes) -> dict[str, Any]:
+        return {"ok": True, "text": "让豆包帮我润色这段话"}
+
+    monkeypatch.setattr(app.state.pilot.launcher, "transcribe_wav", _fake_launcher_offline)
+    monkeypatch.setattr(app.state.pilot.asr, "transcribe_wav", _fake_asr_transcribe)
+
+    with TestClient(app) as client:
+        # 2) Loopback-only privacy gate: remote clients MUST get 403 on all PC mic routes!
+        remote_hdr = {"X-Forwarded-For": "203.0.113.9"}
+        assert client.get("/api/v1/workbench/voice/status", headers=remote_hdr).status_code == 403
+        assert client.post("/api/v1/workbench/voice/start", headers=remote_hdr).status_code == 403
+        assert client.post("/api/v1/workbench/voice/stop", json={}, headers=remote_hdr).status_code == 403
+
+        # 3) Local PC start -> status -> stop -> offline SenseVoice + deterministic voice intent
+        r_start = client.post("/api/v1/workbench/voice/start")
+        assert r_start.status_code == 200 and r_start.json()["recording"] is True
+        r_st = client.get("/api/v1/workbench/voice/status")
+        assert r_st.status_code == 200 and r_st.json()["recording"] is True and r_st.json()["level"] == 0.42
+
+        r_stop = client.post("/api/v1/workbench/voice/stop", json={"cancel": False, "resolve_intent": True})
+        assert r_stop.status_code == 200
+        data = r_stop.json()
+        assert data["ok"] is True
+        assert data["text"] == "让豆包帮我润色这段话"
+        assert data["intent"]["kind"] == "oneshot_delegate"
+        assert data["intent"]["target_agent"] == "doubao"
+        assert "润色这段话" in data["intent"]["payload"]
+
+        # 4) Cancel discards cleanly without invoking ASR
+        assert client.post("/api/v1/workbench/voice/start").status_code == 200
+        r_can = client.post("/api/v1/workbench/voice/stop", json={"cancel": True})
+        assert r_can.status_code == 200 and r_can.json()["cancelled"] is True
+        assert fake_mic.cancelled is True

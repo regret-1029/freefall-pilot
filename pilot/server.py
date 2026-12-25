@@ -102,6 +102,7 @@ def create_app(
             state.discovery.stop()
             state.island.stop_overlay()
             await state.stop_status_cache()
+            state.mic.cancel()
             state.tunnel.stop()
             await state.asr.close()
             await state.brain.stop()

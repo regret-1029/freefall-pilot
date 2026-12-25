@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..agents.router import ModelUnsupportedError
+from ..desktop_actions import execute_builtin_voice_command
+from ..orca import resolve_voice_intent
+from ..security import classify_command
 from ..stop_gate import ControlLockedError
 from ..window_dock import dock_ai_window
 from ..worktree import discard_worktree, get_worktree_diff, git_repo_info, merge_worktree_to_main
@@ -20,6 +24,7 @@ from .schemas import (
     WorkbenchCompareRequest,
     WorkbenchHandoffRequest,
     WorkbenchSendRequest,
+    WorkbenchVoiceStopRequest,
     WorktreeMergeRequest,
 )
 from .state import COOKIE_NAME, AuthContext, PilotAppState, _is_loopback_request
@@ -54,6 +59,10 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
             "git": git_info,
             "tasks": tasks,
             "pending_confirms": state.ledger.list_pending_confirms(),
+            "voice": {
+                **state.mic.status(),
+                "asr": state.asr_capabilities_snapshot(),
+            },
         }
 
     @app.post("/api/v1/workbench/send")
@@ -253,6 +262,120 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
             return res
         except ControlLockedError as exc:
             raise HTTPException(status_code=423, detail=str(exc)) from exc
+
+    @app.get("/api/v1/workbench/voice/status")
+    async def workbench_voice_status(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
+        return {
+            "ok": True,
+            **state.mic.status(),
+            "asr": state.asr_capabilities_snapshot(),
+        }
+
+    @app.post("/api/v1/workbench/voice/start")
+    async def workbench_voice_start(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
+        try:
+            state.stop_gate.snapshot()
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
+        asr_snap = state.asr_capabilities_snapshot()
+        if not asr_snap.get("pc_asr_ready"):
+            raise HTTPException(status_code=503, detail="本机未就绪离线语音识别模型（SenseVoice）")
+        try:
+            st = await asyncio.to_thread(state.mic.start)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        state.bus.publish("voice.state", state="listening", actor="local-pc")
+        return {"ok": True, **st}
+
+    @app.post("/api/v1/workbench/voice/stop")
+    async def workbench_voice_stop(request: Request, req: WorkbenchVoiceStopRequest | None = None) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
+        opts = req or WorkbenchVoiceStopRequest()
+        if opts.cancel:
+            await asyncio.to_thread(state.mic.cancel)
+            state.bus.publish("voice.state", state="idle", actor="local-pc")
+            return {"ok": True, "cancelled": True, "text": ""}
+
+        t0 = time.perf_counter()
+        wav_bytes, duration_s = await asyncio.to_thread(state.mic.stop)
+        if not wav_bytes or duration_s < 0.15:
+            state.bus.publish("voice.state", state="idle", actor="local-pc")
+            return {"ok": False, "text": "", "duration_s": duration_s, "message": "说话时间太短，请多说一会再松手"}
+
+        state.bus.publish("voice.state", state="transcribing", actor="local-pc")
+        try:
+            res = await state.launcher.transcribe_wav(wav_bytes)
+            if not res.get("ok") and state.asr.available():
+                msg = str(res.get("message") or "")
+                if "不可达" in msg or "尚未升级" in msg or not res.get("text"):
+                    res = await state.asr.transcribe_wav(wav_bytes)
+            elif not res.get("ok") and not state.asr.available():
+                res = {"ok": False, "text": "", "message": "本机未找到离线语音识别模型"}
+        finally:
+            state.bus.publish("voice.state", state="idle", actor="local-pc")
+
+        transcript = str(res.get("text") or "").strip()
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        state.telemetry.record_ms("voice_asr_ms", float(elapsed_ms), error=not bool(res.get("ok")))
+        state.ledger.audit(
+            actor="local-pc",
+            action="pc_voice_transcribe",
+            target=f"{len(wav_bytes)}B/{duration_s}s/{elapsed_ms}ms",
+            outcome="ok" if res.get("ok") else "failed",
+            source_ip="127.0.0.1",
+            detail={"text": transcript[:120]},
+        )
+        if not res.get("ok") or not transcript:
+            return {
+                "ok": False,
+                "text": "",
+                "duration_s": duration_s,
+                "elapsed_ms": elapsed_ms,
+                "message": str(res.get("message") or "未听清，请靠近电脑麦克风再试一次"),
+            }
+
+        intent: dict[str, Any] = {"kind": "normal", "payload": transcript}
+        pc_cmd_result: dict[str, Any] | None = None
+        if opts.resolve_intent:
+            if not state._cached_wake_apps:
+                await state.refresh_caches_once()
+            tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
+            roles = state.orca.role_map(tools)
+            intent = resolve_voice_intent(transcript, tools, roles)
+            if intent.get("kind") == "pc_command":
+                cmd_text = str(intent.get("payload") or "").strip()
+                if cmd_text:
+                    risk = classify_command(cmd_text)
+                    if risk.level == "low":
+                        try:
+                            gen = state.stop_gate.snapshot()
+                            builtin = await asyncio.to_thread(
+                                execute_builtin_voice_command,
+                                cmd_text,
+                                injector=state.executor.injector,
+                                stop_gate=state.stop_gate,
+                                generation=gen,
+                                launcher_dir=Path(state.cfg.launcher_dir),
+                                allow_high_risk=False,
+                            )
+                            if builtin is not None:
+                                pc_cmd_result = builtin
+                        except ControlLockedError as exc:
+                            pc_cmd_result = {"ok": False, "message": str(exc)}
+
+        return {
+            "ok": True,
+            "text": transcript,
+            "duration_s": duration_s,
+            "elapsed_ms": elapsed_ms,
+            "intent": intent,
+            "pc_command_result": pc_cmd_result,
+        }
 
     @app.get("/api/v1/workbench/events")
     async def workbench_events(request: Request) -> StreamingResponse:
