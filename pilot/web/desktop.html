@@ -917,9 +917,9 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">桌面灵动岛</h1>
-            <p class="page-sub">原生 60fps 逐像素透明黑曜石胶囊 · 鼠标穿透不抢焦点 · 投屏自动隐身</p>
+            <p class="page-sub">对标苹果灵动岛：60fps 弹性变形 · 悬停/点击展开交互卡片 · 双活动分离圆泡 · 不抢焦点</p>
           </div>
-          <button class="btn btn-primary" id="previewIslandBtn">立即在桌面演示 9 秒动效</button>
+          <button class="btn btn-primary" id="previewIslandBtn">立即在桌面演示 10 秒全动效</button>
         </div>
 
         <div class="island-stage">
@@ -943,10 +943,17 @@
           <h2><span>灵动岛行为开关</span></h2>
           <div class="setting-row">
             <div>
-              <div class="setting-title">启用桌面状态条（灵动岛）</div>
-              <div class="setting-sub">手机语音听写、切换 AI、执行任务、高危审批或急停时在桌面顶部弹性弹出，空闲自动收起</div>
+              <div class="setting-title">启用桌面灵动岛</div>
+              <div class="setting-sub">手机语音听写、切换 AI、执行任务、审批或急停时丝滑变形，悬停/点击可直接展开快捷控屏与切 AI</div>
             </div>
             <label class="switch"><input type="checkbox" id="swIslandEnabled"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">空闲时常驻苹果迷你胶囊</div>
+              <div class="setting-sub">像 iPhone 灵动岛一样在顶部常驻极简小黑胶囊，随时悬停展开切换 AI / 打开主界面 / 一键急停；关闭则仅活动时弹出</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swIslandAlwaysIdle"><span class="slider"></span></label>
           </div>
           <div class="setting-row">
             <div>
@@ -1211,9 +1218,10 @@
       // Island state
       const isl = d.island || {};
       $("swIslandEnabled").checked = !!isl.enabled;
+      $("swIslandAlwaysIdle").checked = isl.always_show_idle !== false;
       $("swIslandFollow").checked = isl.follow_lume !== false;
       $("swIslandHideCap").checked = isl.hide_when_captured !== false;
-      $("islRendererPill").textContent = `渲染器：${isl.renderer || "win32_layered_60fps"}`;
+      $("islRendererPill").textContent = `渲染器：${isl.renderer || "apple_dynamic_island_60fps"}`;
       $("islLumePill").textContent = isl.lume_detected ? "Lume 联动：已检测到顶部胶囊" : "Lume 联动：未检测到（顶部居中）";
       $("islLumePill").className = `pill ${isl.lume_detected ? "ok" : ""}`;
       $("islCapturePill").textContent = isl.capture_excluded ? "投屏防录屏：已生效" : "投屏防录屏：待窗口启动";
@@ -1472,6 +1480,7 @@
     async function saveIslandCfg() {
       const body = {
         enabled: $("swIslandEnabled").checked,
+        always_show_idle: $("swIslandAlwaysIdle").checked,
         follow_lume: $("swIslandFollow").checked,
         hide_when_captured: $("swIslandHideCap").checked,
       };
@@ -1486,6 +1495,7 @@
       }
     }
     $("swIslandEnabled").addEventListener("change", saveIslandCfg);
+    $("swIslandAlwaysIdle").addEventListener("change", saveIslandCfg);
     $("swIslandFollow").addEventListener("change", saveIslandCfg);
     $("swIslandHideCap").addEventListener("change", saveIslandCfg);
     $("previewIslandBtn").addEventListener("click", async () => {

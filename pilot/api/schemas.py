@@ -130,3 +130,4 @@ class IslandConfigRequest(BaseModel):
     enabled: bool | None = None
     follow_lume: bool | None = None
     hide_when_captured: bool | None = None
+    always_show_idle: bool | None = None

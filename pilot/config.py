@@ -136,6 +136,7 @@ class PilotConfig(BaseModel):
     island_enabled: bool = False
     island_follow_lume: bool = True
     island_hide_when_captured: bool = True
+    island_always_show_idle: bool = True
 
     def resolved_data_dir(self) -> Path:
         p = Path(self.data_dir)

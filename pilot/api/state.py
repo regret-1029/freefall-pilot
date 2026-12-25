@@ -186,6 +186,7 @@ class PilotAppState:
             enabled=bool(getattr(cfg, "island_enabled", False)),
             follow_lume=bool(getattr(cfg, "island_follow_lume", True)),
             hide_when_captured=bool(getattr(cfg, "island_hide_when_captured", True)),
+            always_show_idle=bool(getattr(cfg, "island_always_show_idle", True)),
         )
         self.bus.add_listener(self.island.on_event)
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
@@ -346,11 +347,13 @@ class PilotAppState:
         enabled: bool | None = None,
         follow_lume: bool | None = None,
         hide_when_captured: bool | None = None,
+        always_show_idle: bool | None = None,
     ) -> dict[str, Any]:
         snap = self.island.configure(
             enabled=enabled,
             follow_lume=follow_lume,
             hide_when_captured=hide_when_captured,
+            always_show_idle=always_show_idle,
         )
         if enabled is not None:
             self.cfg.island_enabled = bool(enabled)
@@ -358,8 +361,61 @@ class PilotAppState:
             self.cfg.island_follow_lume = bool(follow_lume)
         if hide_when_captured is not None:
             self.cfg.island_hide_when_captured = bool(hide_when_captured)
+        if always_show_idle is not None:
+            self.cfg.island_always_show_idle = bool(always_show_idle)
         save_config(self.cfg, self.config_path)
         return snap
+
+    def island_live_context(self) -> dict[str, Any]:
+        """Fast privacy-safe metadata snapshot for the expanded Apple Dynamic Island card."""
+        tools = self.agents.list_agents(wake_apps=self._cached_wake_apps)
+        avail = [t for t in tools if t.get("available")]
+        sel = self.orca.get_selection("local-admin", tools, default_agent=self.cfg.default_agent)
+        selected_id = str(sel.get("selected_agent") or "")
+        quick = [
+            (str(t["id"]), str(t.get("short_name") or t["id"]), str(t["id"]) == selected_id)
+            for t in avail[:4]
+        ]
+        pending = self.ledger.list_pending_confirms()
+        return {
+            "device_name": self.cfg.device_name,
+            "available_ai_count": len(avail),
+            "streaming_active": bool(self.brain.active_mjpeg_viewers > 0),
+            "pending_confirms": len(pending),
+            "quick_agents": quick,
+        }
+
+    def handle_island_action(self, action: str) -> None:
+        """Execute a clicked Apple Dynamic Island button safely via loopback FastAPI routes."""
+        import urllib.request as _ur
+
+        act = (action or "").strip()
+        base = f"http://127.0.0.1:{self.cfg.port}"
+
+        def _post(path: str, payload: dict[str, Any] | None = None) -> None:
+            raw = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+            req = _ur.Request(f"{base}{path}", data=raw, headers={"Content-Type": "application/json"}, method="POST")
+            with _ur.urlopen(req, timeout=4.0) as _resp:
+                _resp.read()
+
+        try:
+            if act == "open_desktop":
+                if not self.request_show_desktop():
+                    _post("/api/v1/desktop/show")
+            elif act == "estop":
+                _post("/api/v1/local-stop")
+            elif act == "resume":
+                _post("/api/v1/local-resume")
+            elif act == "approve_confirm":
+                _post("/api/v1/local-confirm", {"approved": True})
+            elif act == "reject_confirm":
+                _post("/api/v1/local-confirm", {"approved": False})
+            elif act.startswith("select_agent:"):
+                aid = act.split(":", 1)[1].strip()
+                if aid:
+                    _post("/api/v1/session/select-agent", {"agent": aid})
+        except Exception:
+            pass
 
     def apk_snapshot(self) -> dict[str, Any]:
         apk_file = _resolve_apk_path(self.cfg.resolved_data_dir())

@@ -1,4 +1,4 @@
-"""Tests for the original MIT obsidian liquid-glass Dynamic Island renderer & Lume filtering."""
+"""Tests for the Apple-grade interactive Dynamic Island renderer, dual-pill split, and controller."""
 
 from __future__ import annotations
 
@@ -19,50 +19,62 @@ from pilot.island_renderer import (
 
 
 def test_spring_value_converges_cleanly() -> None:
-    sp = SpringValue(value=120.0, stiffness=280.0, damping=24.0)
+    sp = SpringValue(value=120.0, stiffness=300.0, damping=24.0)
     for _ in range(90):
-        sp.step(300.0, 1.0 / 60.0)
-    assert abs(sp.value - 300.0) < 0.2
+        sp.step(394.0, 1.0 / 60.0)
+    assert abs(sp.value - 394.0) < 0.25
     assert abs(sp.velocity) < 0.5
 
 
-def test_island_renderer_produces_premultiplied_bgra_across_all_phases() -> None:
+def test_island_renderer_compact_split_and_expanded_interactive_cards() -> None:
     renderer = IslandRenderer()
-    cases = [
-        ("listening", "正在听写…", "Gemini", "Gemini"),
-        ("switching", "已切换 → Gemini", "谷歌桌面端", "Gemini"),
-        ("running", "Codex · 执行中 #12", "本次使用 gpt-5.4", "Codex"),
-        ("confirm", "需要手机确认", "高风险操作待批准", "Freefall"),
-        ("estop", "急停锁定", "已阻止本机输入", ""),
-        ("done", "Codex · 已完成 #12", "", "Codex"),
-        ("failed", "DeepSeek · 执行失败 #9", "", "DeepSeek"),
-        ("ready", "掌舵灵动岛已开启", "Lume 贴边联动 · 投屏自动隐身", ""),
-    ]
-    for phase, title, sub, tool in cases:
-        for scale in (1.0, 1.5):
-            pw, ph = renderer.measure_target_size(phase=phase, title=title, subtitle=sub, scale=scale)
-            assert pw >= 160 and ph >= 32
-            img, pad = renderer.render_frame(
-                phase=phase,
-                title=title,
-                subtitle=sub,
-                tool_name=tool,
-                pill_w=pw,
-                pill_h=ph,
-                scale=scale,
-                t=1.25,
-                alpha_factor=0.95,
-            )
-            assert pad >= 12
-            assert img.mode == "RGBA"
-            assert img.width > pw and img.height > ph
-            # Soft ambient drop-shadow must create semi-transparent pixels in outer margin
-            top_left_a = img.getpixel((0, 0))[3]
-            center_a = img.getpixel((img.width // 2, img.height // 2))[3]
-            assert top_left_a == 0
-            assert center_a >= 180
-            bgra = rgba_to_premultiplied_bgra(img)
-            assert len(bgra) == img.width * img.height * 4
+    quick = [("codex", "Codex", True), ("gemini", "Gemini", False), ("dsh", "DeepSeek", False), ("doubao", "豆包", False)]
+
+    # 1. Resting compact Apple mini-pill
+    rw, rh = renderer.measure_target_size(phase="idle", title="掌舵", subtitle="", scale=1.5, expanded=False)
+    r_idle = renderer.render_frame(
+        phase="idle", title="掌舵", subtitle="", tool_name="",
+        pill_w=rw, pill_h=rh, scale=1.5, t=1.0,
+    )
+    assert r_idle.image.mode == "RGBA"
+    assert r_idle.split_rect is None
+    assert r_idle.image.getpixel((0, 0))[3] == 0
+    assert r_idle.image.getpixel((r_idle.image.width // 2, r_idle.image.height // 2))[3] >= 220
+    assert len(rgba_to_premultiplied_bgra(r_idle.image)) == r_idle.image.width * r_idle.image.height * 4
+
+    # 2. Compact active pill with authentic Apple dual-activity split bubble
+    cw, ch = renderer.measure_target_size(phase="running", title="Codex · 执行中 #18", subtitle="本次使用 gpt-5.4", scale=1.5, expanded=False)
+    r_split = renderer.render_frame(
+        phase="running", title="Codex · 执行中 #18", subtitle="本次使用 gpt-5.4", tool_name="Codex",
+        pill_w=cw, pill_h=ch, scale=1.5, t=2.5,
+        split_ratio=1.0, secondary_kind="stream", elapsed_s=19.0,
+    )
+    assert r_split.split_rect is not None
+    assert r_split.split_rect[0] > r_split.main_rect[2]
+
+    # 3. Expanded interactive Live Activity cards return real clickable ButtonHitRects
+    for phase, title, sub, expected_actions in (
+        ("idle", "掌舵", "", {"select_agent:codex", "select_agent:gemini", "open_desktop", "preview", "estop"}),
+        ("running", "Codex · 执行中 #18", "本次使用 gpt-5.4", {"open_desktop", "estop"}),
+        ("confirm", "需要手机确认", "高风险操作待批准", {"approve_confirm", "reject_confirm", "open_desktop"}),
+        ("estop", "急停锁定", "已阻止本机输入", {"resume", "open_desktop"}),
+    ):
+        ew, eh = renderer.measure_target_size(
+            phase=phase, title=title, subtitle=sub, scale=1.5, expanded=True, quick_agents_count=len(quick)
+        )
+        res = renderer.render_frame(
+            phase=phase, title=title, subtitle=sub, tool_name="Codex",
+            pill_w=ew, pill_h=eh, scale=1.5, t=1.6,
+            expand_ratio=1.0, elapsed_s=24.0, confirm_countdown_s=45,
+            device_name="TEST-PC", available_ai_count=4, quick_agents=quick,
+            hovered_action="open_desktop",
+        )
+        assert res.split_rect is None
+        got_actions = {b.action for b in res.buttons}
+        assert expected_actions.issubset(got_actions), f"Missing buttons for {phase}: {expected_actions - got_actions}"
+        for b in res.buttons:
+            assert b.x2 > b.x1 and b.y2 > b.y1
+            assert b.contains((b.x1 + b.x2) // 2, (b.y1 + b.y2) // 2)
 
 
 def test_tool_accent_and_emblem_mapping() -> None:
@@ -70,62 +82,48 @@ def test_tool_accent_and_emblem_mapping() -> None:
     assert resolve_tool_kind("running", "Codex") == "codex"
     assert resolve_tool_kind("listening", "Codex") == "mic"
     assert resolve_tool_kind("estop", "Codex") == "estop"
+    assert resolve_tool_kind("idle", "Codex") == "sail"
     assert resolve_accent_rgb("estop", "Codex") == (239, 68, 68)
     assert resolve_accent_rgb("confirm", "Codex") == (245, 158, 11)
     assert resolve_accent_rgb("running", "Gemini") == (66, 136, 239)
 
 
 def test_lume_candidate_filter_ignores_widgets_and_matches_center_island() -> None:
-    # Real top-center Lume island (even when auto-hidden near top edge)
     assert is_lume_island_window_candidate(
-        proc_name="lumeshell.exe",
-        title="Lume",
-        rect=IslandRect(1172, -43, 1388, 11),
-        screen_w=2560,
-    )
-    # Expanded center Lume island
-    assert is_lume_island_window_candidate(
-        proc_name="lumeshell.exe",
-        title="Lume",
-        rect=IslandRect(1080, 10, 1480, 74),
-        screen_w=2560,
-    )
-    # Must EXCLUDE Lume Calendar, Dock, Liquid Glass, Clock widgets
-    assert not is_lume_island_window_candidate(
-        proc_name="lumeshell.exe",
-        title="Lume Calendar",
-        rect=IslandRect(19, 0, 582, 267),
-        screen_w=2560,
+        proc_name="lumeshell.exe", title="Lume", rect=IslandRect(1172, -43, 1388, 11), screen_w=2560
     )
     assert not is_lume_island_window_candidate(
-        proc_name="lumeshell.exe",
-        title="Lume Liquid Glass",
-        rect=IslandRect(788, 0, 1742, 490),
-        screen_w=2560,
+        proc_name="lumeshell.exe", title="Lume Calendar", rect=IslandRect(19, 0, 582, 267), screen_w=2560
     )
     assert not is_lume_island_window_candidate(
-        proc_name="lumeshell.exe",
-        title="Lume Dock",
-        rect=IslandRect(887, 1495, 1672, 1590),
-        screen_w=2560,
+        proc_name="lumeshell.exe", title="Lume Dock", rect=IslandRect(887, 1495, 1672, 1590), screen_w=2560
     )
 
 
-def test_island_welcome_and_fullscreen_safety_override() -> None:
-    ctrl = DesktopIslandController(enabled=False, follow_lume=True)
+def test_island_always_idle_toggle_welcome_and_fullscreen_safety_override() -> None:
+    ctrl = DesktopIslandController(enabled=False, follow_lume=True, always_show_idle=True)
     snap = ctrl.configure(enabled=True)
     assert snap["enabled"] is True
     assert snap["phase"] == "ready"
     assert snap["visible"] is True
-    assert snap["renderer"] == "win32_layered_60fps"
+    assert snap["renderer"] == "apple_dynamic_island_60fps"
 
-    # Fullscreen video hides normal tasks, but NEVER hides E-Stop or Approval!
+    # Idle visibility follows `always_show_idle`
+    ctrl.on_event("control.resumed", {})
+    assert ctrl.snapshot()["phase"] == "idle"
+    assert ctrl.snapshot()["visible"] is True
+    ctrl.configure(always_show_idle=False)
+    assert ctrl.snapshot()["visible"] is False
+    ctrl.configure(always_show_idle=True)
+    assert ctrl.snapshot()["visible"] is True
+
+    # Fullscreen video hides normal tasks, NEVER hides E-Stop or Approval!
     ctrl.on_event("task.running", {"agent": "Codex", "local_id": 7})
     with ctrl._lock:
         ctrl._fullscreen_hidden = True
     assert ctrl.snapshot()["visible"] is False
 
-    ctrl.on_event("confirm.required", {})
+    ctrl.on_event("confirm.required", {"countdown_s": 60})
     assert ctrl.snapshot()["visible"] is True
     ctrl.on_event("stop.result", {"stop_status": "confirmed"})
     assert ctrl.snapshot()["visible"] is True

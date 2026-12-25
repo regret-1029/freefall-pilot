@@ -151,6 +151,43 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
         state.bus.publish("control.resumed", ok=True, generation=gen, actor="local-desktop")
         return {"ok": True, "estop_locked": state.stop_gate.is_stopped, "generation": gen}
 
+    @app.post("/api/v1/local-confirm")
+    async def local_resolve_top_confirm(request: Request) -> dict[str, Any]:
+        """Resolve the top pending confirmation from the local PC Dynamic Island (respects PIN guard!)."""
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        body = await request.json()
+        approved = bool(body.get("approved", False))
+        pending = state.ledger.list_pending_confirms()
+        if not pending:
+            state.bus.publish("confirm.resolved", confirm_id="", kind="none", status="empty")
+            return {"ok": True, "resolved": False, "reason": "no_pending"}
+        top = pending[0]
+        cid = str(top["confirm_id"])
+        if approved and state.cfg.pin_hash:
+            # Never bypass configured high-risk PIN from one-click island button; prompt user to confirm on phone
+            return {"ok": False, "pin_required": True, "confirm_id": cid}
+        status_str = "approved" if approved else "rejected"
+        claimed = state.ledger.resolve_confirm(cid, status_str, "local-island", require_unexpired=approved)
+        if claimed is None:
+            return {"ok": False, "resolved": False}
+        kind = str(top.get("kind") or "")
+        if kind == "freefall":
+            try:
+                await state.brain.resolve_confirm(cid, approved)
+            except Exception:
+                pass
+        elif kind == "mode" and approved:
+            try:
+                await state.brain.set_mode(str((top.get("detail") or {}).get("target_mode") or "drive"), actor="local-island", source_ip=_client_ip(request))
+            except Exception:
+                pass
+        elif kind == "codex_sandbox" and approved:
+            state.agents.codex_sandbox = str((top.get("detail") or {}).get("sandbox") or "danger-full-access")
+        state.ledger.audit(actor="local-island", action="island_confirm", target=cid, risk="high", outcome=status_str, source_ip=_client_ip(request))
+        state.bus.publish("confirm.resolved", confirm_id=cid, kind=kind, status=status_str)
+        return {"ok": True, "resolved": True, "confirm_id": cid, "status": status_str}
+
     @app.post("/api/v1/invites")
     async def create_invite(request: Request, mode: str = "auto") -> dict[str, Any]:
         if not _is_loopback_request(request):

@@ -318,7 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     pilot_state = getattr(app.state, "pilot", None)
     if pilot_state is not None:
         pilot_state.island.start_overlay(
-            streaming_active_fn=lambda: bool(pilot_state.brain.active_mjpeg_viewers > 0)
+            streaming_active_fn=lambda: bool(pilot_state.brain.active_mjpeg_viewers > 0),
+            context_provider=pilot_state.island_live_context,
+            action_handler=pilot_state.handle_island_action,
         )
 
     # Wait briefly for local HTTP server before opening the native desktop window
@@ -481,6 +483,16 @@ def main(argv: list[str] | None = None) -> int:
             pilot_state.configure_island(enabled=True)
             pilot_state.island.trigger_preview()
 
+        def _on_toggle_idle_pill(icon: Any, _item: Any) -> None:
+            if pilot_state is None:
+                return
+            cur = bool(pilot_state.island.always_show_idle)
+            pilot_state.configure_island(always_show_idle=not cur)
+            try:
+                icon.notify("灵动岛空闲常驻小胶囊已开启" if not cur else "已切换为仅活动时自动弹出", "掌舵 · Freefall Pilot")
+            except Exception:
+                pass
+
         def _on_toggle_follow_lume(icon: Any, _item: Any) -> None:
             if pilot_state is None:
                 return
@@ -506,7 +518,12 @@ def main(argv: list[str] | None = None) -> int:
                 _on_toggle_island,
                 checked=lambda _item: bool(pilot_state and pilot_state.island.enabled),
             ),
-            pystray.MenuItem("预览灵动岛动效 (9 秒演示)", _on_preview_island),
+            pystray.MenuItem(
+                "空闲常驻苹果迷你胶囊",
+                _on_toggle_idle_pill,
+                checked=lambda _item: bool(pilot_state and pilot_state.island.always_show_idle),
+            ),
+            pystray.MenuItem("预览灵动岛动效 (10 秒演示)", _on_preview_island),
             pystray.MenuItem(
                 "跟随 Lume 位置（检测到时生效）",
                 _on_toggle_follow_lume,

@@ -253,6 +253,7 @@ def register_orca_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             enabled=req.enabled,
             follow_lume=req.follow_lume,
             hide_when_captured=req.hide_when_captured,
+            always_show_idle=req.always_show_idle,
         )
         state.ledger.audit(actor=actor, action="island_config", target="desktop_island", risk="low", outcome="ok", source_ip=ip)
         return {"ok": True, "island": snap}

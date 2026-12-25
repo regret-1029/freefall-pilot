@@ -1,12 +1,17 @@
-"""100% original MIT obsidian liquid-glass Dynamic Island renderer (Pillow 2x SSAA + spring physics).
+"""100% original MIT Apple-grade Dynamic Island renderer (60fps spring morphing, dual-pill split & interactive cards).
 
 Produces premultiplied BGRA frames for native Windows `UpdateLayeredWindow` (`ULW_ALPHA`):
-- True per-pixel 8-bit alpha translucency (soft floating drop shadow + specular liquid-glass rim).
-- 2x supersampled anti-aliased pill geometry & per-AI glowing vector emblems.
-- Smooth second-order spring physics for organic expand / collapse morphing.
-- 60fps micro-animations: 7-bar reactive voice waveform, liquid shimmer progress bar,
-  orbital spinner arc, breathing approval/estop aura, and checkmark pulse.
-- Backdrop LRU cache so steady-state animation frames render in ~1-3ms.
+- Pure pitch-black Apple obsidian cutout monolith (`#030509` -> `#000000`) with whisper-thin specular bevel
+  and soft floating ambient drop shadow.
+- 4 seamless spring-morphed form factors:
+  1. Resting mini-pill (`146x34`) with crisp Pilot sailboat mark & live dot.
+  2. Compact active capsule (`268-336x44`) with glowing 2x-SSAA emblem, live timer / 7-bar Siri waveform.
+  3. Authentic Apple dual-activity split circular bubble (detaches cleanly to the right when phone live-view
+     or secondary alert runs concurrently, and merges smoothly on expand).
+  4. Expanded interactive Live Activity card (`396x146`, 30px squircle radius) with real clickable hover-reactive
+     Apple pill buttons (AI quick switcher, Approve/Reject, Open Console, Emergency Stop / Resume, Preview).
+- Returns exact window-local `ButtonHitRect` and `pill_bounds` so Win32 `WM_NCHITTEST` & `WM_LBUTTONUP`
+  deliver click-through shadow margins and zero-focus-stealing (`MA_NOACTIVATE`) interactions.
 """
 
 from __future__ import annotations
@@ -21,29 +26,55 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # Brand accent RGB palette aligned 1:1 with Android Theme.kt `agentVisual()`
 TOOL_ACCENTS: dict[str, tuple[int, int, int]] = {
-    "codex": (20, 148, 118),       # Mobile Codex emerald-teal (#147963 lifted for dark obsidian)
-    "gpt": (20, 148, 118),
-    "gemini": (66, 136, 239),      # Mobile Gemini / PilotWordmark sapphire blue (#1A73E8/#4288EF)
-    "antigravity": (118, 110, 235),# Mobile Antigravity indigo (#5851CD lifted)
-    "dsh": (76, 130, 236),         # Mobile DeepSeek ocean blue (#285DCD lifted)
+    "codex": (20, 168, 132),       # Codex emerald-teal
+    "gpt": (20, 168, 132),
+    "gemini": (66, 136, 239),      # Gemini / PilotWordmark sapphire blue
+    "antigravity": (118, 110, 235),# Antigravity indigo
+    "dsh": (76, 130, 236),         # DeepSeek ocean blue
     "deepseek": (76, 130, 236),
-    "doubao": (222, 92, 152),      # Mobile Doubao rose-magenta (#B63F77 lifted)
+    "doubao": (222, 92, 152),      # Doubao rose-magenta
     "豆包": (222, 92, 152),
-    "workbuddy": (218, 128, 54),   # Mobile WorkBuddy terracotta amber (#AA531B lifted)
-    "freefall": (34, 152, 212),    # Mobile Freefall ocean cyan (#0974A9 lifted)
+    "workbuddy": (218, 128, 54),   # WorkBuddy amber-terracotta
+    "freefall": (34, 152, 212),    # Freefall ocean cyan
 }
 
 PHASE_ACCENTS: dict[str, tuple[int, int, int]] = {
-    "listening": (56, 189, 248),
-    "switching": (96, 165, 250),
-    "running": (52, 211, 153),
+    "listening": (66, 136, 239),
+    "switching": (92, 158, 255),
+    "running": (20, 184, 144),
     "confirm": (245, 158, 11),
     "estop": (239, 68, 68),
     "failed": (239, 68, 68),
     "done": (16, 185, 129),
-    "ready": (56, 189, 248),
-    "idle": (100, 116, 139),
+    "ready": (66, 136, 239),
+    "idle": (66, 136, 239),
 }
+
+
+@dataclass(frozen=True)
+class ButtonHitRect:
+    """Clickable button rectangle in rendered image (window-local) coordinates."""
+
+    action: str
+    label: str
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+
+    def contains(self, x: int, y: int) -> bool:
+        return self.x1 <= x <= self.x2 and self.y1 <= y <= self.y2
+
+
+@dataclass(frozen=True)
+class RenderResult:
+    """Rendered RGBA frame together with exact hit-test geometry for non-activating Win32 clicks."""
+
+    image: Image.Image
+    pad: int
+    main_rect: tuple[int, int, int, int]       # (x1, y1, x2, y2) of main capsule in image coords
+    split_rect: tuple[int, int, int, int] | None  # (x1, y1, x2, y2) of optional detached split bubble
+    buttons: tuple[ButtonHitRect, ...]
 
 
 def resolve_accent_rgb(phase: str, tool_name: str = "") -> tuple[int, int, int]:
@@ -55,7 +86,7 @@ def resolve_accent_rgb(phase: str, tool_name: str = "") -> tuple[int, int, int]:
     for token, rgb in TOOL_ACCENTS.items():
         if token in key:
             return rgb
-    return PHASE_ACCENTS.get(p, (56, 189, 248))
+    return PHASE_ACCENTS.get(p, (66, 136, 239))
 
 
 def resolve_tool_kind(phase: str, tool_name: str = "") -> str:
@@ -71,6 +102,8 @@ def resolve_tool_kind(phase: str, tool_name: str = "") -> str:
         return "mic"
     if p == "done":
         return "check"
+    if p in ("idle", "ready"):
+        return "sail"
     key = (tool_name or "").strip().lower()
     if "gemini" in key:
         return "gemini"
@@ -87,18 +120,23 @@ def resolve_tool_kind(phase: str, tool_name: str = "") -> str:
     return "sail"
 
 
+def format_elapsed(seconds: float) -> str:
+    s = max(0, int(seconds))
+    m, sec = divmod(s, 60)
+    return f"{m}:{sec:02d}"
+
+
 @dataclass
 class SpringValue:
-    """Second-order damped spring for Apple/Lume-like smooth morphing with subtle overshoot."""
+    """Second-order damped spring matching iOS Dynamic Island organic elasticity."""
 
     value: float
     velocity: float = 0.0
-    stiffness: float = 260.0
+    stiffness: float = 290.0
     damping: float = 24.0
 
     def step(self, target: float, dt: float) -> float:
         clamped_dt = min(max(dt, 0.001), 0.05)
-        # Sub-step for unconditional stability on frame hiccups
         sub = 2
         h = clamped_dt / sub
         for _ in range(sub):
@@ -106,7 +144,7 @@ class SpringValue:
             accel = force - self.velocity * self.damping
             self.velocity += accel * h
             self.value += self.velocity * h
-        if abs(target - self.value) < 0.08 and abs(self.velocity) < 0.35:
+        if abs(target - self.value) < 0.06 and abs(self.velocity) < 0.30:
             self.value = target
             self.velocity = 0.0
         return self.value
@@ -128,11 +166,11 @@ def _find_font_path(bold: bool) -> str | None:
 
 
 class IslandRenderer:
-    """High-DPI obsidian liquid-glass capsule renderer with cached shadows & 2x SSAA emblems."""
+    """High-DPI Apple Dynamic Island obsidian monolith renderer with dual-pill & interactive cards."""
 
     def __init__(self) -> None:
         self._font_cache: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
-        self._backdrop_cache: OrderedDict[tuple[int, int, int, tuple[int, int, int]], Image.Image] = OrderedDict()
+        self._backdrop_cache: OrderedDict[tuple[int, int, int, int, tuple[int, int, int], int], Image.Image] = OrderedDict()
         self._bold_path = _find_font_path(True)
         self._reg_path = _find_font_path(False)
 
@@ -161,12 +199,31 @@ class IslandRenderer:
         title: str,
         subtitle: str,
         scale: float = 1.0,
+        expanded: bool = False,
+        quick_agents_count: int = 0,
     ) -> tuple[int, int]:
-        """Compute ideal physical pill (width, height) cleanly fitting text + badge + right widget."""
+        """Compute ideal physical pill (width, height) for resting, compact, or expanded Apple card."""
         s = max(0.85, min(2.5, float(scale)))
-        f_title = self._font(round(13.5 * s), bold=True)
-        f_sub = self._font(round(10.5 * s), bold=False)
+        if expanded:
+            w = round((404 if phase == "confirm" else 394) * s)
+            # Slightly taller when showing quick AI switcher row or rich alert
+            has_mid_row = (phase in ("idle", "ready", "done", "switching") and quick_agents_count > 0) or phase in (
+                "running",
+                "listening",
+                "confirm",
+                "estop",
+            )
+            h = round((148 if has_mid_row else 116) * s)
+            return (w + (w % 2)), (h + (h % 2))
 
+        if phase == "idle":
+            # Authentic Apple iPhone resting mini cutout capsule
+            w = round(144 * s)
+            h = round(34 * s)
+            return (w + (w % 2)), (h + (h % 2))
+
+        f_title = self._font(round(13.2 * s), bold=True)
+        f_sub = self._font(round(10.0 * s), bold=False)
         dummy = ImageDraw.Draw(Image.new("RGBA", (8, 8), (0, 0, 0, 0)))
         tb = dummy.textbbox((0, 0), title or "掌舵", font=f_title)
         tw = max(0, tb[2] - tb[0])
@@ -176,138 +233,129 @@ class IslandRenderer:
             sw = max(0, sb[2] - sb[0])
 
         text_w = max(tw, sw)
-        left_w = round(42 * s)
+        left_w = round(40 * s)
         right_extra = round(
             {
-                "listening": 58,
-                "confirm": 56,
+                "listening": 60,
+                "confirm": 64,
+                "running": 54,
                 "estop": 34,
-                "switching": 32,
-                "running": 28,
+                "switching": 30,
             }.get(phase, 22)
             * s
         )
         pad_x = round(18 * s)
-        pill_w = max(round(196 * s), min(round(440 * s), left_w + text_w + right_extra + pad_x))
-        base_h = 52 if subtitle else 42
+        pill_w = max(round(206 * s), min(round(376 * s), left_w + text_w + right_extra + pad_x))
+        base_h = 48 if subtitle else 40
         if phase == "confirm":
-            base_h = max(base_h, 54)
+            base_h = max(base_h, 50)
         pill_h = round(base_h * s)
-        # Snap to even integers so 2x supersampling and pill radii stay pixel-symmetric
         return (pill_w + (pill_w % 2)), (pill_h + (pill_h % 2))
 
-    def _get_glass_backdrop(
+    def _get_obsidian_backdrop(
         self,
         pill_w: int,
         pill_h: int,
+        radius: int,
         pad: int,
         accent: tuple[int, int, int],
+        split_px: int,
     ) -> Image.Image:
-        """Build (or fetch cached) 2x-supersampled obsidian liquid-glass capsule + soft ambient shadow."""
-        # Bucket width to multiples of 4px while morphing to maximize cache reuse
-        bw = max(40, (pill_w // 4) * 4)
-        bh = max(24, (pill_h // 2) * 2)
-        key = (bw, bh, pad, accent)
+        """Build (or fetch cached) pure Apple pitch-black obsidian monolith + optional detached circular bubble."""
+        bw = max(48, (pill_w // 4) * 4)
+        bh = max(26, (pill_h // 2) * 2)
+        br = max(10, min(bh // 2, (radius // 2) * 2))
+        sp_b = (split_px // 2) * 2
+        key = (bw, bh, br, pad, accent, sp_b)
         hit = self._backdrop_cache.get(key)
         if hit is not None:
             self._backdrop_cache.move_to_end(key)
             return hit
 
-        cw = bw + pad * 2
+        bubble_d = bh if sp_b > 4 else 0
+        extra_w = (sp_b + bubble_d) if bubble_d > 0 else 0
+        cw = bw + extra_w + pad * 2
         ch = bh + pad * 2
         ss = 2
         scw, sch = cw * ss, ch * ss
         spad = pad * ss
-        sbw, sbh = bw * ss, bh * ss
-        srad = sbh // 2
+        sbw, sbh, srad = bw * ss, bh * ss, br * ss
         ar, ag, ab = accent
 
-        # 1. Soft ambient floating drop shadow (offset downward slightly)
-        shadow_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(shadow_layer)
+        # 1. Deep soft floating shadow underneath main monolith (+ detached bubble if active)
+        shadow = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow)
+        dy_sh = max(4, pad // 4)
         sd.rounded_rectangle(
-            (pad, pad + max(3, pad // 5), pad + bw - 1, pad + bh + max(2, pad // 5) - 1),
-            radius=bh // 2,
-            fill=(2, 6, 16, 138),
+            (pad, pad + dy_sh, pad + bw - 1, pad + bh + dy_sh - 1),
+            radius=br,
+            fill=(0, 0, 0, 148),
         )
-        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(4.0, pad * 0.42)))
+        if bubble_d > 0:
+            bx = pad + bw + sp_b
+            sd.ellipse((bx, pad + dy_sh, bx + bubble_d - 1, pad + bubble_d + dy_sh - 1), fill=(0, 0, 0, 142))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(4.5, pad * 0.44)))
 
-        # Subtle colored aura under the left icon side
-        aura = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-        ad = ImageDraw.Draw(aura)
-        aura_r = int(bh * 0.52)
-        acx = pad + int(bh * 0.65)
-        acy = pad + bh // 2
-        ad.ellipse((acx - aura_r, acy - aura_r, acx + aura_r, acy + aura_r), fill=(ar, ag, ab, 46))
-        aura = aura.filter(ImageFilter.GaussianBlur(radius=max(5.0, pad * 0.55)))
-        shadow_layer = Image.alpha_composite(shadow_layer, aura)
-
-        # 2. High-res 2x SSAA obsidian liquid-glass body
+        # 2. High-res 2x SSAA pitch-black Apple monolith body (#030509 -> #000000)
         hi = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
         mask = Image.new("L", (scw, sch), 0)
         md = ImageDraw.Draw(mask)
-        md.rounded_rectangle(
-            (spad, spad, spad + sbw - 1, spad + sbh - 1),
-            radius=srad,
-            fill=255,
-        )
+        md.rounded_rectangle((spad, spad, spad + sbw - 1, spad + sbh - 1), radius=srad, fill=255)
+        if bubble_d > 0:
+            sbx = (pad + bw + sp_b) * ss
+            sbd = bubble_d * ss
+            md.ellipse((sbx, spad, sbx + sbd - 1, spad + sbd - 1), fill=255)
 
-        # Vertical obsidian gradient with slight cool tint + top glass sheen
         grad = Image.new("RGBA", (1, sbh), (0, 0, 0, 0))
         for y in range(sbh):
             t = y / max(1, sbh - 1)
-            # Obsidian deep navy-black: #0C1220 -> #070B14 -> #111A2B
-            r = int(13 + 6 * (1 - t) + ar * 0.045 * (1 - t))
-            g = int(17 + 7 * (1 - t) + ag * 0.045 * (1 - t))
-            b = int(28 + 10 * (1 - t) + ab * 0.055 * (1 - t))
-            alpha = int(242 - 12 * t)
-            # Top specular liquid-glass highlight sheen (top 34%)
-            if t < 0.34:
-                sheen = ((0.34 - t) / 0.34) ** 1.7
-                r = min(255, int(r + 36 * sheen))
-                g = min(255, int(g + 40 * sheen))
-                b = min(255, int(b + 50 * sheen))
+            # True Apple pitch-black cutout: #090C12 top sheen -> #020306 -> #05070C
+            r = int(4 + 5 * (1 - t))
+            g = int(5 + 6 * (1 - t))
+            b = int(8 + 8 * (1 - t))
+            alpha = 250
+            if t < 0.28:
+                sheen = ((0.28 - t) / 0.28) ** 1.9
+                r = min(255, int(r + 16 * sheen))
+                g = min(255, int(g + 18 * sheen))
+                b = min(255, int(b + 22 * sheen))
             grad.putpixel((0, y), (r, g, b, alpha))
-        grad_full = grad.resize((sbw, sbh), Image.Resampling.BILINEAR)
-        body_layer = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
-        body_layer.paste(grad_full, (spad, spad))
 
-        # Soft internal accent radial wash behind left badge (clipped inside pill)
+        body = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
+        body.paste(grad.resize((sbw + extra_w * ss, sbh), Image.Resampling.BILINEAR), (spad, spad))
+
+        # Subtle localized accent radial aura behind left emblem (clipped strictly inside black cutout)
         wash = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
         wd = ImageDraw.Draw(wash)
-        wr = int(sbh * 0.72)
-        wcx = spad + int(sbh * 0.56)
-        wcy = spad + sbh // 2
-        wd.ellipse((wcx - wr, wcy - wr, wcx + wr, wcy + wr), fill=(ar, ag, ab, 44))
-        wash = wash.filter(ImageFilter.GaussianBlur(radius=max(6.0, sbh * 0.24)))
-        body_layer = Image.alpha_composite(body_layer, wash)
+        wr = int(min(sbh, sbw) * 0.52)
+        wcx = spad + int(min(sbh, round(72 * ss)) * 0.56)
+        wcy = spad + min(sbh // 2, round(46 * ss))
+        wd.ellipse((wcx - wr, wcy - wr, wcx + wr, wcy + wr), fill=(ar, ag, ab, 32))
+        wash = wash.filter(ImageFilter.GaussianBlur(radius=max(6.0, wr * 0.45)))
+        body = Image.alpha_composite(body, wash)
 
-        hi.paste(body_layer, (0, 0), mask)
+        hi.paste(body, (0, 0), mask)
 
-        # Crisp 1px dual-tone glass rim (outer subtle white-tinted accent + inner dark bevel)
-        hd = ImageDraw.Draw(hi)
-        rim_r = min(255, int(ar * 0.45 + 145))
-        rim_g = min(255, int(ag * 0.45 + 150))
-        rim_b = min(255, int(ab * 0.45 + 165))
+        # Whisper-thin specular hairline bevel (pops crisply on BOTH pure white AND pure black wallpapers!)
+        rim_ov = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(rim_ov)
         hd.rounded_rectangle(
             (spad, spad, spad + sbw - 1, spad + sbh - 1),
             radius=srad,
-            outline=(rim_r, rim_g, rim_b, 92),
+            outline=(255, 255, 255, 38),
             width=2,
         )
-        # Top inner specular edge highlight
-        hd.rounded_rectangle(
-            (spad + 2, spad + 2, spad + sbw - 3, spad + sbh - 3),
-            radius=max(2, srad - 2),
-            outline=(255, 255, 255, 28),
-            width=1,
-        )
+        if bubble_d > 0:
+            sbx = (pad + bw + sp_b) * ss
+            sbd = bubble_d * ss
+            hd.ellipse((sbx, spad, sbx + sbd - 1, spad + sbd - 1), outline=(255, 255, 255, 42), width=2)
+        hi = Image.alpha_composite(hi, rim_ov)
 
         pill_img = hi.resize((cw, ch), Image.Resampling.LANCZOS)
-        composed = Image.alpha_composite(shadow_layer, pill_img)
+        composed = Image.alpha_composite(shadow, pill_img)
 
         self._backdrop_cache[key] = composed
-        while len(self._backdrop_cache) > 36:
+        while len(self._backdrop_cache) > 48:
             self._backdrop_cache.popitem(last=False)
         return composed
 
@@ -322,123 +370,125 @@ class IslandRenderer:
         accent: tuple[int, int, int],
         phase: str,
         t: float,
+        minimal_sail: bool = False,
     ) -> None:
-        """Draw crisp 2x-supersampled glowing circular badge + vector icon."""
+        """Draw crisp 2x-supersampled glowing circular badge + vector icon (matching mobile PilotWordmark)."""
         ss = 2
         box = (radius + 6) * 2
         hi = Image.new("RGBA", (box * ss, box * ss), (0, 0, 0, 0))
-        d = ImageDraw.Draw(hi, "RGBA")
+        d = ImageDraw.Draw(hi)
         hcx = hcy = (box * ss) // 2
         hr = radius * ss
         ar, ag, ab = accent
 
-        # Soft badge pill circle background
-        pulse = 0.5 + 0.5 * math.sin(t * 4.5)
-        bg_alpha = int(52 + 24 * pulse) if phase in ("listening", "confirm", "estop", "running") else 48
-        d.ellipse((hcx - hr, hcy - hr, hcx + hr, hcy + hr), fill=(ar, ag, ab, bg_alpha))
-        d.ellipse((hcx - hr, hcy - hr, hcx + hr, hcy + hr), outline=(ar, ag, ab, 175), width=2)
+        if not minimal_sail:
+            pulse = 0.5 + 0.5 * math.sin(t * 4.5)
+            bg_alpha = int(52 + 24 * pulse) if phase in ("listening", "confirm", "estop", "running") else 46
+            d.ellipse((hcx - hr, hcy - hr, hcx + hr, hcy + hr), fill=(ar, ag, ab, bg_alpha))
+            d.ellipse((hcx - hr, hcy - hr, hcx + hr, hcy + hr), outline=(ar, ag, ab, 185), width=2)
+            if phase == "running":
+                start_deg = (t * 240.0) % 360.0
+                d.arc(
+                    (hcx - hr - 2, hcy - hr - 2, hcx + hr + 2, hcy + hr + 2),
+                    start=start_deg,
+                    end=start_deg + 110.0,
+                    fill=(min(255, ar + 70), min(255, ag + 70), min(255, ab + 70), 245),
+                    width=3,
+                )
 
-        # Rotating orbital shimmer arc when running
-        if phase == "running":
-            start_deg = (t * 220.0) % 360.0
-            d.arc(
-                (hcx - hr - 2, hcy - hr - 2, hcx + hr + 2, hcy + hr + 2),
-                start=start_deg,
-                end=start_deg + 105.0,
-                fill=(min(255, ar + 60), min(255, ag + 60), min(255, ab + 60), 235),
-                width=3,
-            )
-
-        fg = (244, 248, 255, 248)
-        ic = hr * 0.52
+        fg = (248, 250, 255, 252)
+        ic = hr * (0.76 if minimal_sail else 0.54)
 
         if kind == "mic":
-            # Crisp microphone glyph
             mw = ic * 0.48
             mh = ic * 0.72
-            d.rounded_rectangle(
-                (hcx - mw, hcy - mh, hcx + mw, hcy + mh * 0.35),
-                radius=max(2, int(mw)),
-                fill=fg,
-            )
-            d.arc(
-                (hcx - ic * 0.72, hcy - ic * 0.25, hcx + ic * 0.72, hcy + ic * 0.78),
-                start=0,
-                end=180,
-                fill=fg,
-                width=max(2, int(hr * 0.14)),
-            )
+            d.rounded_rectangle((hcx - mw, hcy - mh, hcx + mw, hcy + mh * 0.35), radius=max(2, int(mw)), fill=fg)
+            d.arc((hcx - ic * 0.72, hcy - ic * 0.25, hcx + ic * 0.72, hcy + ic * 0.78), start=0, end=180, fill=fg, width=max(2, int(hr * 0.14)))
             d.line((hcx, hcy + ic * 0.75, hcx, hcy + ic * 1.05), fill=fg, width=max(2, int(hr * 0.14)))
         elif kind == "gemini":
-            # 4-point Gemini star
-            r_out = ic * 1.05
-            r_in = ic * 0.30
-            pts: list[tuple[float, float]] = []
-            for i in range(8):
-                ang = (i * math.pi / 4.0) - math.pi / 2.0
-                rad = r_out if i % 2 == 0 else r_in
-                pts.append((hcx + math.cos(ang) * rad, hcy + math.sin(ang) * rad))
+            r_out, r_in = ic * 1.06, ic * 0.30
+            pts = [
+                (
+                    hcx + math.cos(i * math.pi / 4.0 - math.pi / 2.0) * (r_out if i % 2 == 0 else r_in),
+                    hcy + math.sin(i * math.pi / 4.0 - math.pi / 2.0) * (r_out if i % 2 == 0 else r_in),
+                )
+                for i in range(8)
+            ]
             d.polygon(pts, fill=fg)
         elif kind == "codex":
-            # Terminal prompt `>_`
             w = max(2, int(hr * 0.16))
-            d.line(
-                [(hcx - ic * 0.7, hcy - ic * 0.5), (hcx - ic * 0.08, hcy), (hcx - ic * 0.7, hcy + ic * 0.5)],
-                fill=fg,
-                width=w,
-                joint="curve",
-            )
-            d.line([(hcx + ic * 0.08, hcy + ic * 0.5), (hcx + ic * 0.75, hcy + ic * 0.5)], fill=fg, width=w)
+            d.line([(hcx - ic * 0.7, hcy - ic * 0.48), (hcx - ic * 0.08, hcy), (hcx - ic * 0.7, hcy + ic * 0.48)], fill=fg, width=w, joint="curve")
+            d.line([(hcx + ic * 0.08, hcy + ic * 0.48), (hcx + ic * 0.74, hcy + ic * 0.48)], fill=fg, width=w)
         elif kind == "estop":
-            # Solid stop square
-            s = ic * 0.68
+            s = ic * 0.66
             d.rounded_rectangle((hcx - s, hcy - s, hcx + s, hcy + s), radius=max(2, int(s * 0.25)), fill=fg)
         elif kind == "failed":
-            # Crisp X
-            s = ic * 0.65
+            s = ic * 0.62
             w = max(2, int(hr * 0.18))
             d.line((hcx - s, hcy - s, hcx + s, hcy + s), fill=fg, width=w)
             d.line((hcx + s, hcy - s, hcx - s, hcy + s), fill=fg, width=w)
         elif kind == "confirm":
-            # Bold exclamation mark
-            w = max(3, int(hr * 0.2))
-            d.line((hcx, hcy - ic * 0.78, hcx, hcy + ic * 0.18), fill=fg, width=w)
+            w = max(3, int(hr * 0.20))
+            d.line((hcx, hcy - ic * 0.76, hcx, hcy + ic * 0.16), fill=fg, width=w)
             dot_r = max(2, int(hr * 0.14))
-            d.ellipse((hcx - dot_r, hcy + ic * 0.55 - dot_r, hcx + dot_r, hcy + ic * 0.55 + dot_r), fill=fg)
+            d.ellipse((hcx - dot_r, hcy + ic * 0.56 - dot_r, hcx + dot_r, hcy + ic * 0.56 + dot_r), fill=fg)
         elif kind == "check":
             w = max(2, int(hr * 0.18))
-            d.line(
-                [(hcx - ic * 0.65, hcy + ic * 0.05), (hcx - ic * 0.15, hcy + ic * 0.55), (hcx + ic * 0.72, hcy - ic * 0.52)],
-                fill=fg,
-                width=w,
-                joint="curve",
-            )
+            d.line([(hcx - ic * 0.64, hcy + ic * 0.06), (hcx - ic * 0.14, hcy + ic * 0.56), (hcx + ic * 0.72, hcy - ic * 0.50)], fill=fg, width=w, joint="curve")
         elif kind == "orbit":
             d.ellipse((hcx - ic * 0.85, hcy - ic * 0.42, hcx + ic * 0.85, hcy + ic * 0.42), outline=fg, width=max(2, int(hr * 0.12)))
             dr = max(2, int(ic * 0.34))
             d.ellipse((hcx - dr, hcy - dr, hcx + dr, hcy + dr), fill=fg)
         else:
-            # Pilot crisp sailboat emblem
-            d.polygon(
-                [
-                    (hcx + ic * 0.05, hcy - ic * 0.9),
-                    (hcx + ic * 0.05, hcy + ic * 0.42),
-                    (hcx - ic * 0.78, hcy + ic * 0.42),
-                ],
-                fill=fg,
-            )
-            d.polygon(
-                [
-                    (hcx + ic * 0.22, hcy - ic * 0.45),
-                    (hcx + ic * 0.82, hcy + ic * 0.42),
-                    (hcx + ic * 0.22, hcy + ic * 0.42),
-                ],
-                fill=(min(255, ar + 90), min(255, ag + 90), min(255, ab + 90), 255),
-            )
-            d.line((hcx - ic * 0.78, hcy + ic * 0.68, hcx + ic * 0.82, hcy + ic * 0.68), fill=fg, width=max(2, int(hr * 0.14)))
+            # PilotWordmark maritime sailboat (crisp white main sail + #4288EF sapphire jib sail!)
+            d.polygon([(hcx + ic * 0.08, hcy - ic * 0.92), (hcx + ic * 0.02, hcy + ic * 0.44), (hcx - ic * 0.86, hcy + ic * 0.44), (hcx - ic * 0.38, hcy - ic * 0.18)], fill=fg)
+            d.polygon([(hcx + ic * 0.22, hcy - ic * 0.56), (hcx + ic * 0.86, hcy + ic * 0.44), (hcx + ic * 0.16, hcy + ic * 0.42)], fill=(92, 158, 255, 255))
+            d.polygon([(hcx - ic * 0.86, hcy + ic * 0.62), (hcx + ic * 0.88, hcy + ic * 0.58), (hcx + ic * 0.56, hcy + ic * 0.88), (hcx - ic * 0.54, hcy + ic * 0.88)], fill=fg)
 
         badge_img = hi.resize((box, box), Image.Resampling.LANCZOS)
         canvas.alpha_composite(badge_img, (cx - box // 2, cy - box // 2))
+
+    def _fit_text(self, d: ImageDraw.ImageDraw, txt: str, font: Any, max_w: int) -> str:
+        if not txt or max_w <= 12:
+            return ""
+        b = d.textbbox((0, 0), txt, font=font)
+        if (b[2] - b[0]) <= max_w:
+            return txt
+        out = txt
+        while len(out) > 1:
+            out = out[:-1]
+            b2 = d.textbbox((0, 0), out + "…", font=font)
+            if (b2[2] - b2[0]) <= max_w:
+                return out + "…"
+        return ""
+
+    def _draw_waveform(
+        self,
+        d: ImageDraw.ImageDraw,
+        *,
+        x: int,
+        cy: int,
+        bars: int,
+        bar_w: int,
+        gap: int,
+        max_h: int,
+        t: float,
+        scale: float,
+    ) -> int:
+        total_w = bars * bar_w + (bars - 1) * gap
+        mid = (bars - 1) / 2.0
+        for i in range(bars):
+            dist = abs(i - mid) / max(1.0, mid)
+            env = 1.0 - 0.55 * (dist ** 1.4)
+            wave = 0.24 + 0.76 * (0.5 + 0.5 * math.sin(t * 9.8 + i * 0.88 + math.sin(t * 3.2 + i * 0.6)))
+            h = max(round(4 * scale), int(max_h * env * wave))
+            bx = x + i * (bar_w + gap)
+            frac = i / max(1, bars - 1)
+            cr = int(92 + (111 - 92) * frac)
+            cg = int(158 + (222 - 158) * frac)
+            cb = int(255 + (192 - 255) * frac)
+            d.rounded_rectangle((bx, cy - h // 2, bx + bar_w, cy + h // 2), radius=max(1, bar_w // 2), fill=(cr, cg, cb, 245))
+        return total_w
 
     def render_frame(
         self,
@@ -452,172 +502,353 @@ class IslandRenderer:
         scale: float,
         t: float,
         alpha_factor: float = 1.0,
-    ) -> tuple[Image.Image, int]:
-        """Render one complete RGBA frame (capsule + soft shadow + animations) and return (image, pad)."""
+        expand_ratio: float = 0.0,
+        split_ratio: float = 0.0,
+        secondary_kind: str = "",        # "" | "stream" | "confirm"
+        elapsed_s: float = 0.0,
+        confirm_countdown_s: int = 0,
+        device_name: str = "Windows-PC",
+        available_ai_count: int = 0,
+        streaming_active: bool = False,
+        quick_agents: list[tuple[str, str, bool]] | None = None,  # [(id, short_name, is_selected)]
+        hovered_action: str | None = None,
+    ) -> RenderResult:
+        """Render one complete Apple Dynamic Island RGBA frame + interactive hit rects."""
         s = max(0.85, min(2.5, float(scale)))
-        pad = max(12, round(18 * s))
-        bw = max(48, (int(round(pill_w)) // 4) * 4)
+        pad = max(14, round(18 * s))
+        bw = max(56, (int(round(pill_w)) // 4) * 4)
         bh = max(28, (int(round(pill_h)) // 2) * 2)
+        exp = max(0.0, min(1.0, float(expand_ratio)))
+        spl = max(0.0, min(1.0, float(split_ratio))) if exp < 0.25 else 0.0
         accent = resolve_accent_rgb(phase, tool_name)
         ar, ag, ab = accent
 
-        base = self._get_glass_backdrop(bw, bh, pad, accent).copy()
-        # Draw translucent dynamic elements onto an overlay layer and Porter-Duff composite so
-        # semi-transparent strokes/tracks never punch alpha holes into the obsidian glass body.
+        # Dynamic corner radius: full pill when compact -> Apple 30px continuous squircle when expanded
+        target_rad = int(round((bh / 2.0) * (1.0 - exp) + min(bh / 2.0, 30.0 * s) * exp))
+        split_gap = int(round(9.0 * s * spl)) if (spl > 0.08 and secondary_kind) else 0
+
+        base = self._get_obsidian_backdrop(bw, bh, target_rad, pad, accent, split_gap).copy()
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(overlay)
+        buttons: list[ButtonHitRect] = []
 
-        # 1. Breathing perimeter rim pulse for urgent / active phases
+        main_rect = (pad, pad, pad + bw, pad + bh)
+        split_rect: tuple[int, int, int, int] | None = None
+
+        # Optional authentic Apple detached secondary circular bubble
+        if split_gap > 4 and secondary_kind:
+            bx1 = pad + bw + split_gap
+            by1 = pad
+            bx2 = bx1 + bh
+            by2 = pad + bh
+            split_rect = (bx1, by1, bx2, by2)
+            bcx = (bx1 + bx2) // 2
+            bcy = (by1 + by2) // 2
+            pulse = 0.5 + 0.5 * math.sin(t * 5.2)
+            if secondary_kind == "confirm":
+                d.ellipse((bx1 + 3, by1 + 3, bx2 - 3, by2 - 3), outline=(245, 158, 11, int(130 + 110 * pulse)), width=max(2, round(1.8 * s)))
+                f_ex = self._font(round(14 * s), bold=True)
+                tb = d.textbbox((0, 0), "!", font=f_ex)
+                d.text((bcx - (tb[2] - tb[0]) // 2 - tb[0], bcy - (tb[3] - tb[1]) // 2 - tb[1]), "!", font=f_ex, fill=(251, 191, 36, 255))
+            else:
+                # Live mobile screen-view green radar dot
+                r_ring = max(6, round(8.5 * s))
+                r_core = max(3, round(4.0 * s))
+                d.ellipse((bcx - r_ring, bcy - r_ring, bcx + r_ring, bcy + r_ring), fill=(16, 185, 129, int(45 + 35 * pulse)), outline=(52, 211, 153, 185), width=max(1, round(1.3 * s)))
+                d.ellipse((bcx - r_core, bcy - r_core, bcx + r_core, bcy + r_core), fill=(111, 222, 192, 255))
+
+        # Breathing rim highlight on active urgent states
         if phase in ("confirm", "estop", "listening"):
             pulse = 0.5 + 0.5 * math.sin(t * (6.2 if phase == "estop" else 4.2))
-            glow_a = int(65 + 115 * pulse)
             d.rounded_rectangle(
                 (pad, pad, pad + bw - 1, pad + bh - 1),
-                radius=bh // 2,
-                outline=(ar, ag, ab, glow_a),
-                width=max(1, round(1.5 * s)),
+                radius=target_rad,
+                outline=(ar, ag, ab, int(72 + 125 * pulse)),
+                width=max(1, round(1.6 * s)),
             )
 
-        # 2. Bottom interior liquid-light shimmer progress bar when running
-        if phase == "running" and bw > 80:
-            bar_margin = max(14, bh // 2)
-            bar_y = pad + bh - max(3, round(3.2 * s))
-            bar_h = max(2, round(2.2 * s))
-            track_l = pad + bar_margin
-            track_r = pad + bw - bar_margin
-            track_w = max(20, track_r - track_l)
-            d.rounded_rectangle((track_l, bar_y, track_r, bar_y + bar_h), radius=bar_h, fill=(255, 255, 255, 26))
-            seg_w = max(24, int(track_w * 0.34))
-            # Smooth ping-pong cosine glide
-            u = 0.5 - 0.5 * math.cos(t * 2.8)
-            sx = track_l + int((track_w - seg_w) * u)
-            d.rounded_rectangle(
-                (sx, bar_y, sx + seg_w, bar_y + bar_h),
-                radius=bar_h,
-                fill=(min(255, ar + 45), min(255, ag + 45), min(255, ab + 45), 225),
-            )
+        # ---- EXPANDED INTERACTIVE APPLE LIVE ACTIVITY CARD ----
+        if exp >= 0.45 and bh >= round(96 * s):
+            inner_a = int(255 * min(1.0, (exp - 0.45) / 0.40))
+            lx = pad + round(18 * s)
+            rx = pad + bw - round(18 * s)
+            top_y = pad + round(15 * s)
 
-        # 3. Left glowing AI / phase vector badge
-        badge_r = max(10, min(round(13.5 * s), (bh - round(12 * s)) // 2))
-        badge_cx = pad + round(10 * s) + badge_r
-        badge_cy = pad + bh // 2
-        if bw >= round(80 * s):
+            # 1. Header: large glowing AI/Sailboat emblem + Title + Subtitle + Right live status
+            badge_r = round(18.5 * s)
             self._draw_emblem(
                 base,
-                cx=badge_cx,
-                cy=badge_cy,
+                cx=lx + badge_r,
+                cy=top_y + badge_r,
                 radius=badge_r,
                 kind=resolve_tool_kind(phase, tool_name),
                 accent=accent,
                 phase=phase,
                 t=t,
+                minimal_sail=(phase == "idle"),
             )
 
-        # 4. Right live micro-widget (voice waveform / chevron / approval tag / pulsing status dot)
-        right_reserved = round(14 * s)
-        if phase == "listening" and bw >= round(150 * s):
-            bars = 7
-            bar_w = max(2, round(2.6 * s))
-            gap = max(2, round(3.0 * s))
-            total_w = bars * bar_w + (bars - 1) * gap
-            start_x = pad + bw - round(16 * s) - total_w
-            cy = pad + bh // 2
-            max_bh = max(8, int(bh * 0.46))
-            for i in range(bars):
-                # Organic harmonic wave envelope (taller in center, fluid motion)
-                env = 1.0 - abs(i - 3.0) * 0.16
-                wave = 0.28 + 0.72 * (0.5 + 0.5 * math.sin(t * 9.5 + i * 0.92 + math.sin(t * 3.1 + i)))
-                h = max(round(4 * s), int(max_bh * env * wave))
-                bx = start_x + i * (bar_w + gap)
-                # Gradient cyan -> emerald across bars
-                frac = i / max(1, bars - 1)
-                cr = int(56 + (52 - 56) * frac)
-                cg = int(189 + (211 - 189) * frac)
-                cb = int(248 + (153 - 248) * frac)
-                d.rounded_rectangle(
-                    (bx, cy - h // 2, bx + bar_w, cy + h // 2),
-                    radius=max(1, bar_w // 2),
-                    fill=(cr, cg, cb, 240),
+            f_hdr = self._font(round(14.5 * s), bold=True)
+            f_sub = self._font(round(11.0 * s), bold=False)
+            f_pill = self._font(round(10.5 * s), bold=True)
+
+            # Right header status pill (elapsed timer / countdown / live view)
+            right_tag = ""
+            right_col = (ar, ag, ab)
+            if phase == "running":
+                right_tag = format_elapsed(elapsed_s)
+            elif phase == "confirm" and confirm_countdown_s > 0:
+                right_tag = f"{confirm_countdown_s}s"
+                right_col = (245, 158, 11)
+            elif streaming_active:
+                right_tag = "看屏中"
+                right_col = (52, 211, 153)
+            elif phase == "idle":
+                right_tag = "在线"
+                right_col = (52, 211, 153)
+
+            right_w = 0
+            if right_tag:
+                tb = d.textbbox((0, 0), right_tag, font=f_pill)
+                tw_r, th_r = tb[2] - tb[0], tb[3] - tb[1]
+                pw_r = tw_r + round(16 * s)
+                ph_r = th_r + round(10 * s)
+                px_r = rx - pw_r
+                py_r = top_y + round(5 * s)
+                d.rounded_rectangle((px_r, py_r, px_r + pw_r, py_r + ph_r), radius=ph_r // 2, fill=(right_col[0], right_col[1], right_col[2], int(46 * inner_a / 255)))
+                d.text((px_r + (pw_r - tw_r) // 2 - tb[0], py_r + (ph_r - th_r) // 2 - tb[1]), right_tag, font=f_pill, fill=(min(255, right_col[0] + 75), min(255, right_col[1] + 75), min(255, right_col[2] + 75), inner_a))
+                right_w = pw_r + round(10 * s)
+
+            tx = lx + badge_r * 2 + round(12 * s)
+            max_tw = max(40, rx - right_w - tx)
+            hdr_title = title if phase != "idle" else f"掌舵 · {device_name}"
+            hdr_sub = subtitle if subtitle else (
+                f"{available_ai_count} 个本机 AI 就绪 · 悬停切换或一键控屏" if phase == "idle" else "手机端实时同步中"
+            )
+            t1 = self._fit_text(d, hdr_title, f_hdr, max_tw)
+            t2 = self._fit_text(d, hdr_sub, f_sub, max_tw)
+            tb1 = d.textbbox((0, 0), t1 or " ", font=f_hdr)
+            d.text((tx, top_y + round(2 * s) - tb1[1]), t1, font=f_hdr, fill=(248, 250, 252, inner_a))
+            if t2:
+                tb2 = d.textbbox((0, 0), t2, font=f_sub)
+                d.text((tx, top_y + round(22 * s) - tb2[1]), t2, font=f_sub, fill=(156, 172, 196, int(inner_a * 0.92)))
+
+            # 2. Middle interactive/animated band
+            mid_y = top_y + badge_r * 2 + round(11 * s)
+            if phase == "listening":
+                bar_w = max(3, round(3.4 * s))
+                gap = max(3, round(5.0 * s))
+                bars = 17
+                wf_w = bars * bar_w + (bars - 1) * gap
+                self._draw_waveform(d, x=pad + (bw - wf_w) // 2, cy=mid_y + round(13 * s), bars=bars, bar_w=bar_w, gap=gap, max_h=round(24 * s), t=t, scale=s)
+            elif phase == "running":
+                bar_h = max(4, round(5.0 * s))
+                by = mid_y + round(10 * s)
+                d.rounded_rectangle((lx, by, rx, by + bar_h), radius=bar_h, fill=(255, 255, 255, int(30 * inner_a / 255)))
+                seg_w = max(48, int((rx - lx) * 0.34))
+                u = 0.5 - 0.5 * math.cos(t * 2.9)
+                sx = lx + int(((rx - lx) - seg_w) * u)
+                d.rounded_rectangle((sx, by, sx + seg_w, by + bar_h), radius=bar_h, fill=(min(255, ar + 45), min(255, ag + 45), min(255, ab + 45), inner_a))
+            elif phase in ("idle", "ready", "done", "switching") and quick_agents:
+                # Clickable AI quick-switch pills row!
+                agents_show = quick_agents[:4]
+                gap_p = round(7 * s)
+                pill_h_q = round(26 * s)
+                each_w = max(round(58 * s), ((rx - lx) - gap_p * (len(agents_show) - 1)) // len(agents_show))
+                f_q = self._font(round(11.0 * s), bold=True)
+                qx = lx
+                for aid, aname, is_sel in agents_show:
+                    act_id = f"select_agent:{aid}"
+                    is_hov = hovered_action == act_id
+                    if is_sel:
+                        bg_c = (66, 136, 239, int((235 if is_hov else 210) * inner_a / 255))
+                        fg_c = (255, 255, 255, inner_a)
+                    else:
+                        bg_c = (255, 255, 255, int((44 if is_hov else 22) * inner_a / 255))
+                        fg_c = (226, 232, 240, inner_a)
+                    d.rounded_rectangle((qx, mid_y, qx + each_w, mid_y + pill_h_q), radius=pill_h_q // 2, fill=bg_c)
+                    lbl = self._fit_text(d, aname, f_q, each_w - round(12 * s))
+                    lb = d.textbbox((0, 0), lbl or " ", font=f_q)
+                    d.text((qx + (each_w - (lb[2] - lb[0])) // 2 - lb[0], mid_y + (pill_h_q - (lb[3] - lb[1])) // 2 - lb[1]), lbl, font=f_q, fill=fg_c)
+                    buttons.append(ButtonHitRect(act_id, aname, qx, mid_y, qx + each_w, mid_y + pill_h_q))
+                    qx += each_w + gap_p
+            elif phase == "confirm":
+                f_hint = self._font(round(11.5 * s), bold=False)
+                msg = "点击下方绿色批准或红色拒绝（设 PIN 需在手机核对）"
+                d.text((lx, mid_y + round(4 * s)), self._fit_text(d, msg, f_hint, rx - lx), font=f_hint, fill=(252, 211, 77, int(inner_a * 0.9)))
+            elif phase == "estop":
+                f_hint = self._font(round(11.5 * s), bold=False)
+                msg = "已拦截远程键鼠与 AI 派发 · 核实后点击下方恢复控制"
+                d.text((lx, mid_y + round(4 * s)), self._fit_text(d, msg, f_hint, rx - lx), font=f_hint, fill=(252, 165, 165, int(inner_a * 0.92)))
+
+            # 3. Bottom interactive Apple action buttons row
+            btn_h = round(34 * s)
+            btn_y = pad + bh - round(14 * s) - btn_h
+            gap_b = round(9 * s)
+            f_btn = self._font(round(12.2 * s), bold=True)
+
+            if phase == "confirm":
+                specs = [
+                    ("approve_confirm", "批准执行", (16, 185, 129), (255, 255, 255), 1.05),
+                    ("reject_confirm", "拒绝操作", (239, 68, 68), (255, 255, 255), 1.0),
+                    ("open_desktop", "主界面", (58, 68, 86), (241, 245, 249), 0.85),
+                ]
+            elif phase == "estop":
+                specs = [
+                    ("resume", "恢复控制", (16, 185, 129), (255, 255, 255), 1.2),
+                    ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.0),
+                ]
+            elif phase in ("running", "listening"):
+                specs = [
+                    ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.15),
+                    ("estop", "■ 立即急停", (220, 48, 59), (255, 255, 255), 1.0),
+                ]
+            else:
+                specs = [
+                    ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.15),
+                    ("preview", "演示动效", (42, 62, 96), (186, 218, 255), 0.95),
+                    ("estop", "■ 急停", (188, 48, 59), (255, 232, 234), 0.85),
+                ]
+
+            total_w_btns = rx - lx - gap_b * (len(specs) - 1)
+            weight_sum = sum(sp[4] for sp in specs)
+            bx = lx
+            for act_id, lbl, bg_rgb, fg_rgb, weight in specs:
+                w_this = int(round(total_w_btns * (weight / weight_sum)))
+                is_hov = hovered_action == act_id
+                lift = 28 if is_hov else 0
+                fill_c = (
+                    min(255, bg_rgb[0] + lift),
+                    min(255, bg_rgb[1] + lift),
+                    min(255, bg_rgb[2] + lift),
+                    int((242 if is_hov else 218) * inner_a / 255),
                 )
-            right_reserved = total_w + round(24 * s)
-        elif phase == "confirm" and bw >= round(180 * s):
-            f_tag = self._font(round(10.0 * s), bold=True)
-            tag_txt = "待批准"
-            tb = d.textbbox((0, 0), tag_txt, font=f_tag)
-            tw, th = tb[2] - tb[0], tb[3] - tb[1]
-            pw_tag = tw + round(14 * s)
-            ph_tag = th + round(8 * s)
-            tx = pad + bw - round(12 * s) - pw_tag
-            ty = pad + (bh - ph_tag) // 2
-            d.rounded_rectangle((tx, ty, tx + pw_tag, ty + ph_tag), radius=ph_tag // 2, fill=(ar, ag, ab, 232))
-            d.text((tx + (pw_tag - tw) // 2 - tb[0], ty + (ph_tag - th) // 2 - tb[1]), tag_txt, font=f_tag, fill=(15, 23, 42, 255))
-            right_reserved = pw_tag + round(20 * s)
-        elif phase == "switching" and bw >= round(140 * s):
-            f_arr = self._font(round(13.0 * s), bold=True)
-            shift = int(round(3.0 * s * math.sin(t * 8.0)))
-            ax = pad + bw - round(22 * s) + shift
-            ay = pad + bh // 2 - round(9 * s)
-            d.text((ax, ay), "»", font=f_arr, fill=(ar, ag, ab, 220))
-            right_reserved = round(28 * s)
-        elif bw >= round(120 * s):
-            # Subtle breathing status indicator dot on right edge
-            pulse = 0.55 + 0.45 * math.sin(t * 3.8)
-            dot_r = max(3, round(3.2 * s))
-            dx = pad + bw - round(16 * s)
-            dy = pad + bh // 2
-            d.ellipse((dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r), fill=(ar, ag, ab, int(240 * pulse)))
-            right_reserved = round(24 * s)
+                d.rounded_rectangle((bx, btn_y, bx + w_this, btn_y + btn_h), radius=btn_h // 2, fill=fill_c)
+                lb = d.textbbox((0, 0), lbl, font=f_btn)
+                d.text(
+                    (bx + (w_this - (lb[2] - lb[0])) // 2 - lb[0], btn_y + (btn_h - (lb[3] - lb[1])) // 2 - lb[1]),
+                    lbl,
+                    font=f_btn,
+                    fill=(fg_rgb[0], fg_rgb[1], fg_rgb[2], inner_a),
+                )
+                buttons.append(ButtonHitRect(act_id, lbl, bx, btn_y, bx + w_this, btn_y + btn_h))
+                bx += w_this + gap_b
 
-        # 5. Crisp HiDPI title & subtitle (auto-clipped cleanly inside available text slot)
-        text_left = badge_cx + badge_r + round(10 * s)
-        text_max_w = (pad + bw - right_reserved) - text_left
-        if text_max_w >= round(36 * s):
-            f_title = self._font(round(13.2 * s), bold=True)
-            f_sub = self._font(round(10.2 * s), bold=False)
+        # ---- COMPACT / RESTING APPLE PILL ----
+        elif exp < 0.55:
+            comp_a = int(255 * max(0.0, 1.0 - exp / 0.48))
+            if phase == "idle":
+                # Sleek Apple resting cutout: crisp sailboat mark + "掌舵" + live emerald dot
+                em_r = max(9, round(10.5 * s))
+                em_cx = pad + round(12 * s) + em_r
+                em_cy = pad + bh // 2
+                self._draw_emblem(base, cx=em_cx, cy=em_cy, radius=em_r, kind="sail", accent=accent, phase="idle", t=t, minimal_sail=True)
+                f_idle = self._font(round(12.2 * s), bold=True)
+                tb = d.textbbox((0, 0), "掌舵", font=f_idle)
+                tx = em_cx + em_r + round(7 * s)
+                ty = pad + (bh - (tb[3] - tb[1])) // 2 - tb[1]
+                d.text((tx, ty), "掌舵", font=f_idle, fill=(241, 245, 249, int(comp_a * 0.94)))
+                pulse = 0.65 + 0.35 * math.sin(t * 2.6)
+                dr = max(3, round(3.4 * s))
+                dx = pad + bw - round(15 * s)
+                dy = pad + bh // 2
+                dot_rgb = (111, 222, 192) if streaming_active else (52, 211, 153)
+                d.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=(dot_rgb[0], dot_rgb[1], dot_rgb[2], int(comp_a * pulse)))
+            else:
+                # Active compact pill
+                if phase == "running" and bw > 80:
+                    bar_margin = max(16, bh // 2)
+                    bar_y = pad + bh - max(3, round(3.2 * s))
+                    bar_h = max(2, round(2.2 * s))
+                    track_l, track_r = pad + bar_margin, pad + bw - bar_margin
+                    track_w = max(20, track_r - track_l)
+                    d.rounded_rectangle((track_l, bar_y, track_r, bar_y + bar_h), radius=bar_h, fill=(255, 255, 255, int(28 * comp_a / 255)))
+                    seg_w = max(24, int(track_w * 0.34))
+                    u = 0.5 - 0.5 * math.cos(t * 2.8)
+                    sx = track_l + int((track_w - seg_w) * u)
+                    d.rounded_rectangle((sx, bar_y, sx + seg_w, bar_y + bar_h), radius=bar_h, fill=(min(255, ar + 50), min(255, ag + 50), min(255, ab + 50), comp_a))
 
-            def _fit(txt: str, font: Any) -> str:
-                if not txt:
-                    return ""
-                bbox = d.textbbox((0, 0), txt, font=font)
-                if (bbox[2] - bbox[0]) <= text_max_w:
-                    return txt
-                out = txt
-                while len(out) > 1:
-                    out = out[:-1]
-                    b2 = d.textbbox((0, 0), out + "…", font=font)
-                    if (b2[2] - b2[0]) <= text_max_w:
-                        return out + "…"
-                return ""
+                badge_r = max(10, min(round(13.0 * s), (bh - round(10 * s)) // 2))
+                badge_cx = pad + round(10 * s) + badge_r
+                badge_cy = pad + bh // 2
+                if bw >= round(80 * s):
+                    self._draw_emblem(base, cx=badge_cx, cy=badge_cy, radius=badge_r, kind=resolve_tool_kind(phase, tool_name), accent=accent, phase=phase, t=t)
 
-            t_str = _fit(title, f_title)
-            s_str = _fit(subtitle, f_sub) if bh >= round(44 * s) else ""
+                right_reserved = round(14 * s)
+                if phase == "listening" and bw >= round(150 * s):
+                    bars = 7
+                    bar_w = max(2, round(2.6 * s))
+                    gap = max(2, round(3.0 * s))
+                    wf_w = bars * bar_w + (bars - 1) * gap
+                    self._draw_waveform(d, x=pad + bw - round(16 * s) - wf_w, cy=pad + bh // 2, bars=bars, bar_w=bar_w, gap=gap, max_h=max(10, int(bh * 0.48)), t=t, scale=s)
+                    right_reserved = wf_w + round(24 * s)
+                elif phase == "running" and bw >= round(160 * s):
+                    f_tm = self._font(round(11.5 * s), bold=True)
+                    tm_txt = format_elapsed(elapsed_s)
+                    tb = d.textbbox((0, 0), tm_txt, font=f_tm)
+                    tw_t, th_t = tb[2] - tb[0], tb[3] - tb[1]
+                    tx_t = pad + bw - round(15 * s) - tw_t
+                    ty_t = pad + (bh - th_t) // 2 - tb[1]
+                    d.text((tx_t, ty_t), tm_txt, font=f_tm, fill=(min(255, ar + 65), min(255, ag + 65), min(255, ab + 65), comp_a))
+                    right_reserved = tw_t + round(24 * s)
+                elif phase == "confirm" and bw >= round(180 * s):
+                    f_tag = self._font(round(10.0 * s), bold=True)
+                    tag_txt = f"{confirm_countdown_s}s" if confirm_countdown_s > 0 else "待批准"
+                    tb = d.textbbox((0, 0), tag_txt, font=f_tag)
+                    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+                    pw_tag, ph_tag = tw + round(14 * s), th + round(8 * s)
+                    tx_tag = pad + bw - round(12 * s) - pw_tag
+                    ty_tag = pad + (bh - ph_tag) // 2
+                    d.rounded_rectangle((tx_tag, ty_tag, tx_tag + pw_tag, ty_tag + ph_tag), radius=ph_tag // 2, fill=(ar, ag, ab, int(235 * comp_a / 255)))
+                    d.text((tx_tag + (pw_tag - tw) // 2 - tb[0], ty_tag + (ph_tag - th) // 2 - tb[1]), tag_txt, font=f_tag, fill=(15, 23, 42, comp_a))
+                    right_reserved = pw_tag + round(20 * s)
+                elif phase == "switching" and bw >= round(140 * s):
+                    f_arr = self._font(round(13.0 * s), bold=True)
+                    shift = int(round(3.0 * s * math.sin(t * 8.0)))
+                    d.text((pad + bw - round(22 * s) + shift, pad + bh // 2 - round(9 * s)), "»", font=f_arr, fill=(ar, ag, ab, comp_a))
+                    right_reserved = round(28 * s)
+                elif bw >= round(120 * s):
+                    pulse = 0.55 + 0.45 * math.sin(t * 3.8)
+                    dot_r = max(3, round(3.2 * s))
+                    dx, dy = pad + bw - round(16 * s), pad + bh // 2
+                    d.ellipse((dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r), fill=(ar, ag, ab, int(comp_a * pulse)))
+                    right_reserved = round(24 * s)
 
-            if t_str and s_str:
-                tb = d.textbbox((0, 0), t_str, font=f_title)
-                sb = d.textbbox((0, 0), s_str, font=f_sub)
-                th = tb[3] - tb[1]
-                sh = sb[3] - sb[1]
-                gap_y = max(2, round(2.5 * s))
-                top_y = pad + (bh - (th + sh + gap_y)) // 2 - tb[1] - (round(1.5 * s) if phase == "running" else 0)
-                d.text((text_left, top_y), t_str, font=f_title, fill=(248, 250, 252, 252))
-                sub_y = top_y + tb[1] + th + gap_y - sb[1]
-                d.text((text_left, sub_y), s_str, font=f_sub, fill=(168, 184, 206, 224))
-            elif t_str:
-                tb = d.textbbox((0, 0), t_str, font=f_title)
-                th = tb[3] - tb[1]
-                ty = pad + (bh - th) // 2 - tb[1]
-                d.text((text_left, ty), t_str, font=f_title, fill=(248, 250, 252, 252))
+                text_left = badge_cx + badge_r + round(10 * s)
+                text_max_w = (pad + bw - right_reserved) - text_left
+                if text_max_w >= round(36 * s):
+                    f_title = self._font(round(13.0 * s), bold=True)
+                    f_sub = self._font(round(10.0 * s), bold=False)
+                    t_str = self._fit_text(d, title, f_title, text_max_w)
+                    s_str = self._fit_text(d, subtitle, f_sub, text_max_w) if bh >= round(44 * s) else ""
+                    if t_str and s_str:
+                        tb = d.textbbox((0, 0), t_str, font=f_title)
+                        sb = d.textbbox((0, 0), s_str, font=f_sub)
+                        th, sh = tb[3] - tb[1], sb[3] - sb[1]
+                        gap_y = max(2, round(2.2 * s))
+                        top_y = pad + (bh - (th + sh + gap_y)) // 2 - tb[1] - (round(1.2 * s) if phase == "running" else 0)
+                        d.text((text_left, top_y), t_str, font=f_title, fill=(248, 250, 252, comp_a))
+                        d.text((text_left, top_y + tb[1] + th + gap_y - sb[1]), s_str, font=f_sub, fill=(168, 184, 206, int(comp_a * 0.88)))
+                    elif t_str:
+                        tb = d.textbbox((0, 0), t_str, font=f_title)
+                        th = tb[3] - tb[1]
+                        d.text((text_left, pad + (bh - th) // 2 - tb[1]), t_str, font=f_title, fill=(248, 250, 252, comp_a))
 
         base = Image.alpha_composite(base, overlay)
 
-        # Apply smooth fade factor (e.g. during spring entrance/exit or fullscreen fade-out)
         af = max(0.0, min(1.0, float(alpha_factor)))
         if af < 0.995:
             r, g, b, a = base.split()
             a = a.point(lambda v: int(v * af))
             base = Image.merge("RGBA", (r, g, b, a))
 
-        return base, pad
+        return RenderResult(
+            image=base,
+            pad=pad,
+            main_rect=main_rect,
+            split_rect=split_rect,
+            buttons=tuple(buttons),
+        )
 
 
 def rgba_to_premultiplied_bgra(img: Image.Image) -> bytes:
