@@ -1645,7 +1645,7 @@
         <div class="brand-meta">
           <div class="brand-title-row">
             <span class="wordmark-text">掌舵</span>
-            <span class="ver-tag" id="sbVer">v0.9.0</span>
+            <span class="ver-tag" id="sbVer">v0.9.1</span>
           </div>
           <div class="live-sub" id="sbLiveBadge">
             <span class="live-dot"></span>
@@ -2057,6 +2057,22 @@
 
         <div class="card">
           <h2><span>灵动岛行为开关</span></h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">贾维斯声线与实时试听</div>
+              <div class="setting-sub" id="islVoiceEngineSub">切换微软神经拟真声线并立即试听（断网自动回退离线声线）</div>
+            </div>
+            <div class="row" style="gap:8px;">
+              <select id="voicePresetSelect" class="wb-select" style="max-width:196px;padding:6px 12px;">
+                <option value="jarvis">刘琮风 · 沉稳低音（云扬）</option>
+                <option value="yunjian">浑厚剧场男低音（云健）</option>
+                <option value="yunxi">云希 · 低沉磁性</option>
+                <option value="xiaoxiao">晓晓 · 温柔女声</option>
+                <option value="offline">本机离线声线</option>
+              </select>
+              <button class="btn" id="auditionVoiceBtn">试听声线</button>
+            </div>
+          </div>
           <div class="setting-row">
             <div>
               <div class="setting-title">启用桌面灵动岛</div>
@@ -3366,9 +3382,22 @@
       in_conversation: false,
       global_hotkey: "Alt+Space",
     };
-    const VOICE_PRESET_SHORT = { jarvis: "男声", yunxi: "云希", xiaoxiao: "晓晓", offline: "离线" };
-    const VOICE_PRESET_FULL = { jarvis: "贾维斯 · 沉稳男声", yunxi: "云希 · 清爽男声", xiaoxiao: "晓晓 · 温柔女声", offline: "本机离线声线" };
-    const VOICE_PRESET_ORDER = ["jarvis", "yunxi", "xiaoxiao", "offline"];
+    const VOICE_PRESET_SHORT = { jarvis: "刘琮风", yunjian: "低音健", yunxi: "云希", xiaoxiao: "晓晓", offline: "离线" };
+    const VOICE_PRESET_FULL = {
+      jarvis: "刘琮风 · 沉稳低音（云扬）",
+      yunjian: "浑厚剧场男低音（云健）",
+      yunxi: "云希 · 低沉磁性",
+      xiaoxiao: "晓晓 · 温柔女声",
+      offline: "本机离线声线",
+    };
+    const VOICE_PRESET_ORDER = ["jarvis", "yunjian", "yunxi", "xiaoxiao", "offline"];
+    const VOICE_AUDITION_LINES = {
+      jarvis: "先生，现在已经凌晨一点多了。恕我直言，您的身体可不像马克战甲那样能直接换电池。不过既然您坚持，我随时奉陪。",
+      yunjian: "先生，已切换到浑厚剧场男低音。全系统运转正常，但如果您打算硬推一个有漏洞的方案，我还是会直言相告。",
+      yunxi: "先生，这套低沉磁性的声线您还满意吗？有漏洞的方案我可照样不会客气。",
+      xiaoxiao: "先生，已切换到温柔女声。不过该提醒您的风险，我一句也不会少说。",
+      offline: "先生，当前为纯本机离线声线，不依赖网络也能正常播报。",
+    };
 
     function syncVoiceAutoBtn() {
       const btn = $("wbVoiceAutoBtn");
@@ -3401,9 +3430,21 @@
       if (ttsBtn) {
         ttsBtn.classList.toggle("speaking", !!pcVoiceHub.tts_speaking);
         ttsBtn.classList.toggle("auto", !!pcVoiceHub.tts_enabled && !pcVoiceHub.tts_speaking);
-        const pLbl = VOICE_PRESET_SHORT[pcVoiceHub.voice_preset] || "男声";
+        const pLbl = VOICE_PRESET_SHORT[pcVoiceHub.voice_preset] || "云扬";
         ttsBtn.textContent = pcVoiceHub.tts_speaking ? "⏹ 停播" : (pcVoiceHub.tts_enabled ? pLbl : "静音");
-        ttsBtn.title = `当前声线：${VOICE_PRESET_FULL[pcVoiceHub.voice_preset] || "贾维斯"}（左键静音/停播，右键切换声线）`;
+        const engTag = pcVoiceHub.tts_engine === "neural" ? "神经拟真" : (pcVoiceHub.tts_engine === "sapi_fallback" ? "离线回退" : "待命");
+        ttsBtn.title = `当前声线：${VOICE_PRESET_FULL[pcVoiceHub.voice_preset] || "贾维斯"}（${engTag} · 左键静音/停播，右键切换并试听）`;
+      }
+      const vSel = $("voicePresetSelect");
+      if (vSel && pcVoiceHub.voice_preset && vSel.value !== pcVoiceHub.voice_preset) {
+        vSel.value = pcVoiceHub.voice_preset;
+      }
+      const vSub = $("islVoiceEngineSub");
+      if (vSub) {
+        const engDesc = pcVoiceHub.tts_engine === "neural"
+          ? "当前已启用微软神经拟真引擎"
+          : (pcVoiceHub.tts_engine === "sapi_fallback" ? `已回退离线声线${pcVoiceHub.tts_last_error ? `（${pcVoiceHub.tts_last_error}）` : ""}` : "切换后点击试听可立刻听效果");
+        vSub.textContent = engDesc;
       }
       const hk = pcVoiceHub.global_hotkey || "Alt+Space";
       const micBtn = $("wbMicBtn");
@@ -3471,11 +3512,29 @@
       const next = !pcVoiceHub.tts_enabled;
       updateVoiceConfig({ tts_enabled: next }, next ? `已开启语音播报（${VOICE_PRESET_SHORT[pcVoiceHub.voice_preset] || "贾维斯男声"}）` : "已静音语音播报");
     });
-    $("wbTtsBtn").addEventListener("contextmenu", (ev) => {
+    async function auditionVoicePreset(preset) {
+      const sample = VOICE_AUDITION_LINES[preset] || VOICE_AUDITION_LINES.jarvis;
+      await fetch("/api/v1/workbench/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: sample }),
+      });
+    }
+
+    $("wbTtsBtn").addEventListener("contextmenu", async (ev) => {
       ev.preventDefault();
       const idx = VOICE_PRESET_ORDER.indexOf(pcVoiceHub.voice_preset || "jarvis");
       const nextPreset = VOICE_PRESET_ORDER[(idx + 1) % VOICE_PRESET_ORDER.length];
-      updateVoiceConfig({ voice_preset: nextPreset, tts_enabled: true }, `已切换声线：${VOICE_PRESET_FULL[nextPreset]}`);
+      await updateVoiceConfig({ voice_preset: nextPreset, tts_enabled: true }, `已切换并试听：${VOICE_PRESET_FULL[nextPreset]}`);
+      auditionVoicePreset(nextPreset);
+    });
+    $("voicePresetSelect").addEventListener("change", async (ev) => {
+      const nextPreset = ev.target.value;
+      await updateVoiceConfig({ voice_preset: nextPreset, tts_enabled: true }, `已切换声线：${VOICE_PRESET_FULL[nextPreset]}`);
+      auditionVoicePreset(nextPreset);
+    });
+    $("auditionVoiceBtn").addEventListener("click", () => {
+      auditionVoicePreset($("voicePresetSelect").value || pcVoiceHub.voice_preset || "jarvis");
     });
 
     $("inspWakeBtn").addEventListener("click", () => {

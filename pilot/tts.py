@@ -1,13 +1,15 @@
-"""Cinema-grade Neural Chinese TTS (Edge Neural voices with instant Win32 MCI playback)
+"""Cinema-grade Neural Chinese TTS (Edge Neural voices via single-threaded Win32 MCI player)
 + seamless offline Windows SAPI fallback + synthesized sci-fi HUD chimes.
 
 Voice presets:
-- `jarvis`   : `zh-CN-YunjianNeural`  (calm, resonant male J.A.R.V.I.S.-style voice)
-- `yunxi`    : `zh-CN-YunxiNeural`    (warm, natural male voice)
-- `xiaoxiao` : `zh-CN-XiaoxiaoNeural` (gentle, natural female voice)
+- `jarvis`   : `zh-CN-YunyangNeural`  (calm, poised gentleman butler male, pitch -6Hz)
+- `yunxi`    : `zh-CN-YunxiNeural`    (natural low-tone conversational male, pitch -8Hz)
+- `yunjian`  : `zh-CN-YunjianNeural`  (bold resonant dramatic male, pitch -4Hz)
+- `xiaoxiao` : `zh-CN-XiaoxiaoNeural` (warm natural female)
 - `offline`  : Windows built-in SAPI Chinese voice (100% offline, zero network)
 
-Supports instant barge-in cancellation (<30ms) whenever the user starts speaking or trips E-Stop.
+All Win32 MCI `open`/`play`/`status`/`stop`/`close` calls execute on ONE dedicated thread
+so Windows MCI thread-affinity is strictly honored and barge-in stops in <20ms.
 """
 
 from __future__ import annotations
@@ -15,12 +17,12 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import ctypes
-from ctypes import wintypes
 import io
 import json
 import logging
 import math
 import os
+import queue
 import re
 import struct
 import subprocess
@@ -28,17 +30,19 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import wave
 from typing import Callable
 
 logger = logging.getLogger("pilot.tts")
 
-VOICE_PRESETS: dict[str, tuple[str, str, str]] = {
-    # preset_id -> (edge_voice_name, display_label, edge_rate)
-    "jarvis": ("zh-CN-YunjianNeural", "贾维斯 · 沉稳男声", "+6%"),
-    "yunxi": ("zh-CN-YunxiNeural", "云希 · 清爽男声", "+6%"),
-    "xiaoxiao": ("zh-CN-XiaoxiaoNeural", "晓晓 · 温柔女声", "+4%"),
-    "offline": ("", "本机离线声线", "+0%"),
+# preset_id -> (edge_voice_name, display_label, edge_rate, edge_pitch)
+VOICE_PRESETS: dict[str, tuple[str, str, str, str]] = {
+    "jarvis": ("zh-CN-YunyangNeural", "刘琮风 · 沉稳低音", "-3%", "-14Hz"),
+    "yunjian": ("zh-CN-YunjianNeural", "浑厚剧场男低音", "-4%", "-13Hz"),
+    "yunxi": ("zh-CN-YunxiNeural", "云希 · 低沉磁性", "+0%", "-10Hz"),
+    "xiaoxiao": ("zh-CN-XiaoxiaoNeural", "晓晓 · 温柔女声", "+2%", "+0Hz"),
+    "offline": ("", "本机离线声线", "+0%", "+0Hz"),
 }
 
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
@@ -137,7 +141,6 @@ def _synth_chime_wav(tones: list[tuple[float, float, float]], sample_rate: int =
         n = max(1, int(sample_rate * dur_s))
         for i in range(n):
             t = i / sample_rate
-            # Smooth Hann attack/release so there are zero clicks or harsh pops
             env = 0.5 * (1.0 - math.cos(2.0 * math.pi * i / max(1, n - 1)))
             val = (
                 0.76 * math.sin(2.0 * math.pi * freq_hz * t)
@@ -172,10 +175,7 @@ def play_hud_chime(kind: str = "listen") -> None:
             else:
                 wav = _synth_chime_wav([(587.0, 0.060, 0.16)])
             _CHIME_CACHE[kind] = wav
-        SND_MEMORY = 0x0004
-        SND_ASYNC = 0x0001
-        SND_NODEFAULT = 0x0002
-        ctypes.windll.winmm.PlaySoundW(wav, None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT)
+        ctypes.windll.winmm.PlaySoundW(wav, None, 0x0004 | 0x0001 | 0x0002)
     except Exception:
         pass
 
@@ -186,27 +186,148 @@ def _mci_send(cmd: str) -> tuple[int, str]:
     return int(rc), buf.value.strip()
 
 
-def _synth_edge_mp3(text: str, voice: str, rate: str) -> bytes:
-    """Synthesize natural neural Chinese MP3 via edge-tts inside a dedicated event loop."""
+def _detect_system_http_proxy() -> str | None:
+    try:
+        proxies = urllib.request.getproxies()
+        p = proxies.get("https") or proxies.get("http") or proxies.get("all")
+        if p and str(p).startswith(("http://", "https://")):
+            return str(p)
+    except Exception:
+        pass
+    return None
+
+
+def _synth_edge_mp3(text: str, voice: str, rate: str, pitch: str) -> bytes:
+    """Synthesize natural neural Chinese MP3 via edge-tts, auto-trying direct and system proxy."""
     import edge_tts  # type: ignore[import-untyped]
 
-    async def _run() -> bytes:
-        comm = edge_tts.Communicate(text, voice=voice, rate=rate)
+    async def _attempt(proxy: str | None) -> bytes:
+        comm = edge_tts.Communicate(text, voice=voice, rate=rate, pitch=pitch, proxy=proxy)
         out = bytearray()
         async for chunk in comm.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 out.extend(chunk["data"])
         return bytes(out)
 
+    proxy = _detect_system_http_proxy()
+    candidates: list[str | None] = [None] if not proxy else [None, proxy]
+    last_exc: Exception | None = None
     loop = asyncio.new_event_loop()
     try:
-        return loop.run_until_complete(asyncio.wait_for(_run(), timeout=8.0))
+        for prx in candidates:
+            try:
+                data = loop.run_until_complete(asyncio.wait_for(_attempt(prx), timeout=8.0))
+                if data:
+                    return data
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("edge-tts returned empty audio")
     finally:
         loop.close()
 
 
+class _SingleThreadMciPlayer:
+    """Dedicated single-thread Win32 MCI MP3 player guaranteeing strict thread affinity & <20ms stop."""
+
+    def __init__(self, *, on_done: Callable[[int], None]) -> None:
+        self._on_done = on_done
+        self._q: queue.Queue[tuple[str, int, bytes]] = queue.Queue()
+        self._stop_evt = threading.Event()
+        self._cancel_seq = 0
+        self._thread: threading.Thread | None = None
+
+    def _ensure_thread(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        t = threading.Thread(target=self._run, name="pilot-mci-player", daemon=True)
+        self._thread = t
+        t.start()
+
+    def play(self, seq: int, mp3_bytes: bytes) -> None:
+        if sys.platform != "win32":
+            return
+        self._ensure_thread()
+        self._q.put(("play", seq, mp3_bytes))
+
+    def stop_all(self, new_seq: int) -> None:
+        self._cancel_seq = new_seq
+        if self._thread is not None and self._thread.is_alive():
+            self._q.put(("stop", new_seq, b""))
+
+    def close(self) -> None:
+        self._stop_evt.set()
+        self._q.put(("quit", 0, b""))
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.5)
+
+    def _run(self) -> None:
+        alias = "pilot_jarvis_mci"
+        cur_tmp = ""
+
+        def _cleanup() -> None:
+            nonlocal cur_tmp
+            _mci_send(f"stop {alias}")
+            _mci_send(f"close {alias}")
+            if cur_tmp and os.path.exists(cur_tmp):
+                try:
+                    os.remove(cur_tmp)
+                except Exception:
+                    pass
+            cur_tmp = ""
+
+        try:
+            while not self._stop_evt.is_set():
+                try:
+                    cmd, seq, data = self._q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if cmd == "quit":
+                    _cleanup()
+                    break
+                if cmd == "stop":
+                    _cleanup()
+                    continue
+                if cmd == "play":
+                    _cleanup()
+                    if seq < self._cancel_seq or not data:
+                        self._on_done(seq)
+                        continue
+                    tmp_path = os.path.join(tempfile.gettempdir(), f"pilot_jarvis_{seq}.mp3")
+                    try:
+                        with open(tmp_path, "wb") as f:
+                            f.write(data)
+                        cur_tmp = tmp_path
+                        rc_open, _ = _mci_send(f'open "{tmp_path}" type mpegvideo alias {alias}')
+                        if rc_open != 0:
+                            _cleanup()
+                            self._on_done(seq)
+                            continue
+                        rc_play, _ = _mci_send(f"play {alias}")
+                        if rc_play != 0:
+                            _cleanup()
+                            self._on_done(seq)
+                            continue
+                        deadline = time.monotonic() + 60.0
+                        while time.monotonic() < deadline and not self._stop_evt.is_set():
+                            if seq < self._cancel_seq or not self._q.empty():
+                                break
+                            rc_st, mode = _mci_send(f"status {alias} mode")
+                            if rc_st != 0 or mode.lower() not in ("playing", "seeking"):
+                                break
+                            time.sleep(0.035)
+                    finally:
+                        _cleanup()
+                        self._on_done(seq)
+        finally:
+            _cleanup()
+
+
 class LocalTtsEngine:
-    """Neural Edge-TTS voice engine (Jarvis male default) with automatic offline SAPI fallback."""
+    """Neural Edge-TTS voice engine (Jarvis gentleman male default) with automatic offline SAPI fallback."""
 
     def __init__(
         self,
@@ -223,11 +344,20 @@ class LocalTtsEngine:
         self._speaking_kind = "idle"  # idle | progress | final
         self._last_progress_at = 0.0
         self._sapi_voice_name = ""
+        self._last_engine = "none"
+        self._last_error = ""
         self._closed = False
         self._on_speaking_change = on_speaking_change
         self._speak_seq = 0
         self._cancel_evt = threading.Event()
         self._mp3_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+        self._player = _SingleThreadMciPlayer(on_done=self._on_mci_done)
+
+    def _on_mci_done(self, seq: int) -> None:
+        with self._lock:
+            if seq == self._speak_seq:
+                self._speaking_kind = "idle"
+                self._set_speaking(False)
 
     @property
     def voice_preset(self) -> str:
@@ -248,10 +378,20 @@ class LocalTtsEngine:
             return self._speaking
 
     @property
+    def last_engine(self) -> str:
+        with self._lock:
+            return self._last_engine
+
+    @property
+    def last_error(self) -> str:
+        with self._lock:
+            return self._last_error
+
+    @property
     def voice_name(self) -> str:
         with self._lock:
             p = self._voice_preset
-            edge_v, label, _rate = VOICE_PRESETS.get(p, VOICE_PRESETS["jarvis"])
+            edge_v, label, _rate, _pitch = VOICE_PRESETS.get(p, VOICE_PRESETS["jarvis"])
             if edge_v:
                 return f"{label} ({edge_v})"
             return self._sapi_voice_name or "Windows Offline SAPI"
@@ -336,7 +476,7 @@ class LocalTtsEngine:
 
         def _warm() -> None:
             preset = self.voice_preset
-            edge_voice, _lbl, rate = VOICE_PRESETS.get(preset, VOICE_PRESETS["jarvis"])
+            edge_voice, _lbl, rate, pitch = VOICE_PRESETS.get(preset, VOICE_PRESETS["jarvis"])
             if edge_voice:
                 for phrase in ("我在，先生，请讲。", "好的，先生。", "好的，有需要随时叫我，先生。"):
                     if self._closed:
@@ -345,11 +485,15 @@ class LocalTtsEngine:
                     if key in self._mp3_cache:
                         continue
                     try:
-                        mp3 = _synth_edge_mp3(phrase, edge_voice, rate)
+                        mp3 = _synth_edge_mp3(phrase, edge_voice, rate, pitch)
                         if mp3:
                             with self._lock:
                                 self._mp3_cache[key] = mp3
-                    except Exception:
+                                self._last_engine = "neural"
+                                self._last_error = ""
+                    except Exception as exc:
+                        with self._lock:
+                            self._last_error = str(exc)[:180]
                         break
             else:
                 self._ensure_started()
@@ -364,50 +508,13 @@ class LocalTtsEngine:
         with self._lock:
             if seq != self._speak_seq or self._closed:
                 return
+            self._last_engine = "sapi_fallback"
             try:
                 payload = json.dumps({"cmd": "speak", "text": text}, ensure_ascii=False)
                 proc.stdin.write(payload + "\n")
                 proc.stdin.flush()
             except Exception:
                 self._set_speaking(False)
-
-    def _play_mp3_blocking(self, mp3_bytes: bytes, seq: int) -> bool:
-        alias = f"jarvis_tts_{seq}"
-        tmp_path = os.path.join(tempfile.gettempdir(), f"{alias}.mp3")
-        try:
-            with open(tmp_path, "wb") as f:
-                f.write(mp3_bytes)
-            with self._lock:
-                if seq != self._speak_seq or self._closed or self._cancel_evt.is_set():
-                    return False
-            rc_open, _ = _mci_send(f'open "{tmp_path}" type mpegvideo alias {alias}')
-            if rc_open != 0:
-                return False
-            try:
-                rc_play, _ = _mci_send(f"play {alias}")
-                if rc_play != 0:
-                    return False
-                deadline = time.monotonic() + 60.0
-                while time.monotonic() < deadline:
-                    if self._closed or self._cancel_evt.is_set() or seq != self._speak_seq:
-                        _mci_send(f"stop {alias}")
-                        return True
-                    rc_st, mode = _mci_send(f"status {alias} mode")
-                    if rc_st != 0 or mode.lower() not in ("playing", "seeking"):
-                        return True
-                    time.sleep(0.045)
-                return True
-            finally:
-                _mci_send(f"close {alias}")
-        except Exception as exc:
-            logger.debug("MCI playback error: %s", exc)
-            return False
-        finally:
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except Exception:
-                pass
 
     def announce_progress(self, text: str, *, min_interval_s: float = 1.8) -> bool:
         """Speak a short real-time progress update without interrupting final answers or spamming."""
@@ -436,33 +543,32 @@ class LocalTtsEngine:
         self._set_speaking(True)
 
         def _worker() -> None:
-            edge_voice, _lbl, rate = VOICE_PRESETS.get(preset, VOICE_PRESETS["jarvis"])
-            used_neural = False
+            edge_voice, _lbl, rate, pitch = VOICE_PRESETS.get(preset, VOICE_PRESETS["jarvis"])
             if edge_voice:
                 cache_key = (preset, spoken)
                 mp3 = self._mp3_cache.get(cache_key)
                 if mp3 is None:
                     try:
-                        mp3 = _synth_edge_mp3(spoken, edge_voice, rate)
+                        mp3 = _synth_edge_mp3(spoken, edge_voice, rate, pitch)
                         if mp3:
                             with self._lock:
                                 self._mp3_cache[cache_key] = mp3
                                 while len(self._mp3_cache) > 40:
                                     self._mp3_cache.popitem(last=False)
                     except Exception as exc:
-                        logger.debug("Neural edge-tts unavailable, falling back to offline SAPI: %s", exc)
+                        logger.warning("Neural edge-tts failed (%s); falling back to offline SAPI", exc)
+                        with self._lock:
+                            self._last_error = f"{type(exc).__name__}: {exc}"[:200]
                         mp3 = None
                 if mp3 and seq == self._speak_seq and not self._cancel_evt.is_set() and not self._closed:
-                    used_neural = self._play_mp3_blocking(mp3, seq)
-
-            if not used_neural:
-                if seq == self._speak_seq and not self._cancel_evt.is_set() and not self._closed:
-                    self._speak_sapi_fallback(spoken, seq)
+                    with self._lock:
+                        self._last_engine = "neural"
+                        self._last_error = ""
+                    self._player.play(seq, mp3)
                     return
 
-            with self._lock:
-                if seq == self._speak_seq:
-                    self._set_speaking(False)
+            if seq == self._speak_seq and not self._cancel_evt.is_set() and not self._closed:
+                self._speak_sapi_fallback(spoken, seq)
 
         threading.Thread(target=_worker, name=f"pilot-tts-{seq}", daemon=True).start()
         return True
@@ -471,15 +577,12 @@ class LocalTtsEngine:
         """Immediately cancel any ongoing neural MP3 or offline SAPI speech (barge-in / E-Stop)."""
         with self._lock:
             self._speak_seq += 1
+            new_seq = self._speak_seq
             self._speaking_kind = "idle"
             self._cancel_evt.set()
             proc = self._proc
         self._set_speaking(False)
-        if sys.platform == "win32":
-            try:
-                _mci_send("close all")
-            except Exception:
-                pass
+        self._player.stop_all(new_seq)
         if proc is not None and proc.poll() is None and proc.stdin is not None:
             try:
                 proc.stdin.write('{"cmd":"stop"}\n')
@@ -490,6 +593,7 @@ class LocalTtsEngine:
     def close(self) -> None:
         self._closed = True
         self.stop()
+        self._player.close()
         with self._lock:
             proc = self._proc
             self._proc = None

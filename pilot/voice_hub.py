@@ -901,6 +901,8 @@ class DesktopVoiceHub:
             "tts_enabled": bool(getattr(self.state.cfg, "voice_tts_enabled", True)),
             "tts_speaking": self.tts.is_speaking,
             "tts_voice": self.tts.voice_name,
+            "tts_engine": self.tts.last_engine,
+            "tts_last_error": self.tts.last_error,
             "voice_preset": self.tts.voice_preset,
             "voice_presets": [{"id": k, "label": v[1]} for k, v in VOICE_PRESETS.items()],
             "user_title": self._honorific(),
