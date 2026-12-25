@@ -13,6 +13,8 @@ All notable changes to **Freefall Pilot** are documented in this file.
   - Reloads per-host `selectedAgent` & `streamQuality` immediately upon pairing a new PC; unlocks keyboard typing while waiting for agent switch confirmation (keeping Send blocked); makes Orca role chips horizontally scrollable with full tool list + auto-reset; adds explicit `127.0.0.1:8790` loopback guidance in pairing.
 - **Web PWA Parity**:
   - `pilot/web/app.js` dynamically renders truthful Orca tool states/models in `<select>`, confirms switches via `POST /api/v1/session/select-agent`, blocks Send when selected tool is unavailable, and routes typed commands through `/api/v1/voice/resolve`.
+- **Gemini Desktop Integration (`gemini`)**:
+  - Added built-in Windows Google Gemini Desktop (`%LOCALAPPDATA%\Google\Gemini\Gemini.exe`, process `gemini.exe`) to WakeManager, Orca AI Tool Center (`analysis`/`writing`/`general` role candidates + voice aliases `Gemini`/`谷歌`), safe foreground-verified GUI relay, Android badge/notification naming, and Web UI.
 
 ## [0.5.0] - 2026-12-25 (Personal AI Control Center: P0 Streaming & Zero-Misroute Voice + Orca AI Tool Center + Independent Desktop Island)
 

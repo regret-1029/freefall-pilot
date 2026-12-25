@@ -243,7 +243,7 @@ def test_p0_5_and_p1_1_zero_ai_fresh_pc_and_upfront_asr_capabilities(tmp_path: P
     pilot = app.state.pilot
     pilot.wake.list_apps = lambda: [  # type: ignore[method-assign]
         {"app_id": aid, "name": aid, "short_label": aid, "installed": False, "running": False}
-        for aid in ("antigravity", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch", "ollama")
+        for aid in ("antigravity", "gemini", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch", "ollama")
     ]
     pilot.asr.available = lambda: False  # type: ignore[method-assign]
 
@@ -334,6 +334,7 @@ def test_p1_2_model_provenance_and_409_when_model_unsupported(tmp_path: Path) ->
 def test_p1_3_conservative_voice_intent_router() -> None:
     tools = [
         {"id": "codex", "name": "GPT / Codex", "short_name": "Codex", "aliases": ["codex", "gpt"]},
+        {"id": "gemini", "name": "Gemini（桌面端）", "short_name": "Gemini", "aliases": ["gemini", "谷歌"]},
         {"id": "doubao", "name": "豆包", "short_name": "豆包", "aliases": ["豆包", "doubao"]},
         {"id": "dsh", "name": "DeepSeek", "short_name": "DeepSeek", "aliases": ["deepseek", "dsh"]},
     ]
@@ -343,6 +344,11 @@ def test_p1_3_conservative_voice_intent_router() -> None:
     sw = resolve_voice_intent("切换到 Codex。", tools, roles)
     assert sw["kind"] == "switch_agent" and sw["target_agent"] == "codex"
     assert sw["creates_task"] is False and sw["changes_default"] is True
+
+    sw_gem = resolve_voice_intent("切换到 Gemini", tools, roles)
+    assert sw_gem["kind"] == "switch_agent" and sw_gem["target_agent"] == "gemini"
+    one_gem = resolve_voice_intent("让 Gemini 帮我总结这段文字", tools, roles)
+    assert one_gem["kind"] == "oneshot_delegate" and one_gem["target_agent"] == "gemini" and one_gem["payload"] == "总结这段文字"
 
     # 2. One-shot delegation -> keeps default untouched
     one = resolve_voice_intent("让豆包帮我润色这段文字", tools, roles)

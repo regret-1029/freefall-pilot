@@ -42,18 +42,18 @@ def test_multi_brain_api_wake_and_codex_sandbox_confirm(tmp_path: Path) -> None:
         code = client.post("/api/v1/invites").json()["invite"]
         assert client.post("/api/v1/pair", json={"invite": code, "device_name": "Phone"}).status_code == 200
 
-        # Agents & wake apps list: 6 supported agents, NO Claude Code
+        # Agents & wake apps list: 7 supported agents (incl. Gemini Desktop), NO Claude Code
         ag = client.get("/api/v1/agents").json()
         assert ag["ok"] is True
         ids = {a["id"] for a in ag["agents"]}
-        assert ids == {"codex", "antigravity", "dsh", "workbuddy", "doubao", "freefall"}
+        assert ids == {"codex", "antigravity", "gemini", "dsh", "workbuddy", "doubao", "freefall"}
         assert "claude" not in ids
         assert all(a.get("role_desc") for a in ag["agents"])
 
         wk = client.get("/api/v1/wake").json()
         assert wk["ok"] is True
         wids = {w["app_id"] for w in wk["apps"]}
-        assert {"antigravity", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch", "ollama"} <= wids
+        assert {"antigravity", "gemini", "chatgpt", "dsh", "workbuddy", "doubao", "ccswitch", "ollama"} <= wids
         assert "claude" not in wids
 
         # Mock wake so test does not pop up desktop windows

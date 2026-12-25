@@ -31,13 +31,13 @@ ORCA_ROLES: list[dict[str, Any]] = [
         "id": "analysis",
         "label": "方案分析",
         "description": "深度思考、架构对比、长文推理",
-        "default_candidates": ["dsh", "codex", "antigravity"],
+        "default_candidates": ["gemini", "dsh", "codex", "antigravity"],
     },
     {
         "id": "writing",
         "label": "文案写作",
         "description": "润色、改写、起草日常文字与总结",
-        "default_candidates": ["doubao", "dsh", "codex"],
+        "default_candidates": ["doubao", "gemini", "dsh", "codex"],
     },
     {
         "id": "office",
@@ -55,13 +55,14 @@ ORCA_ROLES: list[dict[str, Any]] = [
         "id": "general",
         "label": "综合任务",
         "description": "默认兜底助手与通用问题处理",
-        "default_candidates": ["antigravity", "codex", "doubao", "dsh", "workbuddy", "freefall"],
+        "default_candidates": ["antigravity", "gemini", "codex", "doubao", "dsh", "workbuddy", "freefall"],
     },
 ]
 
 DEFAULT_ALIASES: dict[str, list[str]] = {
     "codex": ["codex", "gpt", "chatgpt", "openai"],
     "antigravity": ["antigravity", "反重力", "agy"],
+    "gemini": ["gemini", "谷歌", "google gemini", "双子座"],
     "dsh": ["deepseek", "dsh", "深度求索"],
     "workbuddy": ["workbuddy", "办公搭子"],
     "doubao": ["豆包", "doubao"],
@@ -517,6 +518,7 @@ class OrcaToolRegistry:
                 "last_probed_at": probed_at,
                 "detail": agy_detail,
             },
+            _window_relay_tool("gemini", "Gemini（桌面端）", "Gemini", "Google 桌面助手 · 多模态问答与长文分析（窗口核验投递）"),
             _window_relay_tool("dsh", "DeepSeek（DSH 桌面）", "DeepSeek", "方案分析与深度思考 · 窗口核验投递"),
             _window_relay_tool("workbuddy", "WorkBuddy（办公搭子）", "WorkBuddy", "办公文档与表格处理 · 窗口核验投递"),
             _window_relay_tool("doubao", "豆包", "豆包", "文案写作与日常润色 · 窗口核验投递"),

@@ -87,6 +87,7 @@ internal fun agentVisual(id: String): BrandVisual = with(Icons.Rounded) {
     when (id.lowercase()) {
         "codex", "chatgpt" -> BrandVisual(Terminal, Color(0xFF147963), "Codex", "看图、写代码、处理工作区文件", true)
         "antigravity" -> BrandVisual(ChangeHistory, Color(0xFF5851CD), "Antigravity", "在电脑上处理开发任务", true)
+        "gemini" -> BrandVisual(AutoAwesome, Color(0xFF1A73E8), "Gemini", "转发到 Gemini 桌面端窗口", true)
         "dsh", "deepseek" -> BrandVisual(Waves, Color(0xFF285DCD), "DeepSeek", "转发到电脑上的对话窗口")
         "workbuddy" -> BrandVisual(Workspaces, Color(0xFFAA531B), "WorkBuddy", "转发到办公助手窗口")
         "doubao" -> BrandVisual(Forum, Color(0xFFB63F77), "豆包", "转发到豆包窗口")

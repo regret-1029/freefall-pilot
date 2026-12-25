@@ -34,6 +34,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
     Supports:
       - `codex`       : Native Codex CLI (uses logged-in ChatGPT plan, zero API key, --json streaming, -i screenshot, resume)
       - `antigravity` : Native Antigravity ConversationService / agy CLI when configured, else foreground-verified safe relay
+      - `gemini`      : Google Gemini Desktop (Wake + Foreground-Verified Safe Relay)
       - `dsh`         : DeepSeek Harness Desktop (Wake + Foreground-Verified Safe Relay)
       - `workbuddy`   : WorkBuddy Desktop (Wake + Foreground-Verified Safe Relay)
       - `doubao`      : 豆包 Desktop (Wake + Foreground-Verified Safe Relay)
@@ -307,7 +308,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 generation=gen,
                 request_id=request_id,
             )
-        if aid in ("dsh", "workbuddy", "doubao"):
+        if aid in ("gemini", "dsh", "workbuddy", "doubao"):
             return await self._submit_gui_relay(
                 aid,
                 cleaned,
@@ -507,7 +508,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                     "status": "unconfirmed_external",
                     "detail": "Antigravity 远端会话无远程撤回接口，需在电脑核查",
                 })
-            elif aid in ("dsh", "workbuddy", "doubao"):
+            elif aid in ("gemini", "dsh", "workbuddy", "doubao"):
                 task_receipts.append({
                     "local_id": lid,
                     "agent": aid,

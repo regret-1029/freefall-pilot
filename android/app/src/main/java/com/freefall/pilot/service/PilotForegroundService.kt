@@ -86,6 +86,7 @@ class PilotForegroundService : Service() {
                 val agent = when (rawAgent) {
                     "codex" -> "GPT"
                     "antigravity" -> "Antigravity"
+                    "gemini" -> "Gemini"
                     "dsh" -> "DeepSeek"
                     "workbuddy" -> "WorkBuddy"
                     "doubao" -> "豆包"

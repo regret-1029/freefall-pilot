@@ -48,6 +48,16 @@ DEFAULT_WAKE_APPS: list[WakeAppSpec] = [
         index_names=("antigravity",),
     ),
     WakeAppSpec(
+        app_id="gemini",
+        name="Gemini 桌面端",
+        short_label="Gemini",
+        launch_type="exe",
+        target=str(Path.home() / "AppData" / "Local" / "Google" / "Gemini" / "Gemini.exe"),
+        process_names=("gemini.exe",),
+        title_keywords=("gemini",),
+        index_names=("gemini",),
+    ),
+    WakeAppSpec(
         app_id="chatgpt",
         name="ChatGPT / Codex",
         short_label="ChatGPT",
@@ -315,6 +325,17 @@ class WakeManager:
     def _resolve_target(self, spec: WakeAppSpec) -> tuple[str, str]:
         if spec.launch_type == "exe" and spec.target and Path(spec.target).exists():
             return "exe", spec.target
+        if spec.app_id == "gemini":
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            prog_files = os.environ.get("ProgramFiles", "")
+            gemini_cands = [
+                Path(local_app) / "Google" / "Gemini" / "Gemini.exe" if local_app else None,
+                Path.home() / "AppData" / "Local" / "Google" / "Gemini" / "Gemini.exe",
+                Path(prog_files) / "Google" / "Gemini" / "Gemini.exe" if prog_files else None,
+            ]
+            for cand in gemini_cands:
+                if cand is not None and cand.exists():
+                    return "exe", str(cand)
         if spec.app_id == "ollama":
             import shutil
 
