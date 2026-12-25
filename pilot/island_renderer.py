@@ -19,18 +19,18 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-# Brand accent RGB palette per AI tool / safety phase
+# Brand accent RGB palette aligned 1:1 with Android Theme.kt `agentVisual()`
 TOOL_ACCENTS: dict[str, tuple[int, int, int]] = {
-    "codex": (16, 185, 129),       # Emerald
-    "gpt": (16, 185, 129),
-    "gemini": (96, 165, 250),      # Sky-indigo
-    "antigravity": (56, 189, 248), # Cyan
-    "dsh": (129, 140, 248),        # Indigo
-    "deepseek": (129, 140, 248),
-    "doubao": (251, 146, 60),      # Warm coral
-    "豆包": (251, 146, 60),
-    "workbuddy": (245, 158, 11),   # Amber
-    "freefall": (59, 130, 246),    # Electric blue
+    "codex": (20, 148, 118),       # Mobile Codex emerald-teal (#147963 lifted for dark obsidian)
+    "gpt": (20, 148, 118),
+    "gemini": (66, 136, 239),      # Mobile Gemini / PilotWordmark sapphire blue (#1A73E8/#4288EF)
+    "antigravity": (118, 110, 235),# Mobile Antigravity indigo (#5851CD lifted)
+    "dsh": (76, 130, 236),         # Mobile DeepSeek ocean blue (#285DCD lifted)
+    "deepseek": (76, 130, 236),
+    "doubao": (222, 92, 152),      # Mobile Doubao rose-magenta (#B63F77 lifted)
+    "豆包": (222, 92, 152),
+    "workbuddy": (218, 128, 54),   # Mobile WorkBuddy terracotta amber (#AA531B lifted)
+    "freefall": (34, 152, 212),    # Mobile Freefall ocean cyan (#0974A9 lifted)
 }
 
 PHASE_ACCENTS: dict[str, tuple[int, int, int]] = {

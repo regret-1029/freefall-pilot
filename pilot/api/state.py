@@ -236,8 +236,23 @@ class PilotAppState:
         self._cached_tunnel: dict[str, Any] = {}
         self._last_apk_sig: tuple[Any, str] | None = None
         self._status_cache_task: asyncio.Task[Any] | None = None
+        # Optional native desktop window bring-to-front callback registered by pilot/tray.py
+        self._show_desktop_cb: Any = None
         # Per-device staged previewed screenshot cache (never silently attaches unseen frames)
         self._staged_frames: dict[str, dict[str, Any]] = {}
+
+    def set_show_desktop_callback(self, cb: Any) -> None:
+        self._show_desktop_cb = cb
+
+    def request_show_desktop(self) -> bool:
+        cb = self._show_desktop_cb
+        if callable(cb):
+            try:
+                cb()
+                return True
+            except Exception:
+                return False
+        return False
 
     def stage_preview_frame(self, actor: str, frame: Any) -> dict[str, Any]:
         now = time.time()

@@ -59,6 +59,9 @@ $PyInstallerArgs = @(
     "--collect-submodules", "starlette",
     "--collect-submodules", "websockets",
     "--collect-submodules", "pystray",
+    "--collect-all", "webview",
+    "--collect-all", "pythonnet",
+    "--collect-all", "clr_loader",
     "--hidden-import", "PIL._tkinter_finder",
     "--hidden-import", "tkinter",
     "--hidden-import", "tkinter.filedialog",
@@ -98,8 +101,8 @@ $QuickStart = @"
   2. 双击运行 FreefallPilot.exe。
      - 若 Windows 提示“保护你的电脑”，点击「更多信息」→「仍要运行」。
      - 若防火墙弹窗询问网络访问，勾选「专用网络（家庭 Wi-Fi）」并点「允许访问」。
-  3. 启动后程序会自动驻留在右下角系统托盘（小帆船图标），并自动打开本机配对网页：
-     http://127.0.0.1:8790/pair
+  3. 启动后会自动弹出「掌舵 · 桌面控制台」独立应用窗口（不再乱跳浏览器！），同时驻留右下角小帆船托盘；
+     点击窗口右上角关闭会最小化到托盘继续保持手机连接，双击托盘或桌面图标即可随时重新打开主界面。
 
 【第 2 步】连接你的手机（电脑与手机连同一个 Wi-Fi）
   - Android 手机（推荐，体验最好）：

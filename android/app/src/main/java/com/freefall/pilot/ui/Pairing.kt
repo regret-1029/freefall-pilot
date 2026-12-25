@@ -60,7 +60,7 @@ internal fun PairingScreen(vm: PilotViewModel, state: PilotUiState) {
             Text("连接你的电脑", fontSize = if (small) 27.sp else 30.sp, lineHeight = 40.sp,
                 letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
-            Text("在电脑浏览器打开下方地址（127.0.0.1 仅限本机电脑打开）\n然后用手机扫描网页上的配对二维码", color = cs.onSurfaceVariant,
+            Text("在电脑上打开「掌舵」桌面应用（或本机访问下方地址）\n然后用手机扫描屏幕上的配对二维码", color = cs.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
             Spacer(Modifier.height(16.dp))
             Surface(color = cs.surfaceVariant, shape = CircleShape) {

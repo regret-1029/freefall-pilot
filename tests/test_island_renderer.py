@@ -72,7 +72,7 @@ def test_tool_accent_and_emblem_mapping() -> None:
     assert resolve_tool_kind("estop", "Codex") == "estop"
     assert resolve_accent_rgb("estop", "Codex") == (239, 68, 68)
     assert resolve_accent_rgb("confirm", "Codex") == (245, 158, 11)
-    assert resolve_accent_rgb("running", "Gemini") == (96, 165, 250)
+    assert resolve_accent_rgb("running", "Gemini") == (66, 136, 239)
 
 
 def test_lume_candidate_filter_ignores_widgets_and_matches_center_island() -> None:

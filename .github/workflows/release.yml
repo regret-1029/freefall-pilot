@@ -98,7 +98,7 @@ jobs:
       - name: Install dependencies & PyInstaller
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip build pyinstaller pystray
+          python -m pip install --upgrade pip build pyinstaller pystray pywebview
           pip install -e ".[dev]"
 
       - name: Run isolated pytest suite

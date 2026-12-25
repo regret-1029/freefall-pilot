@@ -1,0 +1,1624 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>掌舵 · Freefall Pilot</title>
+  <style>
+    /* 1:1 Design Token Parity with Android Theme.kt (Day / Night) & Horizon.kt */
+    :root {
+      --bg: #f7f8fa;
+      --bg-grad-top: rgba(228, 238, 255, 0.58);
+      --sidebar: #ffffff;
+      --surface: #ffffff;
+      --surface-variant: #ebeff4;
+      --surface-hover: #f1f4f9;
+      --text: #151b25;
+      --muted: #5b687a;
+      --primary: #111721;
+      --on-primary: #ffffff;
+      --primary-container: #e2eaf6;
+      --secondary: #145bc4;
+      --secondary-container: #e4eeff;
+      --on-secondary-container: #113f90;
+      --tertiary: #00765e;
+      --tertiary-container: #d7f6ea;
+      --warn: #b45309;
+      --warn-container: #fef3c7;
+      --error: #bc303b;
+      --error-container: #ffe8ea;
+      --on-error-container: #82212d;
+      --outline: #9faaba;
+      --line: #dde2e9;
+      --shadow-sm: 0 2px 10px rgba(21, 27, 37, 0.04);
+      --shadow-md: 0 10px 28px rgba(21, 27, 37, 0.06);
+      --sail-ink: #151b25;
+      --sail-blue: #4288ef;
+      --horizon-blue: #2363b3;
+      --horizon-ink: #183661;
+      --horizon-navy: #102e58;
+      --radius-lg: 22px;
+      --radius-md: 16px;
+      --radius-sm: 12px;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0e1117;
+      --bg-grad-top: rgba(25, 47, 82, 0.34);
+      --sidebar: #141922;
+      --surface: #1a1f28;
+      --surface-variant: #242c38;
+      --surface-hover: #212834;
+      --text: #edf1f7;
+      --muted: #a7b2c2;
+      --primary: #f1f5fc;
+      --on-primary: #111721;
+      --primary-container: #293954;
+      --secondary: #8cb8ff;
+      --secondary-container: #192f52;
+      --on-secondary-container: #bbd7ff;
+      --tertiary: #6fdec0;
+      --tertiary-container: #14382f;
+      --warn: #fbbf24;
+      --warn-container: rgba(245, 158, 11, 0.16);
+      --error: #ff9297;
+      --error-container: #421f28;
+      --on-error-container: #ffc5c9;
+      --outline: #758295;
+      --line: #323a47;
+      --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.35);
+      --sail-ink: #edf1f7;
+      --sail-blue: #5c9eff;
+      --horizon-blue: #88b9ff;
+      --horizon-ink: #cadffb;
+      --horizon-navy: #6999eb;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: linear-gradient(180deg, var(--bg-grad-top) 0%, var(--bg) 28%, var(--bg) 100%);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    input, select, textarea, code, .selectable { user-select: text; }
+
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--outline); }
+
+    .app {
+      display: grid;
+      grid-template-columns: 236px 1fr;
+      height: 100vh;
+    }
+
+    /* Sidebar — crisp, airy, maritime Apple-style rail */
+    .sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      padding: 20px 14px 16px;
+      gap: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 8px 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .wordmark {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .wordmark-text {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      color: var(--text);
+      line-height: 1;
+    }
+    .ver-tag {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-variant);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+
+    .live-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 12px;
+      border-radius: 13px;
+      background: var(--tertiary-container);
+      color: var(--tertiary);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .live-pill.locked {
+      background: var(--error-container);
+      color: var(--error);
+    }
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 10.5px 13px;
+      border-radius: 13px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.14s, color 0.14s;
+    }
+    .nav-btn:hover { background: var(--surface-variant); color: var(--text); }
+    .nav-btn.active {
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+      font-weight: 700;
+    }
+    .nav-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+    .sidebar-foot {
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    /* Mobile-parity StopButton pill */
+    .estop-pill {
+      width: 100%;
+      border: 0;
+      background: var(--error-container);
+      color: var(--error);
+      border-radius: 999px;
+      padding: 10px 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: filter 0.14s, transform 0.08s;
+    }
+    .estop-pill:hover { filter: brightness(0.96); }
+    .estop-pill:active { transform: scale(0.98); }
+    .estop-sq {
+      width: 10px;
+      height: 10px;
+      border-radius: 2.5px;
+      background: currentColor;
+    }
+    .estop-pill.resume {
+      background: var(--tertiary-container);
+      color: var(--tertiary);
+    }
+    .foot-row { display: flex; gap: 6px; }
+    .icon-pill {
+      flex: 1;
+      border: 0;
+      background: var(--surface-variant);
+      color: var(--muted);
+      border-radius: 11px;
+      padding: 8px 9px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.14s, color 0.14s;
+    }
+    .icon-pill:hover { color: var(--text); filter: brightness(0.97); }
+
+    /* Main Workspace */
+    .main {
+      overflow-y: auto;
+      padding: 24px 30px 36px;
+    }
+    .page { display: none; max-width: 1000px; margin: 0 auto; }
+    .page.active { display: block; animation: fadeIn 0.16s ease-out; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+    .page-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .page-title { margin: 0; font-size: 23px; font-weight: 800; letter-spacing: 0.2px; }
+    .page-sub { margin: 5px 0 0; font-size: 13px; color: var(--muted); }
+
+    /* Hero Banner featuring exact Horizon.kt maritime illustration */
+    .hero-card {
+      background: linear-gradient(125deg, var(--surface) 0%, var(--surface) 58%, var(--secondary-container) 100%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 20px 24px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 18px;
+      display: grid;
+      grid-template-columns: 1fr 270px;
+      align-items: center;
+      gap: 18px;
+      overflow: hidden;
+      position: relative;
+    }
+    .hero-title { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.3px; }
+    .hero-sub { margin: 6px 0 14px; font-size: 13px; color: var(--muted); line-height: 1.55; }
+    .hero-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .hero-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface-variant);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .hero-chip.accent { background: var(--secondary-container); color: var(--on-secondary-container); }
+    .hero-chip.ok { background: var(--tertiary-container); color: var(--tertiary); }
+    .horizon-box {
+      width: 270px;
+      height: 146px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .boat-bob {
+      transform-origin: 200px 135px;
+      animation: sailBob 3.4s ease-in-out infinite alternate;
+    }
+    @keyframes sailBob {
+      0% { transform: translateY(-2.2px) rotate(-1.3deg); }
+      100% { transform: translateY(2.2px) rotate(1.3deg); }
+    }
+
+    .warn-banner {
+      display: none;
+      background: var(--warn-container);
+      color: var(--warn);
+      border-radius: var(--radius-md);
+      padding: 13px 18px;
+      margin-bottom: 16px;
+      font-size: 13px;
+      font-weight: 600;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .warn-banner.show { display: flex; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 15px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .stat-k { font-size: 12px; color: var(--muted); font-weight: 500; }
+    .stat-v { font-size: 15px; font-weight: 800; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 14px;
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* Buttons matching Android PilotTheme (Obsidian primary pills + soft tinted pills) */
+    .btn {
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 8.5px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.14s, border-color 0.14s, transform 0.08s;
+    }
+    .btn:hover { background: var(--surface-variant); }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: transparent;
+      color: var(--on-primary);
+    }
+    .btn-primary:hover { filter: opacity(0.9); background: var(--primary); }
+    .btn-accent {
+      background: var(--secondary);
+      border-color: transparent;
+      color: #ffffff;
+    }
+    .btn-accent:hover { filter: brightness(1.06); background: var(--secondary); }
+    .btn-danger {
+      background: var(--error-container);
+      border-color: transparent;
+      color: var(--error);
+    }
+    .btn-danger:hover { filter: brightness(0.96); background: var(--error-container); }
+
+    .seg {
+      display: inline-flex;
+      background: var(--surface-variant);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 5.5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.14s;
+    }
+    .seg button.active {
+      background: var(--surface);
+      color: var(--secondary);
+      box-shadow: var(--shadow-sm);
+    }
+    .seg button:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .input {
+      background: var(--surface-variant);
+      border: 1.5px solid transparent;
+      color: var(--text);
+      border-radius: 13px;
+      padding: 9px 13px;
+      font-size: 13px;
+      outline: none;
+      width: 100%;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .input:focus { border-color: var(--secondary); background: var(--surface); }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    /* QR Panel */
+    .qr-wrap { display: flex; gap: 15px; align-items: center; margin-top: 6px; }
+    .qr-box {
+      width: 156px;
+      height: 156px;
+      padding: 8px;
+      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid var(--line);
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      box-shadow: var(--shadow-sm);
+    }
+    .qr-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .mono {
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      background: var(--surface-variant);
+      border-radius: 11px;
+      padding: 8px 11px;
+      word-break: break-all;
+      color: var(--text);
+    }
+
+    /* Pills & Mobile-style Material 3 Switch */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3.5px 9.5px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: var(--surface-variant);
+      color: var(--muted);
+    }
+    .pill.ok { background: var(--tertiary-container); color: var(--tertiary); }
+    .pill.accent { background: var(--secondary-container); color: var(--on-secondary-container); }
+    .pill.warn { background: var(--warn-container); color: var(--warn); }
+    .pill.danger { background: var(--error-container); color: var(--error); }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 25px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: var(--surface-variant);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: 0.18s;
+    }
+    .slider:before {
+      content: "";
+      position: absolute;
+      height: 19px;
+      width: 19px;
+      left: 3px;
+      top: 3px;
+      border-radius: 50%;
+      background: var(--outline);
+      transition: 0.18s;
+    }
+    .switch input:checked + .slider { background: var(--secondary); }
+    .switch input:checked + .slider:before { transform: translateX(19px); background: #ffffff; }
+
+    /* AI Tool Cards — Exact Android AgentBadge rounded-square brand icons! */
+    .tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .tool-card {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .tool-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .tool-head-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .agent-badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      font-size: 16px;
+      font-weight: 800;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+    }
+    .tool-name { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .tool-model { font-size: 11.5px; color: var(--secondary); font-weight: 600; margin-top: 2px; }
+    .tool-desc { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .caps { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    /* Orca Roles Grid */
+    .role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .role-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      padding: 12px 15px;
+    }
+    .role-item select {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 6.5px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      min-width: 132px;
+      cursor: pointer;
+    }
+
+    /* Island Preview Stage */
+    .island-stage {
+      background: radial-gradient(circle at 50% 0%, var(--secondary-container), transparent 72%), var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 30px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .mock-island {
+      background: linear-gradient(180deg, #162136 0%, #0b111d 100%);
+      border: 1px solid rgba(140, 184, 255, 0.36);
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.24), 0 0 22px rgba(20, 91, 196, 0.16);
+      border-radius: 999px;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 324px;
+      color: #f8fafc;
+    }
+    .mock-badge {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: rgba(66, 136, 239, 0.24);
+      border: 1.5px solid rgba(140, 184, 255, 0.78);
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: #8cb8ff;
+    }
+    .wave { display: flex; align-items: center; gap: 3px; margin-left: auto; }
+    .wave i {
+      display: block;
+      width: 3px;
+      border-radius: 3px;
+      background: linear-gradient(180deg, #5c9eff, #6fdec0);
+      animation: eq 1.1s ease-in-out infinite;
+    }
+    .wave i:nth-child(1) { height: 8px; animation-delay: 0s; }
+    .wave i:nth-child(2) { height: 15px; animation-delay: 0.15s; }
+    .wave i:nth-child(3) { height: 20px; animation-delay: 0.3s; }
+    .wave i:nth-child(4) { height: 13px; animation-delay: 0.45s; }
+    .wave i:nth-child(5) { height: 18px; animation-delay: 0.6s; }
+    @keyframes eq { 0%, 100% { transform: scaleY(0.5); } 50% { transform: scaleY(1.15); } }
+
+    .setting-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 13px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .setting-row:last-child { border-bottom: 0; }
+    .setting-title { font-size: 14px; font-weight: 700; }
+    .setting-sub { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+
+    .list-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .list-item:last-child { border-bottom: 0; }
+
+    .toast {
+      position: fixed;
+      top: 18px;
+      right: 24px;
+      background: var(--primary);
+      color: var(--on-primary);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      transform: translateY(-8px);
+      pointer-events: none;
+      transition: opacity 0.18s, transform 0.18s;
+      z-index: 999;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 900px) {
+      .hero-card, .stats-grid, .two-col, .tool-grid, .role-grid { grid-template-columns: 1fr; }
+      .horizon-box { width: 100%; height: 120px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <!-- Exact PilotWordmark from Android Horizon.kt -->
+      <div class="brand">
+        <div class="wordmark">
+          <svg width="31" height="31" viewBox="0 0 36 36" fill="none">
+            <path d="M1 25 C10 20 14 8 23 2 C20 9 18 16 20 22 Q9 22 1 25 Z" fill="var(--sail-ink)"/>
+            <path d="M25 6 Q25 16 34 24 L23 22 Q21 15 25 6 Z" fill="var(--sail-blue)"/>
+            <path d="M1 28 C12 22 23 27 35 26 C23 36 14 28 1 28 Z" fill="var(--sail-ink)"/>
+          </svg>
+          <span class="wordmark-text">掌舵</span>
+        </div>
+        <span class="ver-tag" id="sbVer">v0.6.0</span>
+      </div>
+
+      <div class="live-pill" id="sbLiveBadge">
+        <span class="live-dot"></span>
+        <span id="sbLiveText">服务在线 · :8790</span>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-page="home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+          概览与扫码
+        </button>
+        <button class="nav-btn" data-page="orca">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L14.8 8.6L22 9.4L16.6 14L18.2 21L12 17.3L5.8 21L7.4 14L2 9.4L9.2 8.6L12 2Z"/></svg>
+          AI 工具中心
+        </button>
+        <button class="nav-btn" data-page="island">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/><path d="M13.5 10v4M16.5 11v2"/></svg>
+          桌面灵动岛
+        </button>
+        <button class="nav-btn" data-page="tasks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h4l3-7 4 14 3-7h2"/></svg>
+          任务与诊断
+        </button>
+        <button class="nav-btn" data-page="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          设备与设置
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button class="estop-pill" id="estopBtn">
+          <span class="estop-sq"></span>
+          <span id="estopLabel">急停</span>
+        </button>
+        <div class="foot-row">
+          <button class="icon-pill" id="themeBtn">深色模式</button>
+          <button class="icon-pill" id="hideTrayBtn" title="最小化到托盘保持手机连接">隐藏托盘</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- Page 1: Overview & Pair -->
+      <section class="page active" id="page-home">
+        <!-- Hero Banner matching Android Horizon.kt visual identity -->
+        <div class="hero-card">
+          <div>
+            <h1 class="hero-title" id="homeDeviceTitle">连接你的手机，随时掌舵电脑</h1>
+            <p class="hero-sub">手机端统一操控本机全部 AI 助手、25 FPS 实时看屏触控与硬件级急停安全门；所有凭据、画面与指令仅保存在你自己的电脑本地。</p>
+            <div class="hero-chips">
+              <span class="hero-chip ok" id="heroLanChip">局域网：检测中</span>
+              <span class="hero-chip accent" id="heroVpnChip">异地组网：检测中</span>
+              <span class="hero-chip" id="heroAiChip">可用 AI：检测中</span>
+              <button class="btn" style="padding:5px 12px;font-size:12px;" id="refreshAllBtn">刷新状态</button>
+            </div>
+          </div>
+          <!-- Exact Horizon.kt serene sunset & bobbing sailboat illustration -->
+          <div class="horizon-box">
+            <svg viewBox="0 0 400 220" width="270" height="148" fill="none">
+              <defs>
+                <radialGradient id="glowBlue" cx="50%" cy="60%" r="50%">
+                  <stop offset="0%" stop-color="var(--horizon-blue)" stop-opacity="0.16"/>
+                  <stop offset="100%" stop-color="var(--horizon-blue)" stop-opacity="0"/>
+                </radialGradient>
+                <linearGradient id="sunGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#FFB481" stop-opacity="0.9"/>
+                  <stop offset="100%" stop-color="#FFD8AE" stop-opacity="0.25"/>
+                </linearGradient>
+                <linearGradient id="hillGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="var(--horizon-blue)" stop-opacity="0"/>
+                  <stop offset="30%" stop-color="var(--horizon-blue)" stop-opacity="0.12"/>
+                  <stop offset="52%" stop-color="var(--horizon-blue)" stop-opacity="0.18"/>
+                  <stop offset="76%" stop-color="var(--horizon-blue)" stop-opacity="0.11"/>
+                  <stop offset="100%" stop-color="var(--horizon-blue)" stop-opacity="0"/>
+                </linearGradient>
+                <linearGradient id="mainSail" x1="0" y1="0" x2="0.6" y2="1">
+                  <stop offset="0%" stop-color="#99CCFF"/>
+                  <stop offset="55%" stop-color="#5C9EFF"/>
+                  <stop offset="100%" stop-color="#1A4797"/>
+                </linearGradient>
+                <linearGradient id="jibSail" x1="0" y1="0" x2="0.8" y2="1">
+                  <stop offset="0%" stop-color="#FFFFFF"/>
+                  <stop offset="60%" stop-color="#E1F1FF"/>
+                  <stop offset="100%" stop-color="#88BBF9"/>
+                </linearGradient>
+              </defs>
+              <circle cx="199" cy="133" r="108" fill="url(#glowBlue)"/>
+              <circle cx="252" cy="92" r="27" fill="url(#sunGrad)"/>
+              <path d="M0 124 Q35 117 60 108 C98 89 76 102 122 110 C143 113 174 130 227 128 C260 121 278 88 308 99 Q360 113 400 125 L400 135 L0 135 Z" fill="url(#hillGrad)"/>
+              <path d="M0 131 Q42 123 70 116 C105 99 90 111 136 119 C165 123 185 133 238 130 C272 124 288 99 318 109 Q366 121 400 132 L400 140 L0 140 Z" fill="url(#hillGrad)"/>
+              <!-- Delicate ocean ripples -->
+              <g stroke="var(--horizon-blue)" stroke-linecap="round">
+                <line x1="120" y1="150" x2="276" y2="150" stroke-width="2.4" stroke-opacity="0.32"/>
+                <line x1="152" y1="159" x2="244" y2="159" stroke-width="2.2" stroke-opacity="0.26"/>
+                <line x1="168" y1="168" x2="226" y2="168" stroke-width="2.0" stroke-opacity="0.20"/>
+                <line x1="180" y1="177" x2="214" y2="177" stroke-width="1.8" stroke-opacity="0.15"/>
+                <line x1="88" y1="145" x2="108" y2="145" stroke-width="1.4" stroke-opacity="0.22"/>
+                <line x1="292" y1="146" x2="318" y2="146" stroke-width="1.4" stroke-opacity="0.22"/>
+                <line x1="112" y1="165" x2="132" y2="165" stroke-width="1.2" stroke-opacity="0.16"/>
+                <line x1="266" y1="166" x2="288" y2="166" stroke-width="1.2" stroke-opacity="0.16"/>
+              </g>
+              <!-- Gulls -->
+              <g stroke="var(--horizon-ink)" stroke-width="1.6" stroke-linecap="round" stroke-opacity="0.68" fill="none">
+                <path d="M104 74 Q110 74 112 78 Q114 72 122 70"/>
+                <path d="M124 56 Q131 56 134 61 Q136 54 145 52"/>
+                <path d="M254 42 Q259 42 261 45 Q263 40 269 39"/>
+              </g>
+              <!-- Gently bobbing sailboat -->
+              <g class="boat-bob">
+                <line x1="208" y1="27" x2="195" y2="141" stroke="var(--horizon-navy)" stroke-width="1.7"/>
+                <path d="M208 28 Q202 24 191 30 Q197 31 207 35 Z" fill="#FA7556"/>
+                <path d="M203 40 C185 58 157 92 148 131 Q170 122 192 127 Z" fill="url(#mainSail)"/>
+                <path d="M211 51 Q217 96 246 129 Q227 121 201 127 Z" fill="url(#jibSail)"/>
+                <polygon points="174,138 179,131 210,131 217,138" fill="var(--horizon-navy)"/>
+                <polygon points="145,137 254,133 233,148 163,148" fill="var(--horizon-navy)"/>
+                <polygon points="153,140 247,137 243,140 158,143" fill="#5C9EFF"/>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="warn-banner" id="workdirWarn">
+          <span id="workdirWarnText">尚未配置 Codex 工作目录：Codex 编程任务需要你授权一个项目目录。</span>
+          <button class="btn btn-primary" id="quickPickWorkdirBtn">立即选择目录</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-k">局域网地址 (Wi-Fi)</div>
+            <div class="stat-v" id="stLan">—</div>
+            <div class="stat-sub">同 Wi-Fi 优先直连 · 低延迟</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-k">异地组网 / 远程</div>
+            <div class="stat-v" id="stVpn">未开启</div>
+            <div class="stat-sub" id="stVpnSub">支持蒲公英 / Tailscale</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-k">本机就绪 AI</div>
+            <div class="stat-v" id="stAiCount">—</div>
+            <div class="stat-sub" id="stAsrLabel">检测语音能力中…</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-k">已配对手机</div>
+            <div class="stat-v" id="stDevCount">0 台</div>
+            <div class="stat-sub" id="stViewers">实时看屏连接：0</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h2>
+              <span>手机扫码连接</span>
+              <div class="seg" id="qrModeSeg">
+                <button data-mode="lan" class="active">局域网</button>
+                <button data-mode="vpn">组网远程</button>
+                <button data-mode="public">公网穿透</button>
+              </div>
+            </h2>
+            <div class="qr-wrap">
+              <div class="qr-box"><img id="pairQrImg" alt="配对二维码" /></div>
+              <div style="flex:1;min-width:160px;display:flex;flex-direction:column;gap:10px;">
+                <div style="font-size:12.5px;color:var(--muted);line-height:1.5;">打开手机「掌舵 App」点「扫码连接」，配对后自动同步 Wi-Fi 与组网双地址：</div>
+                <div class="mono" id="pairUrlBox">生成中…</div>
+                <div class="row" style="gap:7px;">
+                  <button class="btn btn-primary" style="padding:7px 13px;font-size:12.5px;" id="regenQrBtn">刷新配对码</button>
+                  <button class="btn" style="padding:7px 12px;font-size:12.5px;" id="copyPairBtn">复制链接</button>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);" id="qrCountdown">一次性邀请码 · 5 分钟有效</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>
+              <span>Android 掌舵 App</span>
+              <span class="pill accent" id="apkVerPill">检测中</span>
+            </h2>
+            <div class="qr-wrap" id="apkQrWrap">
+              <div class="qr-box"><img id="apkQrImg" alt="下载 App 二维码" /></div>
+              <div style="flex:1;min-width:160px;display:flex;flex-direction:column;gap:10px;">
+                <div style="font-size:12.5px;color:var(--muted);line-height:1.5;">手机浏览器扫码直接下载安装（覆盖安装自动保留原配对）：</div>
+                <div class="mono" id="apkUrlBox">—</div>
+                <div class="row">
+                  <button class="btn btn-accent" id="pushApkBtn">推送更新到手机</button>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);" id="apkMetaLine">签名校验已就绪</div>
+              </div>
+            </div>
+            <div id="apkMissingHint" style="display:none;font-size:13px;color:var(--muted);line-height:1.6;">
+              当前目录未发现本地 APK，手机浏览器可直接扫描左侧配对码打开网页版驾驶舱。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Page 2: Orca AI Tool Center -->
+      <section class="page" id="page-orca">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">AI 工具中心</h1>
+            <p class="page-sub">与手机端同步的本机工具目录与角色分工，真实检测能力边界，不虚报在线</p>
+          </div>
+          <div class="row">
+            <button class="btn" id="orcaPickWorkdirBtn">设置 Codex 目录</button>
+            <button class="btn btn-primary" id="orcaProbeBtn">重新检测本机 AI</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>已发现与内置 AI 工具</span>
+            <span style="font-size:12px;font-weight:500;color:var(--muted);" id="orcaWorkdirLabel">Codex 目录：未配置</span>
+          </h2>
+          <div class="tool-grid" id="toolGrid"></div>
+        </div>
+
+        <div class="card">
+          <h2><span>Orca 角色分工（手机说“让文案助手写…”自动路由）</span></h2>
+          <div class="role-grid" id="roleGrid"></div>
+        </div>
+
+        <div class="card">
+          <h2><span>登记自定义桌面 AI（仅作为快速启动入口）</span></h2>
+          <div class="row">
+            <input id="customNameInput" class="input" style="max-width:190px;" placeholder="工具名（如 Cursor）" />
+            <input id="customPathInput" class="input" style="flex:1;min-width:220px;" placeholder="程序 .exe 完整路径" />
+            <button class="btn" id="pickExeBtn">浏览 .exe</button>
+            <button class="btn btn-primary" id="addCustomBtn">添加工具</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Page 3: Dynamic Island Studio -->
+      <section class="page" id="page-island">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">桌面灵动岛</h1>
+            <p class="page-sub">原生 60fps 逐像素透明黑曜石胶囊 · 鼠标穿透不抢焦点 · 投屏自动隐身</p>
+          </div>
+          <button class="btn btn-primary" id="previewIslandBtn">立即在桌面演示 9 秒动效</button>
+        </div>
+
+        <div class="island-stage">
+          <div class="mock-island">
+            <div class="mock-badge">✦</div>
+            <div>
+              <div style="font-size:14px;font-weight:700;" id="islMockTitle">掌舵灵动岛就绪</div>
+              <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;" id="islMockSub">贴合顶部居中 · 自动避让全屏视频/游戏</div>
+            </div>
+            <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="row">
+            <span class="pill accent" id="islRendererPill">渲染器：win32_layered_60fps</span>
+            <span class="pill" id="islLumePill">Lume 联动：检测中</span>
+            <span class="pill" id="islCapturePill">投屏防录屏：检测中</span>
+            <span class="pill" id="islAnchorPill">锚点：standalone_top</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>灵动岛行为开关</span></h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">启用桌面状态条（灵动岛）</div>
+              <div class="setting-sub">手机语音听写、切换 AI、执行任务、高危审批或急停时在桌面顶部弹性弹出，空闲自动收起</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swIslandEnabled"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">自动贴合 Lume 位置跟随</div>
+              <div class="setting-sub">检测到顶部 Lume 胶囊时自动停靠在其正下方（零修改 Lume 文件）；未装 Lume 则自动顶部居中</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swIslandFollow"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">手机看屏时自动防录屏隐身</div>
+              <div class="setting-sub">通过 Windows WDA_EXCLUDEFROMCAPTURE 让手机远程画面永远看不到灵动岛，杜绝画中画循环</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swIslandHideCap"><span class="slider"></span></label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Page 4: Tasks & Telemetry -->
+      <section class="page" id="page-tasks">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">实时任务与性能诊断</h1>
+            <p class="page-sub">查看最近手机派发流水，以及单调时钟采集的 P50 / P95 分段延迟（绝不保存语音或正文隐私）</p>
+          </div>
+          <button class="btn" id="refreshTasksBtn">刷新数据</button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-k">抓屏耗时 (P50 / P95)</div><div class="stat-v" id="dmCap">—</div><div class="stat-sub">ms</div></div>
+          <div class="stat-card"><div class="stat-k">JPEG 编码 (P50 / P95)</div><div class="stat-v" id="dmEnc">—</div><div class="stat-sub">ms</div></div>
+          <div class="stat-card"><div class="stat-k">画面帧体积 (P50 / P95)</div><div class="stat-v" id="dmKb">—</div><div class="stat-sub">KB</div></div>
+          <div class="stat-card"><div class="stat-k">卡顿 / 重连统计</div><div class="stat-v" id="dmNet">—</div><div class="stat-sub">停顿 / 重连次数</div></div>
+        </div>
+
+        <div class="card">
+          <h2><span>最近手机任务流水</span></h2>
+          <div id="taskList"><div style="color:var(--muted);font-size:13px;">加载中…</div></div>
+        </div>
+      </section>
+
+      <!-- Page 5: Devices, Network & Security -->
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">设备、网络与安全设置</h1>
+            <p class="page-sub">管理已配对手机权限、远程穿透、高危确认 PIN、开机自启与云端版本更新</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>已配对设备管理</span></h2>
+          <div id="deviceList"><div style="color:var(--muted);font-size:13px;">加载中…</div></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h2><span>远程穿透与网络链路</span></h2>
+            <div style="font-size:13px;color:var(--muted);line-height:1.75;margin-bottom:14px;" id="netDetailBox">加载中…</div>
+            <div class="row">
+              <button class="btn btn-primary" id="startCfBtn">开启 Cloudflare HTTPS 穿透</button>
+              <button class="btn" id="stopCfBtn">关闭穿透</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span>高危确认 PIN 与工作目录</span></h2>
+            <div class="row" style="margin-bottom:10px;">
+              <input id="pinInput" type="password" class="input" style="flex:1;" placeholder="设置 4-32 位高危确认 PIN" />
+              <button class="btn btn-primary" id="savePinBtn">保存 PIN</button>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:12px;" id="pinStatusLine">PIN 状态：检测中</div>
+            <div class="row">
+              <input id="workdirInput" type="text" class="input" style="flex:1;" placeholder="Codex 允许访问的项目目录" />
+              <button class="btn" id="pickWorkdirBtn2">浏览</button>
+              <button class="btn" id="saveWorkdirBtn">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>系统与云端更新</span></h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Windows 开机登录自动启动</div>
+              <div class="setting-sub">开机登录桌面后静默启动在托盘，手机随时可连（低权限用户任务，非系统服务）</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="swAutostart"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">GitHub Releases 云端更新</div>
+              <div class="setting-sub" id="cloudUpdateLine">检查最新电脑端与手机端版本（SHA-256 强制校验）</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="checkCloudBtn">检查更新</button>
+              <button class="btn btn-accent" id="applyPcBtn" style="display:none;">一键更新电脑端</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">本机配置与日志目录</div>
+              <div class="setting-sub mono" style="margin-top:6px;" id="dataDirLine">—</div>
+            </div>
+            <div class="row">
+              <button class="btn" id="openDataDirBtn">打开文件夹</button>
+              <button class="btn btn-danger" id="quitAppBtn">彻底退出掌舵</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentQrMode = "lan";
+    let lastLocalInfo = null;
+    let qrExpiresAt = 0;
+    let lastPairUrl = "";
+    let toastTimer = null;
+
+    /* Exact Android Theme.kt AgentBadge palette & crisp glyphs */
+    const AGENT_BRANDS = {
+      codex:       { color: "#147963", glyph: ">_" },
+      chatgpt:     { color: "#147963", glyph: ">_" },
+      antigravity: { color: "#5851CD", glyph: "△" },
+      gemini:      { color: "#1A73E8", glyph: "✦" },
+      dsh:         { color: "#285DCD", glyph: "≈" },
+      deepseek:    { color: "#285DCD", glyph: "≈" },
+      workbuddy:   { color: "#AA531B", glyph: "◈" },
+      doubao:      { color: "#B63F77", glyph: "❖" },
+      freefall:    { color: "#0974A9", glyph: "◎" },
+      ccswitch:    { color: "#7749B9", glyph: "⚡" },
+      ollama:      { color: "#54627A", glyph: "⬡" },
+    };
+
+    function toast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function hasNativeApi() {
+      return !!(window.pywebview && window.pywebview.api);
+    }
+
+    // Navigation
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const page = btn.dataset.page;
+        document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+        if (page === "orca") loadTools();
+        if (page === "tasks") loadTasksAndDiag();
+        if (page === "settings") syncNativeAutostart();
+      });
+    });
+
+    // Day (Light) default matching Android PilotTheme!
+    const savedTheme = localStorage.getItem("pilot_desktop_theme") || "light";
+    document.documentElement.dataset.theme = savedTheme;
+    $("themeBtn").textContent = savedTheme === "dark" ? "浅色模式" : "深色模式";
+    $("themeBtn").addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem("pilot_desktop_theme", next);
+      $("themeBtn").textContent = next === "dark" ? "浅色模式" : "深色模式";
+    });
+
+    $("hideTrayBtn").addEventListener("click", () => {
+      if (hasNativeApi()) {
+        window.pywebview.api.hide_to_tray();
+      } else {
+        toast("当前在浏览器中查看，直接关闭标签页即可（托盘程序会继续运行）");
+      }
+    });
+
+    $("quitAppBtn").addEventListener("click", () => {
+      if (!confirm("确定彻底退出掌舵电脑端？退出后手机将断开连接。")) return;
+      if (hasNativeApi()) {
+        window.pywebview.api.quit_app();
+      } else {
+        toast("请右键桌面右下角掌舵小帆船托盘图标选择「退出掌舵」");
+      }
+    });
+
+    async function loadLocalInfo() {
+      const r = await fetch("/api/v1/local-info");
+      const d = await r.json();
+      lastLocalInfo = d;
+
+      $("sbVer").textContent = `v${d.version}`;
+      $("homeDeviceTitle").textContent = `${d.device_name} · 随时掌舵你的电脑`;
+
+      const locked = !!d.estop_locked;
+      $("sbLiveBadge").classList.toggle("locked", locked);
+      $("sbLiveText").textContent = locked ? "急停已锁定（已阻输入）" : `服务在线 · :${d.port}`;
+      const ebtn = $("estopBtn");
+      ebtn.classList.toggle("resume", locked);
+      $("estopLabel").textContent = locked ? "恢复控制" : "急停";
+
+      const ep = (d.tunnel && d.tunnel.endpoints) || {};
+      const lanUrl = ep.lan_url || `http://127.0.0.1:${d.port}`;
+      const vpnUrl = ep.vpn_url || "";
+      const pubUrl = ep.public_url || "";
+      const lanClean = lanUrl.replace(/^https?:\/\//, "");
+      const vpnClean = vpnUrl ? vpnUrl.replace(/^https?:\/\//, "") : "";
+
+      $("stLan").textContent = lanClean;
+      $("stVpn").textContent = vpnClean || (pubUrl ? "Cloudflare 公网" : "未开启");
+      $("stVpnSub").textContent = ep.vpn_provider === "pgy" ? "蒲公英异地组网在线" : (ep.vpn_provider === "tailscale" ? "Tailscale 组网在线" : "可开启蒲公英 / Tailscale");
+
+      $("heroLanChip").textContent = `Wi-Fi：${lanClean}`;
+      $("heroVpnChip").textContent = vpnClean ? `组网：${vpnClean}` : "异地组网：未开启";
+
+      const asr = d.asr_capabilities || {};
+      $("stAsrLabel").textContent = asr.label || "支持手机语音识别";
+
+      const activeDevs = (d.devices || []).filter((x) => !x.revoked);
+      $("stDevCount").textContent = `${activeDevs.length} 台`;
+      $("stViewers").textContent = `实时看屏连接：${d.active_viewers || 0}`;
+
+      const wWarn = $("workdirWarn");
+      wWarn.classList.toggle("show", !d.agent_workdir_valid);
+      $("workdirInput").value = d.agent_workdir || "";
+      $("orcaWorkdirLabel").textContent = d.agent_workdir_valid ? `Codex 目录：${d.agent_workdir}` : "Codex 目录：未配置";
+
+      document.querySelectorAll("#qrModeSeg button").forEach((b) => {
+        const m = b.dataset.mode;
+        if (m === "vpn") b.disabled = !vpnUrl;
+        if (m === "public") b.disabled = !pubUrl;
+      });
+      if (currentQrMode === "vpn" && !vpnUrl) currentQrMode = "lan";
+      if (currentQrMode === "public" && !pubUrl) currentQrMode = "lan";
+      document.querySelectorAll("#qrModeSeg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === currentQrMode));
+
+      if (d.apk_available) {
+        $("apkQrWrap").style.display = "flex";
+        $("apkMissingHint").style.display = "none";
+        const base = (currentQrMode === "vpn" && vpnUrl) ? vpnUrl : ((currentQrMode === "public" && pubUrl) ? pubUrl : lanUrl);
+        const apkLink = `${base.replace(/\/$/, "")}/app.apk`;
+        $("apkVerPill").textContent = `v${d.apk_version || d.version} · ${d.apk_size_mb} MB`;
+        $("apkUrlBox").textContent = apkLink;
+        $("apkQrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(apkLink)}`;
+        $("apkMetaLine").textContent = `Build code ${d.apk_version_code || "?"} · SHA-256 ${(d.apk_sha256 || "").slice(0, 14)}…`;
+      } else {
+        $("apkQrWrap").style.display = "none";
+        $("apkMissingHint").style.display = "block";
+        $("apkVerPill").textContent = "Web 模式";
+      }
+
+      // Island state
+      const isl = d.island || {};
+      $("swIslandEnabled").checked = !!isl.enabled;
+      $("swIslandFollow").checked = isl.follow_lume !== false;
+      $("swIslandHideCap").checked = isl.hide_when_captured !== false;
+      $("islRendererPill").textContent = `渲染器：${isl.renderer || "win32_layered_60fps"}`;
+      $("islLumePill").textContent = isl.lume_detected ? "Lume 联动：已检测到顶部胶囊" : "Lume 联动：未检测到（顶部居中）";
+      $("islLumePill").className = `pill ${isl.lume_detected ? "ok" : ""}`;
+      $("islCapturePill").textContent = isl.capture_excluded ? "投屏防录屏：已生效" : "投屏防录屏：待窗口启动";
+      $("islCapturePill").className = `pill ${isl.capture_excluded ? "ok" : "warn"}`;
+      $("islAnchorPill").textContent = `锚点：${isl.anchor_mode || "standalone_top"}`;
+      $("islMockTitle").textContent = isl.enabled ? (isl.title || "掌舵灵动岛已开启") : "桌面灵动岛当前未开启";
+      $("islMockSub").textContent = isl.lume_detected ? "已识别你的 Lume，将在正下方丝滑跟随" : "不依赖 Lume，独立悬浮于屏幕顶部正中";
+
+      // Devices list
+      const dl = $("deviceList");
+      if (!activeDevs.length) {
+        dl.innerHTML = `<div style="color:var(--muted);font-size:13px;">尚无已配对手机，去「概览与扫码」扫一扫即可配对。</div>`;
+      } else {
+        dl.innerHTML = activeDevs.map((dev) => `
+          <div class="list-item">
+            <div>
+              <div style="font-weight:700;font-size:14px;">${esc(dev.name)} <span class="pill ok" style="margin-left:6px;">有效</span></div>
+              <div style="font-size:12px;color:var(--muted);margin-top:3px;">ID：${esc(dev.device_id)} · 最近活跃：${esc(dev.last_seen_ts)}</div>
+            </div>
+            <button class="btn btn-danger" onclick="revokeDevice('${esc(dev.device_id)}')">吊销断开</button>
+          </div>
+        `).join("");
+      }
+
+      const t = d.tunnel || {};
+      $("netDetailBox").innerHTML = `
+        <div><b>局域网 IP：</b>${esc((t.lan_ips || []).join(" / ") || "未检测到")}</div>
+        <div><b>异地组网 IP：</b>${esc((t.vpn_ips || []).join(" / ") || "未检测到")} ${t.vpn_provider ? `(${esc(t.vpn_provider)})` : ""}</div>
+        <div><b>Cloudflare 穿透：</b>${t.public_tunnel_active ? `<span style="color:var(--tertiary);font-weight:700;">运行中 · ${esc(t.url)}</span>` : "未开启"}</div>
+      `;
+      $("pinStatusLine").textContent = d.pin_configured ? "PIN 状态：已启用（执行高危系统命令或全权限需验证 PIN）" : "PIN 状态：未设置（建议设置 4-32 位安全码）";
+      $("dataDirLine").textContent = d.data_dir || "—";
+
+      renderCloudUpdate(d.cloud_update);
+    }
+
+    function renderCloudUpdate(cu) {
+      if (!cu || !cu.checked) return;
+      if (!cu.ok) {
+        $("cloudUpdateLine").textContent = `检查提示：${cu.error || "暂未获取到云端版本"}`;
+        return;
+      }
+      if (cu.pc_update_available) {
+        $("cloudUpdateLine").textContent = `发现云端新版 v${cu.latest_version}（当前 v${cu.current_version}），点击右侧即可原地自动更新！`;
+        $("applyPcBtn").style.display = "inline-flex";
+      } else {
+        $("cloudUpdateLine").textContent = `当前已是最新版 v${cu.current_version}（云端最新 v${cu.latest_version}）`;
+        $("applyPcBtn").style.display = "none";
+      }
+    }
+
+    async function refreshQr(mode = currentQrMode) {
+      currentQrMode = mode;
+      document.querySelectorAll("#qrModeSeg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+      const r = await fetch(`/api/v1/invites?mode=${encodeURIComponent(mode)}`, { method: "POST" });
+      const d = await r.json();
+      if (!d.ok) return;
+      lastPairUrl = d.pair_url;
+      qrExpiresAt = Date.now() + (d.expires_in_s || 300) * 1000;
+      $("pairUrlBox").textContent = d.pair_url;
+      $("pairQrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(d.pair_url)}`;
+      if (lastLocalInfo && lastLocalInfo.apk_available) {
+        const apkLink = `${(d.preferred_base_url || "").replace(/\/$/, "")}/app.apk`;
+        $("apkUrlBox").textContent = apkLink;
+        $("apkQrImg").src = `/api/v1/qr.png?data=${encodeURIComponent(apkLink)}`;
+      }
+    }
+
+    setInterval(() => {
+      if (!qrExpiresAt) return;
+      const rem = Math.max(0, Math.floor((qrExpiresAt - Date.now()) / 1000));
+      const m = Math.floor(rem / 60);
+      const s = String(rem % 60).padStart(2, "0");
+      $("qrCountdown").textContent = rem > 0 ? `一次性邀请码 · 剩余 ${m}:${s}` : "二维码已过期，请点击「刷新配对码」";
+    }, 1000);
+
+    document.querySelectorAll("#qrModeSeg button").forEach((b) => {
+      b.addEventListener("click", () => { if (!b.disabled) refreshQr(b.dataset.mode); });
+    });
+    $("regenQrBtn").addEventListener("click", () => refreshQr(currentQrMode).then(() => toast("已生成新的配对二维码")));
+    $("copyPairBtn").addEventListener("click", async () => {
+      if (!lastPairUrl) return;
+      try { await navigator.clipboard.writeText(lastPairUrl); toast("配对链接已复制到剪贴板"); } catch { toast("请手动选中链接复制"); }
+    });
+    $("pushApkBtn").addEventListener("click", async () => {
+      const r = await fetch("/api/v1/apk/notify", { method: "POST" });
+      const d = await r.json();
+      toast(d.ok ? `已向在线手机广播 v${d.version} 升级通知` : (d.detail || "推送失败"));
+    });
+
+    $("estopBtn").addEventListener("click", async () => {
+      const locked = !!(lastLocalInfo && lastLocalInfo.estop_locked);
+      const url = locked ? "/api/v1/local-resume" : "/api/v1/local-stop";
+      const r = await fetch(url, { method: "POST" });
+      const d = await r.json();
+      toast(d.ok ? (locked ? "已恢复控制" : "已触发全局急停，本机远程输入已拦截") : "操作失败");
+      await loadLocalInfo();
+    });
+
+    async function loadTools() {
+      const r = await fetch("/api/v1/tools");
+      const d = await r.json();
+      if (!d.ok) return;
+      const tools = d.tools || [];
+      const roles = d.roles || [];
+      const availCount = tools.filter((t) => t.available).length;
+      $("stAiCount").textContent = `${availCount} / ${tools.length} 可用`;
+      $("heroAiChip").textContent = `本机 AI：${availCount} 个就绪`;
+
+      const statusText = {
+        ready: ["直连就绪", "ok"],
+        window_relay_ready: ["窗口投递", "accent"],
+        installed_needs_setup: ["待配置", "warn"],
+        installed_launch_only: ["仅启动", "warn"],
+        offline: ["离线", ""],
+        disabled: ["已停用", ""],
+        not_installed: ["未安装", ""],
+      };
+      $("toolGrid").innerHTML = tools.map((t) => {
+        const [sl, sc] = statusText[t.status] || [t.status, ""];
+        const brand = AGENT_BRANDS[String(t.id || "").toLowerCase()] || { color: "#225CC4", glyph: "✦" };
+        const caps = t.capabilities || {};
+        const pills = [
+          caps.can_read_reply ? "可回传" : "",
+          caps.can_select_model ? "可选模型" : "",
+          caps.can_attach_screenshot ? "可看图" : "",
+          caps.can_stop_confirm ? "可确认急停" : "",
+          t.transport === "window_relay" ? "结果看电脑" : "",
+        ].filter(Boolean);
+        return `
+          <div class="tool-card">
+            <div class="tool-top">
+              <div class="tool-head-left">
+                <div class="agent-badge" style="background:${brand.color};">${brand.glyph}</div>
+                <div style="min-width:0;">
+                  <div class="tool-name">${esc(t.name)} <span class="pill ${sc}">${esc(sl)}</span></div>
+                  <div class="tool-model">${esc(t.model_label || "")}</div>
+                </div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" ${t.enabled ? "checked" : ""} onchange="toggleTool('${esc(t.id)}', this.checked)">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="tool-desc">${esc(t.detail || t.role_desc || "")}</div>
+            <div class="caps">${pills.map((p) => `<span class="pill">${esc(p)}</span>`).join("")}</div>
+          </div>
+        `;
+      }).join("");
+
+      const enabledChoices = tools.filter((t) => t.enabled && (t.available || t.installed));
+      $("roleGrid").innerHTML = roles.map((role) => `
+        <div class="role-item">
+          <div>
+            <div style="font-weight:700;font-size:13.5px;">${esc(role.label)}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${esc(role.description)}</div>
+          </div>
+          <select onchange="saveRole('${esc(role.id)}', this.value)">
+            <option value="">自动匹配</option>
+            ${enabledChoices.map((c) => `<option value="${esc(c.id)}" ${role.agent_id === c.id ? "selected" : ""}>${esc(c.short_name)}</option>`).join("")}
+          </select>
+        </div>
+      `).join("");
+    }
+
+    window.toggleTool = async (id, enabled) => {
+      const r = await fetch(`/api/v1/tools/${encodeURIComponent(id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (r.ok) { toast(enabled ? "已启用工具" : "已停用工具"); loadTools(); }
+    };
+
+    window.saveRole = async (roleId, agentId) => {
+      const r = await fetch("/api/v1/roles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roles: { [roleId]: agentId } }),
+      });
+      if (r.ok) { toast("已更新角色分工"); loadTools(); }
+    };
+
+    $("orcaProbeBtn").addEventListener("click", async () => {
+      toast("正在扫描本机 AI 工具…");
+      await fetch("/api/v1/tools/probe", { method: "POST" });
+      await loadTools();
+      await loadLocalInfo();
+      toast("本机 AI 工具扫描完成");
+    });
+
+    async function pickAndSaveWorkdir() {
+      let chosen = "";
+      if (hasNativeApi()) {
+        chosen = await window.pywebview.api.pick_folder(lastLocalInfo?.agent_workdir || "");
+      } else {
+        chosen = prompt("请输入 Codex 项目工作目录完整路径：", lastLocalInfo?.agent_workdir || "") || "";
+      }
+      if (!chosen) return;
+      const r = await fetch("/api/v1/workdir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workdir: chosen }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        toast("工作目录已保存");
+        await loadLocalInfo();
+        await loadTools();
+      } else {
+        toast(d.detail || "保存目录失败");
+      }
+    }
+    $("quickPickWorkdirBtn").addEventListener("click", pickAndSaveWorkdir);
+    $("orcaPickWorkdirBtn").addEventListener("click", pickAndSaveWorkdir);
+    $("pickWorkdirBtn2").addEventListener("click", pickAndSaveWorkdir);
+
+    $("saveWorkdirBtn").addEventListener("click", async () => {
+      const r = await fetch("/api/v1/workdir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workdir: $("workdirInput").value.trim() }),
+      });
+      const d = await r.json();
+      toast(r.ok && d.ok ? "工作目录已保存" : (d.detail || "保存失败"));
+      await loadLocalInfo();
+      await loadTools();
+    });
+
+    $("pickExeBtn").addEventListener("click", async () => {
+      if (!hasNativeApi()) { toast("请粘贴 .exe 完整路径"); return; }
+      const p = await window.pywebview.api.pick_exe();
+      if (p) $("customPathInput").value = p;
+    });
+    $("addCustomBtn").addEventListener("click", async () => {
+      const name = $("customNameInput").value.trim();
+      const exe_path = $("customPathInput").value.trim();
+      if (!name || !exe_path) { toast("请填写工具名称与 .exe 路径"); return; }
+      const r = await fetch("/api/v1/tools/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, exe_path }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        $("customNameInput").value = "";
+        $("customPathInput").value = "";
+        toast("已登记启动入口");
+        loadTools();
+      } else {
+        toast(d.detail || "登记失败");
+      }
+    });
+
+    // Island Studio
+    async function saveIslandCfg() {
+      const body = {
+        enabled: $("swIslandEnabled").checked,
+        follow_lume: $("swIslandFollow").checked,
+        hide_when_captured: $("swIslandHideCap").checked,
+      };
+      const r = await fetch("/api/v1/island/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) {
+        toast(body.enabled ? "灵动岛配置已生效" : "已隐藏桌面灵动岛");
+        await loadLocalInfo();
+      }
+    }
+    $("swIslandEnabled").addEventListener("change", saveIslandCfg);
+    $("swIslandFollow").addEventListener("change", saveIslandCfg);
+    $("swIslandHideCap").addEventListener("change", saveIslandCfg);
+    $("previewIslandBtn").addEventListener("click", async () => {
+      $("swIslandEnabled").checked = true;
+      await fetch("/api/v1/island/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      });
+      const r = await fetch("/api/v1/island/preview", { method: "POST" });
+      if (r.ok) toast("正在屏幕顶部演示 9 秒灵动岛全动效（请看顶部正中！）");
+      await loadLocalInfo();
+    });
+
+    // Tasks & Diagnostics
+    async function loadTasksAndDiag() {
+      const [tr, dr] = await Promise.all([
+        fetch("/api/v1/local-tasks?limit=30").then((x) => x.json()),
+        fetch("/api/v1/diagnostics").then((x) => x.json()),
+      ]);
+      if (dr.ok && dr.telemetry) {
+        const m = dr.telemetry.metrics || {};
+        const fmt = (k) => m[k] && m[k].p50_ms != null ? `${Math.round(m[k].p50_ms)} / ${Math.round(m[k].p95_ms)}ms` : "暂无采样";
+        $("dmCap").textContent = fmt("capture_ms");
+        $("dmEnc").textContent = fmt("encode_ms");
+        const fs = dr.telemetry.frame_size || {};
+        $("dmKb").textContent = fs.p50_kb != null ? `${fs.p50_kb} / ${fs.p95_kb}` : "暂无采样";
+        const cnt = dr.telemetry.counters || {};
+        $("dmNet").textContent = `${cnt.stream_stalls || 0} / ${cnt.stream_reconnects || 0}`;
+      }
+      const list = (tr.tasks || []);
+      if (!list.length) {
+        $("taskList").innerHTML = `<div style="color:var(--muted);font-size:13px;">还没有任务记录，用手机发一句指令试试吧。</div>`;
+      } else {
+        $("taskList").innerHTML = list.map((t) => `
+          <div class="list-item">
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-weight:700;">#${t.local_id}</span>
+                <span class="pill accent">${esc(t.agent)}</span>
+                <span class="pill ${t.state === "done" ? "ok" : (t.state === "failed" || t.state === "stopped" ? "danger" : "warn")}">${esc(t.outcome || t.state)}</span>
+                <span style="font-size:11.5px;color:var(--muted);">${esc(t.created_ts || "")}</span>
+              </div>
+              <div style="font-size:13px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.text)}</div>
+              ${t.reply ? `<div style="font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">回复：${esc(t.reply)}</div>` : ""}
+            </div>
+          </div>
+        `).join("");
+      }
+    }
+    $("refreshTasksBtn").addEventListener("click", () => loadTasksAndDiag().then(() => toast("已刷新任务与延迟数据")));
+
+    // Devices, Tunnel, PIN, Autostart, Updates
+    window.revokeDevice = async (devId) => {
+      if (!confirm(`确定吊销设备 ${devId}？该手机需重新扫码才能连接。`)) return;
+      const r = await fetch(`/api/v1/devices/${encodeURIComponent(devId)}/revoke`, { method: "POST" });
+      if (r.ok) { toast("已吊销该设备"); loadLocalInfo(); }
+    };
+
+    $("startCfBtn").addEventListener("click", async () => {
+      toast("正在启动 Cloudflare HTTPS 穿透（约 5-10 秒）…");
+      const r = await fetch("/api/v1/tunnel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start" }) });
+      const d = await r.json();
+      toast(d.ok ? "Cloudflare 穿透已开启" : "启动失败，请确认本机已安装 cloudflared");
+      await loadLocalInfo();
+      if (d.ok) await refreshQr("public");
+    });
+    $("stopCfBtn").addEventListener("click", async () => {
+      await fetch("/api/v1/tunnel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "stop" }) });
+      toast("已关闭公网穿透");
+      await loadLocalInfo();
+      await refreshQr("lan");
+    });
+
+    $("savePinBtn").addEventListener("click", async () => {
+      const pin = $("pinInput").value.trim();
+      const r = await fetch("/api/v1/pin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }) });
+      const d = await r.json();
+      if (r.ok && d.ok) { $("pinInput").value = ""; toast("安全 PIN 已保存"); loadLocalInfo(); }
+      else toast(d.detail || "PIN 长度需为 4-32 位");
+    });
+
+    async function syncNativeAutostart() {
+      if (!hasNativeApi()) return;
+      try {
+        const on = await window.pywebview.api.get_autostart();
+        $("swAutostart").checked = !!on;
+      } catch {}
+    }
+    $("swAutostart").addEventListener("change", async () => {
+      if (!hasNativeApi()) { toast("请在桌面端窗口或托盘菜单切换开机自启"); return; }
+      const target = $("swAutostart").checked;
+      const ok = await window.pywebview.api.set_autostart(target);
+      if (ok) toast(target ? "已开启登录自动启动" : "已关闭登录自动启动");
+      else { $("swAutostart").checked = !target; toast("修改开机自启失败"); }
+    });
+
+    $("openDataDirBtn").addEventListener("click", () => {
+      if (hasNativeApi()) window.pywebview.api.open_data_dir();
+      else toast("目录路径已显示在左侧");
+    });
+
+    $("checkCloudBtn").addEventListener("click", async () => {
+      toast("正在检查 GitHub 云端发布…");
+      const r = await fetch("/api/v1/updates/check", { method: "POST" });
+      const d = await r.json();
+      renderCloudUpdate(d.cloud);
+      toast(d.cloud?.pc_update_available ? `发现新版 v${d.cloud.latest_version}` : "检查完成");
+    });
+    $("applyPcBtn").addEventListener("click", async () => {
+      toast("正在下载并校验更新包，完成后将自动重启…");
+      const r = await fetch("/api/v1/updates/apply-pc", { method: "POST" });
+      const d = await r.json();
+      toast(d.ok ? "更新就绪，正在重启掌舵…" : (d.detail || d.error || "更新失败"));
+    });
+
+    $("refreshAllBtn").addEventListener("click", async () => {
+      await loadLocalInfo();
+      await loadTools();
+      toast("状态已刷新");
+    });
+
+    // Boot
+    (async () => {
+      await loadLocalInfo();
+      await refreshQr(currentQrMode);
+      await loadTools();
+      window.addEventListener("pywebviewready", syncNativeAutostart);
+      syncNativeAutostart();
+      setInterval(() => {
+        if (!document.hidden) loadLocalInfo().catch(() => {});
+      }, 6000);
+    })();
+  </script>
+</body>
+</html>

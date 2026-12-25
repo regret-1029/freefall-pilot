@@ -108,13 +108,65 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             raise HTTPException(status_code=403, detail="/pair is only accessible locally on the PC")
         return FileResponse(WEB_DIR / "pair.html", media_type="text/html; charset=utf-8")
 
+    @app.get("/desktop", response_class=HTMLResponse)
+    async def desktop_page(request: Request) -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="/desktop is only accessible locally on the PC")
+        desk = WEB_DIR / "desktop.html"
+        if desk.exists():
+            return FileResponse(desk, media_type="text/html; charset=utf-8")
+        return FileResponse(WEB_DIR / "pair.html", media_type="text/html; charset=utf-8")
+
+    @app.post("/api/v1/desktop/show")
+    async def show_desktop_window(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        shown = state.request_show_desktop()
+        return {"ok": True, "shown": shown}
+
+    @app.get("/api/v1/local-tasks")
+    async def local_tasks(request: Request, limit: int = 30) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        return {
+            "ok": True,
+            "estop_locked": state.stop_gate.is_stopped,
+            "pending_confirms": state.ledger.list_pending_confirms(),
+            "tasks": state.ledger.list_tasks(limit=max(1, min(limit, 100))),
+        }
+
+    @app.post("/api/v1/local-stop")
+    async def local_emergency_stop(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        receipt = await state.agents.emergency_stop_all(actor="local-desktop", source_ip=_client_ip(request))
+        return {"ok": True, "receipt": receipt}
+
+    @app.post("/api/v1/local-resume")
+    async def local_resume_control(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="loopback-only")
+        gen = state.stop_gate.resume()
+        state.ledger.audit(actor="local-desktop", action="resume_control", target=f"gen={gen}", risk="medium", outcome="ok", source_ip=_client_ip(request))
+        state.bus.publish("control.resumed", ok=True, generation=gen, actor="local-desktop")
+        return {"ok": True, "estop_locked": state.stop_gate.is_stopped, "generation": gen}
+
     @app.post("/api/v1/invites")
-    async def create_invite(request: Request) -> dict[str, Any]:
+    async def create_invite(request: Request, mode: str = "auto") -> dict[str, Any]:
         if not _is_loopback_request(request):
             auth.require_device_or_internal(request)
         code = secrets.token_urlsafe(18)
         state.ledger.create_invite(code, ttl_s=300)
-        base = state.tunnel.preferred_base_url().rstrip("/")
+        ep = state.tunnel.client_endpoints()
+        m = (mode or "auto").strip().lower()
+        if m == "lan" and ep.get("lan_url"):
+            base = str(ep["lan_url"]).rstrip("/")
+        elif m == "vpn" and ep.get("vpn_url"):
+            base = str(ep["vpn_url"]).rstrip("/")
+        elif m == "public" and ep.get("public_url"):
+            base = str(ep["public_url"]).rstrip("/")
+        else:
+            base = state.tunnel.preferred_base_url().rstrip("/")
         pair_url = f"{base}/?invite={code}"
         state.ledger.audit(actor="local-pc", action="create_invite", target="qr_invite", source_ip=_client_ip(request))
         return {
@@ -123,6 +175,7 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             "expires_in_s": 300,
             "pair_url": pair_url,
             "preferred_base_url": base,
+            "mode": m,
         }
 
     @app.get("/api/v1/qr.png")
@@ -217,8 +270,11 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             "version": __version__,
             "device_name": state.cfg.device_name,
             "port": state.cfg.port,
+            "data_dir": str(state.cfg.resolved_data_dir()),
             "agent_workdir": wd_raw,
             "agent_workdir_valid": wd_valid,
+            "estop_locked": state.stop_gate.is_stopped,
+            "active_viewers": int(state.brain.active_mjpeg_viewers),
             "warnings": warnings,
             "brain": state.brain.status_snapshot(),
             "tunnel": state.tunnel.info(),
