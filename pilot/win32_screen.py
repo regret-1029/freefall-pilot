@@ -193,6 +193,24 @@ class CapturedFrame:
     target_hwnd: int | None = None
     cursor_x: int | None = None
     cursor_y: int | None = None
+    capture_ms: float = 0.0
+    encode_ms: float = 0.0
+    quality_tier: str = "native"
+
+
+@dataclass(frozen=True)
+class RawScreenCapture:
+    ts: float
+    image: Image.Image
+    display_id: int
+    screen_left: int
+    screen_top: int
+    screen_width: int
+    screen_height: int
+    target_hwnd: int | None
+    cursor_x: int | None
+    cursor_y: int | None
+    capture_ms: float
 
 
 def get_cursor_pos() -> tuple[int, int] | None:
@@ -508,25 +526,15 @@ def get_primary_display_geometry() -> tuple[int, int, int, int]:
         return 0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
 
 
-def capture_screen_jpeg(
-    seq: int,
+def capture_raw_screen(
     *,
-    max_edge: int = 3840,
-    jpeg_quality: int = 94,
-    subsampling: int = 0,
     display_index: int = 1,
     target_hwnd: int | None = None,
     draw_cursor: bool = True,
-    fast_scale: bool = False,
-) -> CapturedFrame | None:
-    """Capture primary monitor or a specific top-level window region with live virtual cursor.
-
-    When `target_hwnd` is specified and the window is closed, minimized, invisible, or cannot be
-    located cleanly, returns `None` instead of silently expanding capture to the full desktop.
-    Uses thread-local persistent `mss` + crisp `BOX` area-averaging + `4:4:4` JPEG (`subsampling=0`)
-    so desktop UI text remains razor-sharp at 13-16 FPS without GDI nearest-neighbor jaggedness.
-    """
+) -> RawScreenCapture | None:
+    """Grab primary monitor or a specific top-level window ONCE so multiple quality tiers share capture."""
     ensure_dpi_aware()
+    t0 = time.perf_counter()
     ts = time.monotonic()
     left, top, sw, sh = 0, 0, 1920, 1080
     used_hwnd: int | None = None
@@ -566,8 +574,7 @@ def capture_screen_jpeg(
         left, top, sw, sh = int(grab_box["left"]), int(grab_box["top"]), int(grab_box["width"]), int(grab_box["height"])
 
         raw = sct.grab(grab_box)
-        # Zero-copy view into mss buffer; resize allocates a fresh image below (copy only when unresized)
-        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
+        img = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1).copy()
     except Exception:
         _TLS.mss_instance = None
         if target_hwnd is not None:
@@ -577,6 +584,37 @@ def capture_screen_jpeg(
         img = ImageGrab.grab().convert("RGB")
         sw, sh = img.size
 
+    cursor = get_cursor_pos() if draw_cursor else None
+    capture_ms = (time.perf_counter() - t0) * 1000.0
+    return RawScreenCapture(
+        ts=ts,
+        image=img,
+        display_id=display_index,
+        screen_left=left,
+        screen_top=top,
+        screen_width=sw,
+        screen_height=sh,
+        target_hwnd=used_hwnd,
+        cursor_x=cursor[0] if cursor else None,
+        cursor_y=cursor[1] if cursor else None,
+        capture_ms=capture_ms,
+    )
+
+
+def encode_frame_jpeg(
+    raw: RawScreenCapture,
+    seq: int,
+    *,
+    max_edge: int = 3840,
+    jpeg_quality: int = 94,
+    subsampling: int = 0,
+    draw_cursor: bool = True,
+    fast_scale: bool = False,
+    quality_tier: str = "native",
+) -> CapturedFrame:
+    """Resize and JPEG-encode a `RawScreenCapture` for a specific quality tier."""
+    t_enc = time.perf_counter()
+    img = raw.image
     w, h = img.size
     if max(w, h) > max_edge > 0:
         scale = max_edge / float(max(w, h))
@@ -585,12 +623,11 @@ def capture_screen_jpeg(
         resample = Image.Resampling.BOX if fast_scale else Image.Resampling.BILINEAR
         img = img.resize((nw, nh), resample)
         w, h = nw, nh
-    elif draw_cursor:
+    elif draw_cursor and raw.cursor_x is not None and raw.cursor_y is not None:
         img = img.copy()
 
-    cursor = get_cursor_pos() if draw_cursor else None
-    if cursor is not None:
-        _draw_cursor_on_image(img, cursor[0], cursor[1], left, top, sw, sh)
+    if draw_cursor and raw.cursor_x is not None and raw.cursor_y is not None:
+        _draw_cursor_on_image(img, raw.cursor_x, raw.cursor_y, raw.screen_left, raw.screen_top, raw.screen_width, raw.screen_height)
 
     buf = io.BytesIO()
     img.save(
@@ -600,20 +637,74 @@ def capture_screen_jpeg(
         subsampling=subsampling,
         optimize=False,
     )
+    encode_ms = (time.perf_counter() - t_enc) * 1000.0
     return CapturedFrame(
         seq=seq,
-        ts=ts,
+        ts=raw.ts,
         jpeg=buf.getvalue(),
         width=w,
         height=h,
-        display_id=display_index,
-        screen_left=left,
-        screen_top=top,
-        screen_width=sw,
-        screen_height=sh,
-        target_hwnd=used_hwnd,
-        cursor_x=cursor[0] if cursor else None,
-        cursor_y=cursor[1] if cursor else None,
+        display_id=raw.display_id,
+        screen_left=raw.screen_left,
+        screen_top=raw.screen_top,
+        screen_width=raw.screen_width,
+        screen_height=raw.screen_height,
+        target_hwnd=raw.target_hwnd,
+        cursor_x=raw.cursor_x,
+        cursor_y=raw.cursor_y,
+        capture_ms=raw.capture_ms,
+        encode_ms=encode_ms,
+        quality_tier=quality_tier,
+    )
+
+
+def reencode_jpeg_bytes(
+    jpeg_bytes: bytes,
+    *,
+    max_edge: int,
+    jpeg_quality: int,
+    subsampling: int = 2,
+) -> tuple[bytes, int, int, float]:
+    """Re-encode JPEG bytes when a custom/mock capture_fn supplies only JPEG (no RawScreenCapture)."""
+    t0 = time.perf_counter()
+    im = Image.open(io.BytesIO(jpeg_bytes)).convert("RGB")
+    w, h = im.size
+    if max(w, h) > max_edge > 0:
+        scale = max_edge / float(max(w, h))
+        nw = max(2, int(round(w * scale)))
+        nh = max(2, int(round(h * scale)))
+        im = im.resize((nw, nh), Image.Resampling.BOX)
+        w, h = nw, nh
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=max(20, min(95, jpeg_quality)), subsampling=subsampling, optimize=False)
+    return buf.getvalue(), w, h, (time.perf_counter() - t0) * 1000.0
+
+
+def capture_screen_jpeg(
+    seq: int,
+    *,
+    max_edge: int = 3840,
+    jpeg_quality: int = 94,
+    subsampling: int = 0,
+    display_index: int = 1,
+    target_hwnd: int | None = None,
+    draw_cursor: bool = True,
+    fast_scale: bool = False,
+    quality_tier: str = "native",
+) -> CapturedFrame | None:
+    """Capture primary monitor or a specific top-level window region with live virtual cursor."""
+    raw = capture_raw_screen(display_index=display_index, target_hwnd=target_hwnd, draw_cursor=draw_cursor)
+    if raw is None:
+        return None
+    return encode_frame_jpeg(
+        raw,
+        seq,
+        max_edge=max_edge,
+        jpeg_quality=jpeg_quality,
+        subsampling=subsampling,
+        draw_cursor=draw_cursor,
+        fast_scale=fast_scale,
+        quality_tier=quality_tier,
     )
 
 

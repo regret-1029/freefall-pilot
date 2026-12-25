@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 import sys
 import time
 import urllib.parse
@@ -14,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
+from ..brain.viewport import TIER_CODES, TIER_PRESETS, normalize_quality
 from ..desktop_actions import execute_builtin_voice_command
 from ..security import classify_command
 from ..stop_gate import ControlLockedError
@@ -252,7 +254,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             raise HTTPException(status_code=400, detail=f"unsupported input action: {act}")
 
         state.power.touch()
-        state.brain.request_immediate_frame()
+        state.brain.request_immediate_frame(from_input=True)
         if act not in ("move_rel", "key_down", "key_up"):
             state.ledger.audit(actor=actor, action="manual_input", target=act, risk="low", outcome="ok", source_ip=ip)
         return {"ok": True, "action": act}
@@ -350,7 +352,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
 
                 if ok_run:
                     state.power.touch()
-                    state.brain.request_immediate_frame()
+                    state.brain.request_immediate_frame(from_input=True)
         except WebSocketDisconnect:
             pass
         except Exception:
@@ -453,6 +455,11 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                         "exec_message": str(cmd_res.get("message") or "已执行"),
                     }
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        state.telemetry.record_ms(
+            "voice_asr_ms",
+            float(elapsed_ms),
+            error=not bool(res.get("ok")),
+        )
         state.ledger.audit(
             actor=actor,
             action="voice_command" if execute else "transcribe",
@@ -465,55 +472,186 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
 
     @app.websocket("/api/v1/screen/ws")
     async def screen_ws(ws: WebSocket) -> None:
-        """Zero-bufferbloat 1-frame-in-flight binary JPEG WebSocket stream with client ACK flow control.
+        """Per-session isolated, zero-bufferbloat 1-frame-in-flight binary JPEG WebSocket stream.
 
-        Eliminates TCP send-buffer frame buildup on 5G/relay links: the server sends at most ONE
-        frame in flight, waits for the client's 1-byte ACK, then jumps straight to the newest frame.
+        - Supports `?proto=2` 16-byte binary header (`FFP2` + seq + quality_gen + tier + flags + encode_ms + capture_ms)
+          and stays 100% backward-compatible with older clients (`proto=1` raw JPEG).
+        - Per-viewer quality isolation: a second device never overwrites the first device's quality tier.
+        - Adaptive `auto` mode: smooth `1280px` LAN / `1024px` remote while active, auto-delivers a crisp
+          `1920px 4:4:4` settle frame after >=350ms idle, and fast-steps down on congestion/ACK stalls.
+        - Strict ACK backpressure: never piles extra frames onto a stalled socket when ACK times out.
         """
         raw_tok = ws.cookies.get(COOKIE_NAME) or ws.headers.get("x-pilot-token", "") or ws.query_params.get("token", "")
         dev = state.ledger.authenticate_device(raw_tok)
         if dev is None:
             await ws.close(code=4401)
             return
-        q_init = (ws.query_params.get("quality") or "").strip().lower()
-        if q_init in ("turbo", "smooth", "hd", "ultra", "native"):
-            state.brain.set_stream_quality(q_init)
+
+        proto = int(ws.query_params.get("proto") or "1") if str(ws.query_params.get("proto") or "1").isdigit() else 1
+        is_remote = str(ws.query_params.get("remote") or "0").strip().lower() in ("1", "true", "yes")
+        q_init = normalize_quality(ws.query_params.get("quality") or "auto")
+        viewer_id = "scrws-" + uuid.uuid4().hex[:8]
         await ws.accept()
 
-        lease_id = "scrws-" + uuid.uuid4().hex[:8]
-        state.power.acquire(lease_id)
-        state.brain.active_mjpeg_viewers += 1
+        state.power.acquire(viewer_id)
+        vinfo = state.brain.register_stream_viewer(viewer_id, q_init, is_remote=is_remote, quality_gen=1)
         last_seq = -1
+        last_sent_tier = ""
+        quality_gen = 1
+        user_quality = vinfo["quality"]
+        effective_tier = vinfo["effective_tier"]
+        sent_settle_for_seq = -1
+        fast_acks = 0
+        consecutive_stalls = 0
+        awaiting_ack = False
+        sent_at = 0.0
+
+        ack_event = asyncio.Event()
+        quality_event = asyncio.Event()
+        disconnected = asyncio.Event()
+
+        def _parse_quality_msg(text: str) -> tuple[str, int] | None:
+            if not text.startswith("q:"):
+                return None
+            parts = text[2:].strip().split(":")
+            nq = normalize_quality(parts[0])
+            ngen = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdigit() else (quality_gen + 1)
+            return nq, ngen
+
+        async def _rx_loop() -> None:
+            nonlocal user_quality, quality_gen, effective_tier, last_seq, sent_settle_for_seq, fast_acks
+            try:
+                while True:
+                    msg_txt = await ws.receive_text()
+                    q_upd = _parse_quality_msg(msg_txt)
+                    if q_upd is not None:
+                        user_quality, quality_gen = q_upd
+                        effective_tier = state.brain.resolve_effective_tier(user_quality, is_remote=is_remote)
+                        state.brain.update_stream_viewer(
+                            viewer_id,
+                            quality=user_quality,
+                            effective_tier=effective_tier,
+                            quality_gen=quality_gen,
+                        )
+                        last_seq = -1
+                        sent_settle_for_seq = -1
+                        fast_acks = 0
+                        quality_event.set()
+                        # A quality change also unblocks waiting so the new tier renders immediately
+                        ack_event.set()
+                    else:
+                        ack_event.set()
+            except Exception:
+                disconnected.set()
+                ack_event.set()
+                quality_event.set()
+
+        rx_task = asyncio.create_task(_rx_loop(), name=f"rx-{viewer_id}")
         try:
-            while True:
+            while not disconnected.is_set():
                 if state.brain.viewport_status != "ok":
                     await asyncio.sleep(0.25)
                     continue
-                # Grab the latest frame (or wait with zero polling lag until a fresh one lands)
+
+                if awaiting_ack:
+                    try:
+                        await asyncio.wait_for(ack_event.wait(), timeout=2.0)
+                    except TimeoutError:
+                        # Strict backpressure: NEVER push another frame while previous frame is un-ACKed!
+                        consecutive_stalls += 1
+                        state.telemetry.inc("stream_stalls")
+                        fast_acks = 0
+                        if user_quality == "auto" and effective_tier != "turbo":
+                            effective_tier = "turbo"
+                            state.brain.update_stream_viewer(viewer_id, effective_tier=effective_tier)
+                        if consecutive_stalls >= 2:
+                            await ws.close(code=1013, reason="ack_timeout_stall")
+                            break
+                        await ws.send_text(json.dumps({"type": "stall", "seq": last_seq, "tier": effective_tier}))
+                        continue
+
+                    if disconnected.is_set():
+                        break
+                    rtt_ms = (time.monotonic() - sent_at) * 1000.0
+                    state.telemetry.record_ms("screen_rtt_ms", rtt_ms)
+                    ack_event.clear()
+                    awaiting_ack = False
+                    consecutive_stalls = 0
+                    if user_quality == "auto" and not quality_event.is_set():
+                        if rtt_ms > 420.0 and effective_tier != "turbo":
+                            effective_tier = "turbo"
+                            fast_acks = 0
+                            state.brain.update_stream_viewer(viewer_id, effective_tier=effective_tier)
+                        elif rtt_ms < 220.0:
+                            fast_acks += 1
+                            target_base = "turbo" if is_remote else "smooth"
+                            if fast_acks >= 12 and effective_tier != target_base:
+                                effective_tier = target_base
+                                fast_acks = 0
+                                state.brain.update_stream_viewer(viewer_id, effective_tier=effective_tier)
+                        else:
+                            fast_acks = 0
+
+                quality_changed = quality_event.is_set()
+                if quality_changed:
+                    quality_event.clear()
+
+                idle_s = state.brain.seconds_since_last_input()
+                want_settle = (
+                    user_quality == "auto"
+                    and not is_remote
+                    and effective_tier in ("smooth", "turbo")
+                    and idle_s >= 0.35
+                    and last_seq > 0
+                    and sent_settle_for_seq != last_seq
+                )
+
                 frame = state.brain.latest_frame
-                if frame is None or frame.seq == last_seq:
-                    frame = await state.brain.wait_next_frame(last_seq, timeout=0.5)
-                if frame is None or frame.seq == last_seq:
+                if frame is None or (not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == effective_tier):
+                    frame = await state.brain.wait_next_frame(last_seq, timeout=0.25)
+                    if frame is None and (want_settle or quality_event.is_set()):
+                        frame = state.brain.latest_frame
+                if frame is None:
                     continue
-                last_seq = frame.seq
-                await ws.send_bytes(frame.jpeg)
-                # Backpressure barrier: wait for client's 1-byte ACK before sending next latest frame
-                try:
-                    ack = await asyncio.wait_for(ws.receive_text(), timeout=2.0)
-                    if ack.startswith("q:"):
-                        nq = ack[2:].strip().lower()
-                        if nq in ("turbo", "smooth", "hd", "ultra", "native"):
-                            state.brain.set_stream_quality(nq)
-                except TimeoutError:
-                    # Client stalled transiently; check socket liveness by continuing or dropping on send error
-                    pass
+                if not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == effective_tier:
+                    continue
+
+                send_tier = "hd" if want_settle else effective_tier
+                # Encode/fetch strictly at this viewer's requested tier (never send stale wrong-tier bytes!)
+                tiered = await asyncio.to_thread(state.brain.get_frame_for_tier, frame, send_tier)
+                last_seq = tiered.seq
+                last_sent_tier = send_tier
+                if want_settle:
+                    sent_settle_for_seq = tiered.seq
+
+                ack_event.clear()
+                if proto >= 2:
+                    t_code = TIER_CODES.get(send_tier, 2)
+                    flags = 1 if want_settle else 0
+                    hdr = struct.pack(
+                        "!4sIHBBHH",
+                        b"FFP2",
+                        tiered.seq & 0xFFFFFFFF,
+                        quality_gen & 0xFFFF,
+                        t_code,
+                        flags,
+                        min(65535, int(round(tiered.encode_ms))),
+                        min(65535, int(round(tiered.capture_ms))),
+                    )
+                    await ws.send_bytes(hdr + tiered.jpeg)
+                else:
+                    await ws.send_bytes(tiered.jpeg)
+                sent_at = time.monotonic()
+                awaiting_ack = True
         except WebSocketDisconnect:
             pass
         except Exception:
             pass
         finally:
-            state.brain.active_mjpeg_viewers = max(0, state.brain.active_mjpeg_viewers - 1)
-            state.power.release(lease_id)
+            if not rx_task.done():
+                rx_task.cancel()
+            state.brain.unregister_stream_viewer(viewer_id)
+            state.power.release(viewer_id)
 
     @app.get("/api/v1/screen.jpg")
     async def screen_jpg(request: Request) -> Response:

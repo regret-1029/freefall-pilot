@@ -53,7 +53,13 @@ private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
     else -> null
 }
 
-private fun qualityShortLabel(q: String, bmp: Bitmap? = null): String = when (q) {
+private fun qualityShortLabel(q: String, bmp: Bitmap? = null, activeTier: String = "", settle: Boolean = false): String = when (q) {
+    "auto" -> when {
+        settle -> "自动·高清"
+        activeTier == "turbo" -> "自动·极速"
+        activeTier == "hd" -> "自动·1080p"
+        else -> "自动流畅"
+    }
     "native", "ultra" -> when {
         bmp != null && bmp.width >= 3200 -> "4K原画"
         bmp != null && bmp.height >= 1000 -> "原画${bmp.height}p"
@@ -149,7 +155,7 @@ fun PilotAppRoot(vm: PilotViewModel) {
     }
 }
 
-private enum class Sheet { Agents, Windows, Apps, History, Settings }
+private enum class Sheet { Agents, Windows, Apps, History, Settings, Diagnostics }
 
 @Composable
 private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
@@ -202,6 +208,7 @@ private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
     fun open(next: Sheet) {
         focus.clearFocus()
         if (next == Sheet.Windows) vm.refreshWindows()
+        if (next == Sheet.Diagnostics) vm.loadDiagnostics()
         sheet = next
     }
     fun emergency() {
@@ -360,9 +367,17 @@ private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
                         Uri.parse("package:${context.packageName}")))
                 }.onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
             },
+            onOpenDiagnostics = { open(Sheet.Diagnostics) },
+            onToggleIsland = vm::toggleDesktopIsland,
+            onToggleFollowLume = vm::toggleIslandFollowLume,
             onCheckUpdate = vm::checkForUpdatesManual,
             onStartUpdate = { close(); vm.startApkUpdate() },
             onUnpair = { close(); vm.unpair() },
+        )
+        Sheet.Diagnostics -> DiagnosticsSheet(
+            state = state,
+            onRefresh = vm::loadDiagnostics,
+            onDismiss = close,
         )
         null -> Unit
     }
@@ -494,7 +509,7 @@ private fun DeviceBar(vm: PilotViewModel, state: PilotUiState, onWindows: () -> 
             modifier = Modifier.padding(horizontal = 3.dp),
         ) {
             Text(
-                qualityShortLabel(state.streamQuality, state.screenBitmap),
+                qualityShortLabel(state.streamQuality, state.screenBitmap, state.activeFrameTier, state.lastFrameIsSettle),
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -560,7 +575,7 @@ private fun LandscapeFullscreenCockpit(
                     onClick = vm::toggleFullscreenFill,
                 )
                 FsHudButton(
-                    qualityShortLabel(state.streamQuality, state.screenBitmap),
+                    qualityShortLabel(state.streamQuality, state.screenBitmap, state.activeFrameTier, state.lastFrameIsSettle),
                     Icons.Outlined.HighQuality,
                     active = state.streamQuality == "native" || state.streamQuality == "ultra",
                     onClick = vm::cycleStreamQuality,

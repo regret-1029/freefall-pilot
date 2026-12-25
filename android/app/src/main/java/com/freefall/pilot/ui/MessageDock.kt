@@ -39,12 +39,25 @@ import androidx.compose.ui.unit.sp
 internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolean, compact: Boolean,
     onTyping: (Boolean) -> Unit, onAgents: () -> Unit) {
     val reply = state.replyTargetTask
-    val target = reply?.agent ?: state.selectedAgent
-    val name = agentVisual(target).fallbackName
+    val target = reply?.agent ?: state.oneShotTargetAgent ?: state.selectedAgent
+    val targetInfo = state.status?.agents?.find { it.id == target }
+    val name = targetInfo?.shortName?.ifBlank { agentVisual(target).fallbackName } ?: agentVisual(target).fallbackName
+    val switchingName = state.agentSwitchingTo?.let { sid ->
+        state.status?.agents?.find { it.id == sid }?.shortName?.ifBlank { agentVisual(sid).fallbackName } ?: sid
+    }
+    val modelTag = when {
+        switchingName != null -> "正在切换 → $switchingName…"
+        state.selectionLegacyUnconfirmed -> "手机已选，旧版电脑未确认"
+        state.requestedModel != null -> "要求模型 ${state.requestedModel}"
+        targetInfo != null && !targetInfo.available -> "当前不可用"
+        targetInfo?.modelLabel?.isNotBlank() == true -> targetInfo.modelLabel
+        else -> "模型未回传"
+    }
+    val targetUnavailable = state.selectedTab == 0 && reply == null && targetInfo != null && !targetInfo.available
     val cs = MaterialTheme.colorScheme
     val staged = state.stagedAttachment
     val editing = typing || state.inputText.isNotEmpty()
-    val busy = state.submitting || state.isTranscribing || state.isRecording || state.stagingFrame
+    val busy = state.submitting || state.isTranscribing || state.isRecording || state.stagingFrame || state.agentSwitchingTo != null
     val selectable = !busy && reply == null
     val focus = remember { FocusRequester() }
     LaunchedEffect(typing) { if (typing) focus.requestFocus() }
@@ -100,6 +113,26 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                 }
             }
         }
+        if (state.ambiguousVoiceCandidates.isNotEmpty()) {
+            Surface(color = cs.secondaryContainer, shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("目标助手有多个匹配，请点选：", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = vm::clearAmbiguousVoiceCandidates, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Outlined.Close, "关闭候选", Modifier.size(16.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        state.ambiguousVoiceCandidates.forEach { cand ->
+                            AssistChip(
+                                onClick = { vm.pickAmbiguousCandidate(cand.id) },
+                                label = { Text(cand.name) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
         val pcDirect = state.selectedTab == 1
         Row(Modifier.height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -123,9 +156,33 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                     .clickable(enabled = selectable, role = Role.Button, onClickLabel = "切换助手", onClick = onAgents)
                     .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    AgentBadge(target, size = 24.dp)
-                    Text(if (reply == null) name else "$name · #${reply.localId}", style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (switchingName != null) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        AgentBadge(target, size = 24.dp)
+                    }
+                    Column(Modifier.weight(1f, fill = false)) {
+                        Text(
+                            when {
+                                switchingName != null -> "正在切换 → $switchingName"
+                                reply != null -> "回复 #${reply.localId} · $name"
+                                state.oneShotTargetAgent != null -> "本次交给 $name"
+                                else -> name
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (targetUnavailable) cs.error else cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            modelTag,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            color = if (targetUnavailable) cs.error else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (reply == null) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp), tint = cs.onSurfaceVariant)
                 }
             }
@@ -185,7 +242,10 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
                             inner()
                         }
                     })
-                FilledIconButton(onClick = { vm.submitInput() }, enabled = state.inputText.isNotBlank() && !busy) {
+                FilledIconButton(
+                    onClick = { vm.submitInput() },
+                    enabled = state.inputText.isNotBlank() && !busy && !targetUnavailable,
+                ) {
                     if (state.submitting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(Icons.Rounded.ArrowUpward, if (pcDirect) "执行电脑指令" else "发送给 $name")
                 }
@@ -260,6 +320,11 @@ internal fun VoiceHoldButton(
         recording || isPcVoice -> cs.onSecondary
         else -> cs.onPrimary
     }
+    val asrShort = when {
+        state.status?.asrCapabilities?.pcAsrReady == true -> " · 离线识别"
+        state.status?.asrCapabilities != null -> " · 手机识别"
+        else -> ""
+    }
     val label = if (compact) {
         when {
             state.isTranscribing -> "识别中"
@@ -273,9 +338,9 @@ internal fun VoiceHoldButton(
             recording && cancelling -> "松手取消"
             recording && isPcVoice -> "松手执行电脑指令 · 上滑取消"
             recording -> if (state.voiceAutoSend) "松手发送 · 上滑取消" else "松手转文字 · 上滑取消"
-            isPcVoice -> "按住说话 · 语音控电脑"
-            state.voiceAutoSend -> "按住说话 · 松手发送"
-            else -> "按住说话"
+            isPcVoice -> "按住说话 · 语音控电脑$asrShort"
+            state.voiceAutoSend -> "按住说话 · 松手发送$asrShort"
+            else -> "按住说话$asrShort"
         }
     }
     DisposableEffect(vm) {

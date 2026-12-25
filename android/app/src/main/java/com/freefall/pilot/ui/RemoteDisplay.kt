@@ -73,7 +73,7 @@ internal fun RemoteDisplay(
                 return Offset(offset.x.coerceIn(-x, x), offset.y.coerceIn(-y, y))
             }
             fun point(at: Offset, action: (Float, Float) -> Unit) {
-                if (!touchEnabled || state.streamInterrupted) return
+                if (!touchEnabled || state.streamInterrupted || state.awaitingFirstFrame) return
                 val pos = (at - center - bounded(pan, zoom)) / zoom
                 val x = .5f + pos.x / drawWidth
                 val y = .5f + pos.y / drawHeight
@@ -109,17 +109,37 @@ internal fun RemoteDisplay(
                     },
                 )
             }
-            if (state.streamInterrupted) {
+            if (state.streamInterrupted || state.awaitingFirstFrame) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)), contentAlignment = Alignment.Center) {
-                    Text("正在重连，已暂停点按", color = Color.White, fontSize = 14.sp)
+                    Text(
+                        if (state.streamInterrupted) "正在重连，已暂停点按" else "正在同步最新画面，暂缓点按…",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                    )
                 }
-            } else if (zoom > 1.01f) {
-                TextButton(
-                    onClick = { zoom = 1f; pan = Offset.Zero },
-                    colors = ButtonDefaults.textButtonColors(containerColor = Color.Black.copy(.68f)),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(if (immersive) 14.dp else 6.dp),
-                ) {
-                    Text("还原 ${"%.1f".format(zoom)}x", fontSize = 13.sp, color = Color.White)
+            } else {
+                if (state.screenStaleSeconds >= 2) {
+                    Surface(
+                        color = Color(0xCC92400E),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                    ) {
+                        Text(
+                            "画面已停留 ${state.screenStaleSeconds} 秒 · 请确认画面更新后再点按",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                if (zoom > 1.01f) {
+                    TextButton(
+                        onClick = { zoom = 1f; pan = Offset.Zero },
+                        colors = ButtonDefaults.textButtonColors(containerColor = Color.Black.copy(.68f)),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(if (immersive) 14.dp else 6.dp),
+                    ) {
+                        Text("还原 ${"%.1f".format(zoom)}x", fontSize = 13.sp, color = Color.White)
+                    }
                 }
             }
         }

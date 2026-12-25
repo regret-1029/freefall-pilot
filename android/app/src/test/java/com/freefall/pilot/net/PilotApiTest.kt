@@ -554,4 +554,90 @@ class PilotApiTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun orcaSelectAgent_resolveVoiceIntent_andDiagnostics() = runTest {
+        // 1. Server-confirmed agent selection
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "selection": {
+                    "selected_agent": "codex",
+                    "short_name": "Codex",
+                    "selection_version": 4,
+                    "model_name": "gpt-5.4",
+                    "model_source": "runtime_reported",
+                    "model_label": "本次使用 gpt-5.4",
+                    "target_available": true,
+                    "confirmed": true
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val sel = api.selectAgent("codex")
+        assertTrue(sel.ok)
+        assertEquals(4, sel.data?.selectionVersion)
+        assertEquals("本次使用 gpt-5.4", sel.data?.modelLabel)
+
+        // 2. Older PC returns 404 -> caller detects code == 404 cleanly
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"Not Found"}"""))
+        val legacy = api.selectAgent("codex")
+        assertFalse(legacy.ok)
+        assertEquals(404, legacy.code)
+
+        // 3. Voice intent resolve (one-shot delegation)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "intent": {
+                    "kind": "oneshot_delegate",
+                    "payload": "润色这段文字",
+                    "target_agent": "doubao",
+                    "target_name": "豆包",
+                    "changes_default": false,
+                    "creates_task": true
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val vr = api.resolveVoiceIntent("让豆包帮我润色这段文字", applySwitch = true)
+        assertTrue(vr.ok)
+        assertEquals("oneshot_delegate", vr.data?.first?.kind)
+        assertEquals("doubao", vr.data?.first?.targetAgent)
+        assertEquals("润色这段文字", vr.data?.first?.payload)
+
+        // 4. Privacy-safe diagnostics summary
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "telemetry": {
+                    "uptime_s": 120,
+                    "active_quality": "auto",
+                    "privacy_notice": "仅记录耗时",
+                    "frame_size": {"p50_kb": 62.5, "p95_kb": 110.0},
+                    "counters": {"stream_stalls": 0, "stream_reconnects": 1},
+                    "metrics": {
+                      "capture_ms": {"count": 10, "attempts": 10, "errors": 0, "timeouts": 0, "p50_ms": 48.0, "p95_ms": 62.0}
+                    }
+                  },
+                  "host_capabilities": {"available_ai_count": 2, "has_local_llm_brain": false, "asr": {"label": "本机离线识别"}}
+                }
+                """.trimIndent(),
+            ),
+        )
+        val diag = api.getDiagnostics()
+        assertTrue(diag.ok)
+        assertEquals(62.5, diag.data?.frameP50Kb ?: 0.0, 0.01)
+        assertEquals(1, diag.data?.streamReconnects)
+        assertEquals(2, diag.data?.availableAiCount)
+        assertEquals("本机离线识别", diag.data?.asrLabel)
+    }
 }

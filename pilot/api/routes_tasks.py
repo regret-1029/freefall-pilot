@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from .. import __version__
+from ..agents.router import ModelUnsupportedError
 from ..desktop_actions import execute_builtin_voice_command
 from ..security import classify_command
 from ..stop_gate import ControlLockedError
@@ -36,6 +37,7 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             await state.refresh_caches_once()
         public_tunnel = state.is_public_tunnel(request)
         tunnel_info = state._cached_tunnel or state.tunnel.info()
+        agents = state.agents.list_agents(wake_apps=state._cached_wake_apps)
         return {
             "ok": True,
             "version": __version__,
@@ -56,7 +58,11 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
                 "rustdesk": f"rustdesk://{state.cfg.rustdesk_id}" if state.cfg.rustdesk_id else "",
                 "moonlight": state.cfg.moonlight_host,
             },
-            "agents": state.agents.list_agents(wake_apps=state._cached_wake_apps),
+            "agents": agents,
+            "roles": state.orca.get_roles(agents),
+            "session_selection": state.orca.get_selection(actor, agents, default_agent=state.cfg.default_agent),
+            "asr_capabilities": state.asr_capabilities_snapshot(),
+            "island": state.island_snapshot(),
             "wake_apps": state._cached_wake_apps,
             "active_tasks": state.ledger.list_active_pilot_tasks(),
             "pending_confirms": state.ledger.list_pending_confirms(),
@@ -239,7 +245,7 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
         if not req.text.strip():
             raise HTTPException(status_code=400, detail="任务内容不能为空")
 
-        agent = req.agent or ("freefall" if actor == "local-launcher" else state.cfg.default_agent)
+        agent = req.agent or ("" if req.role else ("freefall" if actor == "local-launcher" else state.cfg.default_agent))
         attachment_jpeg: bytes | None = None
         if req.attach_screenshot:
             attachment_jpeg = state.peek_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)
@@ -257,10 +263,15 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
                 actor=actor,
                 source_ip=ip,
                 request_id=req.request_id,
+                requested_model=req.requested_model,
+                role=req.role,
             )
             if req.attach_screenshot:
                 state.discard_staged_frame(req.attachment_frame_token)
             return {"ok": True, "task": rec}
+        except ModelUnsupportedError as exc:
+            state.telemetry.inc("model_unsupported_blocked")
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ControlLockedError as exc:
             raise HTTPException(status_code=423, detail=str(exc)) from exc
         except PermissionError as exc:

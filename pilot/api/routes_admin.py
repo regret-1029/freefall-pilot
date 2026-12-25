@@ -225,6 +225,8 @@ def register_admin_routes(app: FastAPI, state: PilotAppState, auth: AuthContext)
             "notifier": state.notifier.status(),
             "pin_configured": bool(state.cfg.pin_hash),
             "cloud_update": state.updater.cached_snapshot(),
+            "asr_capabilities": state.asr_capabilities_snapshot(),
+            "island": state.island_snapshot(),
             **apk_meta,
             "devices": state.ledger.list_devices(),
         }

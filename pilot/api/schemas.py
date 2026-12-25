@@ -34,6 +34,8 @@ class ViewportRequest(BaseModel):
 class TaskCreateRequest(BaseModel):
     text: str
     agent: str | None = None
+    role: str | None = None
+    requested_model: str | None = None
     mode: str | None = None
     provider: str | None = None
     attach_screenshot: bool = False
@@ -85,3 +87,46 @@ class SetPinRequest(BaseModel):
 
 class SetWorkdirRequest(BaseModel):
     workdir: str
+
+
+class SelectAgentRequest(BaseModel):
+    agent: str
+    requested_model: str | None = None
+
+
+class ToolConfigRequest(BaseModel):
+    enabled: bool | None = None
+    custom_path: str | None = None
+    configured_model: str | None = None
+    aliases: list[str] | None = None
+
+
+class CustomToolRequest(BaseModel):
+    name: str
+    exe_path: str
+    tool_id: str = ""
+    aliases: list[str] = []
+    role_desc: str = ""
+
+
+class RolesUpdateRequest(BaseModel):
+    roles: dict[str, str]
+    serialize_same_workdir: bool | None = None
+
+
+class VoiceResolveRequest(BaseModel):
+    text: str
+    apply_switch: bool = False
+    voice_state: str | None = None  # optional desktop island hint: listening | transcribing | idle
+
+
+class ClientDiagnosticsRequest(BaseModel):
+    metrics: dict[str, object] = {}
+    counters: dict[str, int] = {}
+    error_category: str = ""
+
+
+class IslandConfigRequest(BaseModel):
+    enabled: bool | None = None
+    follow_lume: bool | None = None
+    hide_when_captured: bool | None = None

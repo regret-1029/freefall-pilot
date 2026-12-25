@@ -1,4 +1,4 @@
-"""Viewport targeting, frame-version barrier, adaptive capture loop, and window-watch detector."""
+"""Viewport targeting, frame-version barrier, per-session quality isolation, and adaptive capture loop."""
 
 from __future__ import annotations
 
@@ -8,44 +8,137 @@ import io
 import logging
 import sys
 import time
+from dataclasses import replace
 from typing import Any
 
 from PIL import Image
 
-from ..win_input import CapturedFrame, capture_screen_jpeg, focus_window_by_hwnd as _default_focus_hwnd
+from ..win_input import (
+    CapturedFrame,
+    capture_raw_screen,
+    capture_screen_jpeg,
+    encode_frame_jpeg,
+    focus_window_by_hwnd as _default_focus_hwnd,
+    reencode_jpeg_bytes,
+)
 
 logger = logging.getLogger("pilot.brain")
 
+TIER_PRESETS: dict[str, tuple[int, int, int]] = {
+    "turbo": (1024, 56, 2),
+    "smooth": (1280, 68, 2),
+    "hd": (1920, 86, 0),
+    "native": (3840, 94, 0),
+}
+TIER_CODES: dict[str, int] = {
+    "turbo": 1,
+    "smooth": 2,
+    "hd": 3,
+    "native": 4,
+}
+
+
+def normalize_quality(quality: str | None) -> str:
+    q = (quality or "").strip().lower()
+    if q == "ultra":
+        return "native"
+    if q in ("auto", "turbo", "smooth", "hd", "native"):
+        return q
+    return "auto"
+
 
 class ViewportCaptureMixin:
-    """Provides thread-safe viewport scoping, versioned frame barriers, and adaptive FPS capture."""
+    """Provides thread-safe viewport scoping, versioned frame barriers, and per-session quality streaming."""
 
     def set_stream_quality(self, quality: str) -> str:
-        q = (quality or "").strip().lower()
-        if q == "ultra":
-            q = "native"
-        if q not in ("turbo", "smooth", "hd", "native"):
-            q = "native"
+        q = normalize_quality(quality)
         with self._viewport_lock:
             self.stream_quality = q
         self.request_immediate_frame()
         return q
 
+    def register_stream_viewer(
+        self,
+        viewer_id: str,
+        quality: str | None = None,
+        *,
+        is_remote: bool = False,
+        quality_gen: int = 1,
+    ) -> dict[str, Any]:
+        q = normalize_quality(quality or getattr(self, "stream_quality", "auto"))
+        eff = self.resolve_effective_tier(q, is_remote=is_remote)
+        info = {
+            "viewer_id": viewer_id,
+            "quality": q,
+            "effective_tier": eff,
+            "quality_gen": int(quality_gen),
+            "is_remote": bool(is_remote),
+            "created_at": time.monotonic(),
+        }
+        with self._viewport_lock:
+            self._stream_viewers[viewer_id] = info
+            self.active_mjpeg_viewers = max(self.active_mjpeg_viewers + 1, len(self._stream_viewers))
+        self.request_immediate_frame()
+        return dict(info)
+
+    def update_stream_viewer(
+        self,
+        viewer_id: str,
+        *,
+        quality: str | None = None,
+        effective_tier: str | None = None,
+        quality_gen: int | None = None,
+    ) -> dict[str, Any] | None:
+        with self._viewport_lock:
+            cur = self._stream_viewers.get(viewer_id)
+            if cur is None:
+                return None
+            if quality is not None:
+                q = normalize_quality(quality)
+                cur["quality"] = q
+                if effective_tier is None:
+                    cur["effective_tier"] = self.resolve_effective_tier(q, is_remote=bool(cur.get("is_remote")))
+            if effective_tier is not None and effective_tier in TIER_PRESETS:
+                cur["effective_tier"] = effective_tier
+            if quality_gen is not None:
+                cur["quality_gen"] = int(quality_gen)
+            snap = dict(cur)
+        self.request_immediate_frame()
+        return snap
+
+    def unregister_stream_viewer(self, viewer_id: str) -> None:
+        with self._viewport_lock:
+            existed = self._stream_viewers.pop(viewer_id, None) is not None
+            if existed:
+                self.active_mjpeg_viewers = max(len(self._stream_viewers), self.active_mjpeg_viewers - 1)
+
+    def viewer_info(self, viewer_id: str) -> dict[str, Any] | None:
+        with self._viewport_lock:
+            cur = self._stream_viewers.get(viewer_id)
+            return dict(cur) if cur is not None else None
+
+    @staticmethod
+    def resolve_effective_tier(quality: str, *, is_remote: bool = False, settle_crisp: bool = False) -> str:
+        q = normalize_quality(quality)
+        if q != "auto":
+            return q
+        if settle_crisp:
+            return "hd"
+        return "turbo" if is_remote else "smooth"
+
+    def _primary_capture_tier(self) -> str:
+        with self._viewport_lock:
+            if self._stream_viewers:
+                tiers = [str(v.get("effective_tier") or "smooth") for v in self._stream_viewers.values()]
+                # Prefer the first active viewer's tier as primary so single-viewer sessions do zero extra encodes
+                return tiers[0] if tiers[0] in TIER_PRESETS else "smooth"
+            return self.resolve_effective_tier(getattr(self, "stream_quality", "auto"), is_remote=False)
+
     def _default_capture(self, seq: int, *, target_hwnd: int | None = None) -> CapturedFrame | None:
         streaming = self.active_mjpeg_viewers > 0
-        q = getattr(self, "stream_quality", "native")
         if streaming:
-            if q in ("native", "ultra"):
-                # 1:1 pixel-exact zero-downscale native capture up to true 4K (3840px), 4:4:4 q=94
-                max_edge, jq, sub = 3840, 94, 0
-            elif q == "turbo":
-                # Ultra-light 5G / relay preset: ~45-57 KB/frame so single-frame latency stays < 250ms over 2-3 Mbps!
-                max_edge, jq, sub = 1024, 56, 2
-            elif q == "smooth":
-                max_edge, jq, sub = 1280, 68, 2
-            else:
-                # "hd": 1080p/1200p 4:4:4 for good Wi-Fi
-                max_edge, jq, sub = 1920, 86, 0
+            tier = self._primary_capture_tier()
+            max_edge, jq, sub = TIER_PRESETS.get(tier, TIER_PRESETS["smooth"])
             return capture_screen_jpeg(
                 seq,
                 max_edge=max_edge,
@@ -54,16 +147,77 @@ class ViewportCaptureMixin:
                 target_hwnd=target_hwnd,
                 draw_cursor=True,
                 fast_scale=True,
+                quality_tier=tier,
             )
         return capture_screen_jpeg(
             seq,
-            max_edge=max(self.cfg.capture_max_edge, 3840),
-            jpeg_quality=max(self.cfg.jpeg_quality, 94),
+            max_edge=max(self.cfg.capture_max_edge, 1920),
+            jpeg_quality=max(self.cfg.jpeg_quality, 86),
             subsampling=0,
             target_hwnd=target_hwnd,
             draw_cursor=True,
             fast_scale=False,
+            quality_tier="hd",
         )
+
+    def get_frame_for_tier(self, frame: CapturedFrame, tier: str) -> CapturedFrame:
+        """Return `frame` encoded at `tier`, sharing cached per-(seq, tier) encodings across viewers."""
+        target_tier = tier if tier in TIER_PRESETS else "smooth"
+        key = (frame.seq, target_tier)
+        with self._viewport_lock:
+            cached = self._encoded_cache.get(key)
+            if cached is not None:
+                return cached
+            raw_entry = self._latest_raw
+
+        if frame.quality_tier == target_tier:
+            with self._viewport_lock:
+                self._store_encoded_cache(key, frame)
+            return frame
+
+        max_edge, jq, sub = TIER_PRESETS[target_tier]
+        if raw_entry is not None and raw_entry[0] == frame.seq and raw_entry[1] == self.viewport_version:
+            encoded = encode_frame_jpeg(
+                raw_entry[2],
+                frame.seq,
+                max_edge=max_edge,
+                jpeg_quality=jq,
+                subsampling=sub,
+                draw_cursor=True,
+                fast_scale=True,
+                quality_tier=target_tier,
+            )
+        else:
+            # Custom capture_fn or older frame: try Pillow re-encode, fall back cleanly on synthetic mock bytes
+            try:
+                jpeg_bytes, nw, nh, enc_ms = reencode_jpeg_bytes(
+                    frame.jpeg,
+                    max_edge=max_edge,
+                    jpeg_quality=jq,
+                    subsampling=sub,
+                )
+                encoded = replace(
+                    frame,
+                    jpeg=jpeg_bytes,
+                    width=nw,
+                    height=nh,
+                    encode_ms=enc_ms,
+                    quality_tier=target_tier,
+                )
+            except Exception:
+                encoded = replace(frame, quality_tier=target_tier)
+
+        with self._viewport_lock:
+            self._store_encoded_cache(key, encoded)
+        return encoded
+
+    def _store_encoded_cache(self, key: tuple[int, str], frame: CapturedFrame) -> None:
+        self._encoded_cache[key] = frame
+        if len(self._encoded_cache) > 32:
+            # Evict oldest frame sequences first
+            min_seq = min(k[0] for k in self._encoded_cache)
+            for k in [k for k in self._encoded_cache if k[0] == min_seq]:
+                self._encoded_cache.pop(k, None)
 
     def _ensure_frame_events(self) -> tuple[asyncio.Event, asyncio.Event]:
         if self._frame_event is None:
@@ -72,10 +226,18 @@ class ViewportCaptureMixin:
             self._capture_wakeup = asyncio.Event()
         return self._frame_event, self._capture_wakeup
 
-    def request_immediate_frame(self) -> None:
+    def request_immediate_frame(self, *, from_input: bool = False) -> None:
         """Wake the capture loop immediately after user input so screen reaction stays <80ms."""
+        if from_input:
+            self._last_input_ts = time.monotonic()
         if self._capture_wakeup is not None:
             self._capture_wakeup.set()
+
+    def seconds_since_last_input(self) -> float:
+        ts = getattr(self, "_last_input_ts", 0.0)
+        if ts <= 0:
+            return 999.0
+        return max(0.0, time.monotonic() - ts)
 
     async def wait_next_frame(self, last_seq: int, timeout: float = 0.5) -> CapturedFrame | None:
         """Wait with zero polling lag until a frame newer than `last_seq` is available."""
@@ -84,7 +246,6 @@ class ViewportCaptureMixin:
             return frame
         ev, _ = self._ensure_frame_events()
         ev.clear()
-        # Re-check after clear to eliminate lost-wakeup race
         frame = self._latest_frame
         if frame is not None and frame.seq != last_seq:
             return frame
@@ -95,17 +256,36 @@ class ViewportCaptureMixin:
         frame = self._latest_frame
         return frame if (frame is not None and frame.seq != last_seq) else None
 
-    def _invoke_capture(self, seq: int, target_hwnd: int | None) -> CapturedFrame | None:
+    def _invoke_capture(self, seq: int, target_hwnd: int | None) -> tuple[CapturedFrame | None, Any]:
+        """Return (primary_frame, optional_raw_capture) so multi-tier viewers share a single OS grab."""
+        if getattr(self, "_uses_default_capture", False) and self._capture_fn == self._default_capture:
+            raw = capture_raw_screen(target_hwnd=target_hwnd, draw_cursor=True)
+            if raw is None:
+                return None, None
+            tier = self._primary_capture_tier() if self.active_mjpeg_viewers > 0 else "hd"
+            max_edge, jq, sub = TIER_PRESETS.get(tier, TIER_PRESETS["smooth"])
+            frame = encode_frame_jpeg(
+                raw,
+                seq,
+                max_edge=max_edge,
+                jpeg_quality=jq,
+                subsampling=sub,
+                draw_cursor=True,
+                fast_scale=self.active_mjpeg_viewers > 0,
+                quality_tier=tier,
+            )
+            return frame, raw
+
         fn = self._capture_fn
         try:
             sig = inspect.signature(fn)
             if "target_hwnd" in sig.parameters or any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             ):
-                return fn(seq, target_hwnd=target_hwnd)
+                return fn(seq, target_hwnd=target_hwnd), None
         except (TypeError, ValueError):
             pass
-        return fn(seq)
+        return fn(seq), None
 
     def set_viewport(self, hwnd: int | None, title: str | None = None, *, focus: bool = True) -> dict[str, Any]:
         if not hwnd:
@@ -117,6 +297,8 @@ class ViewportCaptureMixin:
                 self.viewport_status = "ok"
                 self.viewport_error = None
                 self._latest_frame = None
+                self._latest_raw = None
+                self._encoded_cache.clear()
                 self._frames_by_seq.clear()
                 self._frame_order.clear()
                 self._watch_prev_thumb = None
@@ -135,7 +317,6 @@ class ViewportCaptureMixin:
             if focused_title:
                 real_title = focused_title
             elif not ok:
-                # Never silently expand to full screen when user picked a specific window!
                 with self._viewport_lock:
                     self.viewport_version += 1
                     self.viewport_hwnd = int(hwnd)
@@ -144,6 +325,8 @@ class ViewportCaptureMixin:
                     self.viewport_status = "paused_unavailable"
                     self.viewport_error = "目标窗口已关闭或无法恢复，已暂停采集（未扩大到整屏）"
                     self._latest_frame = None
+                    self._latest_raw = None
+                    self._encoded_cache.clear()
                     self._frames_by_seq.clear()
                     self._frame_order.clear()
                     return {
@@ -162,6 +345,8 @@ class ViewportCaptureMixin:
             self.viewport_status = "ok"
             self.viewport_error = None
             self._latest_frame = None
+            self._latest_raw = None
+            self._encoded_cache.clear()
             self._frames_by_seq.clear()
             self._frame_order.clear()
             self._watch_prev_thumb = None
@@ -220,7 +405,7 @@ class ViewportCaptureMixin:
             seq = self._frame_seq
             snap_version = self.viewport_version
             snap_hwnd = self.viewport_hwnd
-        frame = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd)
+        frame, raw = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd)
         became_paused = False
         paused_payload: dict[str, Any] = {}
         with self._viewport_lock:
@@ -233,6 +418,7 @@ class ViewportCaptureMixin:
                     self.viewport_status = "paused_unavailable"
                     self.viewport_error = "目标窗口已最小化、关闭或不可见，已暂停该范围画面采集（不会自动扩大到整屏）"
                     self._latest_frame = None
+                    self._latest_raw = None
                     if prev_status != "paused_unavailable":
                         became_paused = True
                         paused_payload = {
@@ -252,17 +438,26 @@ class ViewportCaptureMixin:
             self.viewport_status = "ok"
             self.viewport_error = None
             self._latest_frame = frame
+            if raw is not None:
+                self._latest_raw = (seq, snap_version, raw)
+            self._store_encoded_cache((seq, frame.quality_tier), frame)
             self._frames_by_seq[seq] = frame
             self._frame_order.append(seq)
             while len(self._frames_by_seq) > 12 and self._frame_order:
                 old = self._frame_order.popleft()
                 if old != seq:
                     self._frames_by_seq.pop(old, None)
+        if self.telemetry is not None:
+            self.telemetry.record_frame(
+                capture_ms=frame.capture_ms,
+                encode_ms=frame.encode_ms,
+                frame_bytes=len(frame.jpeg),
+                quality=frame.quality_tier,
+            )
         if self._frame_event is not None:
             self._frame_event.set()
         if self.connected and self._ws is not None:
             now_mono = time.monotonic()
-            # Throttle brain WebSocket uploads to <=2 FPS during high-FPS mobile streaming
             if force_brain or self.active_mjpeg_viewers <= 0 or (now_mono - self._last_brain_frame_ts) >= 0.5:
                 self._last_brain_frame_ts = now_mono
                 try:
@@ -281,6 +476,8 @@ class ViewportCaptureMixin:
         base_interval = max(0.15, 1.0 / max(0.5, self.cfg.capture_fps))
         _, wakeup = self._ensure_frame_events()
         while self._running:
+            # Clear BEFORE capture so any request_immediate_frame() fired DURING capture is NEVER lost!
+            wakeup.clear()
             t0 = time.monotonic()
             try:
                 await self.push_single_frame()
@@ -290,16 +487,16 @@ class ViewportCaptureMixin:
             except Exception as exc:
                 logger.debug("Frame capture error: %s", exc)
             elapsed = time.monotonic() - t0
-            # Adaptive pacing: ~22 FPS Turbo (45ms), ~20 FPS Smooth (50ms), ~18 FPS HD (55ms), ~17 FPS Native (58ms)
             if self.active_mjpeg_viewers > 0:
-                q_cur = getattr(self, "stream_quality", "native")
+                q_cur = self._primary_capture_tier()
                 target_period = 0.045 if q_cur == "turbo" else (0.050 if q_cur == "smooth" else (0.055 if q_cur == "hd" else 0.058))
                 delay_s = max(0.004, target_period - elapsed)
             elif self.watch_active:
                 delay_s = max(0.05, 0.8 - elapsed)
             else:
                 delay_s = max(0.1, max(base_interval, 1.0) - elapsed)
-            wakeup.clear()
+            if wakeup.is_set():
+                continue
             try:
                 await asyncio.wait_for(wakeup.wait(), timeout=delay_s)
             except TimeoutError:

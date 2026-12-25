@@ -46,6 +46,7 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         capture_fn: Callable[[int], CapturedFrame] | None = None,
         spawn_brain: bool = True,
         stop_gate: StopGate | None = None,
+        telemetry: Any = None,
     ) -> None:
         self.cfg = cfg
         self.ledger = ledger
@@ -65,6 +66,8 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         self.notify_callback = notify_callback
         self.spawn_brain = spawn_brain
         self._capture_fn = capture_fn or self._default_capture
+        self._uses_default_capture = capture_fn is None
+        self.telemetry = telemetry
 
         self._owner_token = secrets.token_hex(32)
         self._proc: subprocess.Popen[bytes] | None = None
@@ -100,8 +103,12 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
         self.viewport_status: str = "ok"  # ok | paused_unavailable
         self.viewport_error: str | None = None
         self.viewport_version: int = 1
-        self.stream_quality: str = "native"  # smooth | hd | native (up to 4K 3840px 1:1)
+        self.stream_quality: str = "auto"  # auto | turbo | smooth | hd | native
         self.active_mjpeg_viewers: int = 0
+        self._stream_viewers: dict[str, dict[str, Any]] = {}
+        self._latest_raw: tuple[int, int, Any] | None = None  # (seq, viewport_version, RawScreenCapture)
+        self._encoded_cache: dict[tuple[int, str], CapturedFrame] = {}
+        self._last_input_ts: float = 0.0
         self._frame_event: asyncio.Event | None = None
         self._capture_wakeup: asyncio.Event | None = None
         self._last_brain_frame_ts: float = 0.0

@@ -187,12 +187,13 @@
     $("connDot").className = "dot " + (b.connected ? "ok" : "err");
     const suffix = s.high_risk_blocked ? " · 公网受限" : "";
     $("deviceTitle").textContent = `${s.device_name}${suffix}`;
+    const modelHint = ag?.model_label ? ` · ${ag.model_label}` : "";
     if (b.viewport_status === "paused_unavailable") {
       state.stagedAttachment = null;
       $("screenBadge").textContent = `画面已暂停 · ${b.viewport_error || "目标窗口不可用"}`;
     } else {
       const scopeTag = b.viewport_scope === "desktop_region" ? `桌面区域:${b.viewport_title || ""}` : (b.viewport_title || "整屏");
-      $("screenBadge").textContent = `${ag?.short_name || state.agent} · ${scopeTag} · ${b.mode || "dry-run"} · #${b.frame_seq || 0}`;
+      $("screenBadge").textContent = `${ag?.short_name || state.agent}${modelHint} · ${scopeTag} · #${b.frame_seq || 0}`;
     }
 
     const dl = $("deepLinks");

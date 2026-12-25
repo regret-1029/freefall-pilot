@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .routes_admin import register_admin_routes
+from .routes_orca import register_orca_routes
 from .routes_remote import register_remote_routes
 from .routes_tasks import register_task_routes
 from .schemas import (
@@ -56,6 +57,7 @@ __all__ = [
     "_is_loopback_request",
     "_is_https_request",
     "register_admin_routes",
+    "register_orca_routes",
     "register_task_routes",
     "register_remote_routes",
 ]

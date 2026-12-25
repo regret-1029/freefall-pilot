@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -82,6 +84,11 @@ class VoiceRecorder {
             }
         }
         return true
+    }
+
+    /** Non-blocking suspend wrapper so worker.join(250), silence trim & WAV wrap NEVER touch UI thread. */
+    suspend fun stopAndBuildWavAsync(): ByteArray? = withContext(Dispatchers.IO) {
+        stopAndBuildWav()
     }
 
     fun stopAndBuildWav(): ByteArray? {

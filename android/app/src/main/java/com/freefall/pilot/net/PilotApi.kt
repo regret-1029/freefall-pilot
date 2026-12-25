@@ -216,6 +216,10 @@ class PilotApi(
                     watchActive = b.optBoolean("watch_active", false),
                 )
                 val agents = parseAgents(obj.optJSONArray("agents"))
+                val roles = parseRoles(obj.optJSONArray("roles"))
+                val sessionSel = obj.optJSONObject("session_selection")?.let { parseSelection(it) }
+                val asrCap = obj.optJSONObject("asr_capabilities")?.let { parseAsrCapabilities(it) }
+                val islandSt = obj.optJSONObject("island")?.let { parseIslandStatus(it) }
                 val wakeApps = parseWakeApps(obj.optJSONArray("wake_apps"))
                 val confirms = parseConfirms(obj.optJSONArray("pending_confirms"))
                 val apkObj = obj.optJSONObject("apk")
@@ -268,6 +272,10 @@ class PilotApi(
                         pendingConfirms = confirms,
                         apk = apkInfo,
                         network = networkInfo,
+                        roles = roles,
+                        sessionSelection = sessionSel,
+                        asrCapabilities = asrCap,
+                        island = islandSt,
                     ),
                 )
             }
@@ -319,12 +327,16 @@ class PilotApi(
         stagedAttachment: StagedAttachment?,
         autoSend: Boolean,
         requestId: String?,
+        requestedModel: String? = null,
+        role: String? = null,
     ): ApiResult<TaskItem> {
         val body = JSONObject()
             .put("agent", agent)
             .put("text", text)
             .put("attach_screenshot", stagedAttachment != null)
             .put("auto_send", autoSend)
+        if (!requestedModel.isNullOrBlank()) body.put("requested_model", requestedModel)
+        if (!role.isNullOrBlank()) body.put("role", role)
         if (stagedAttachment != null) {
             body.put("attachment_frame_token", stagedAttachment.token)
             body.put("attachment_frame_seq", stagedAttachment.seq)
@@ -334,6 +346,141 @@ class PilotApi(
         }
         return postJson("/api/v1/tasks", body) { obj ->
             parseTaskObject(obj.optJSONObject("task") ?: JSONObject())
+        }
+    }
+
+    suspend fun selectAgent(agent: String, requestedModel: String? = null): ApiResult<SessionSelection> {
+        val body = JSONObject().put("agent", agent)
+        if (!requestedModel.isNullOrBlank()) body.put("requested_model", requestedModel)
+        return postJson("/api/v1/session/select-agent", body) { obj ->
+            parseSelection(obj.optJSONObject("selection") ?: JSONObject())
+        }
+    }
+
+    suspend fun probeTools(): ApiResult<List<AgentInfo>> =
+        postJson("/api/v1/tools/probe", JSONObject()) { obj ->
+            parseAgents(obj.optJSONArray("tools"))
+        }
+
+    suspend fun updateToolEnabled(toolId: String, enabled: Boolean): ApiResult<List<AgentInfo>> =
+        postJson("/api/v1/tools/$toolId/config", JSONObject().put("enabled", enabled)) { obj ->
+            parseAgents(obj.optJSONArray("tools"))
+        }
+
+    suspend fun updateRoles(roles: Map<String, String>, serializeSameWorkdir: Boolean? = null): ApiResult<List<OrcaRole>> {
+        val rObj = JSONObject()
+        roles.forEach { (k, v) -> rObj.put(k, v) }
+        val body = JSONObject().put("roles", rObj)
+        if (serializeSameWorkdir != null) body.put("serialize_same_workdir", serializeSameWorkdir)
+        return postJson("/api/v1/roles", body) { obj ->
+            parseRoles(obj.optJSONArray("roles"))
+        }
+    }
+
+    suspend fun resolveVoiceIntent(
+        text: String,
+        applySwitch: Boolean = false,
+        voiceState: String? = null,
+    ): ApiResult<Pair<VoiceIntentResolution, SessionSelection?>> {
+        val body = JSONObject()
+            .put("text", text)
+            .put("apply_switch", applySwitch)
+        if (!voiceState.isNullOrBlank()) body.put("voice_state", voiceState)
+        return postJson("/api/v1/voice/resolve", body) { obj ->
+            val intentObj = obj.optJSONObject("intent") ?: JSONObject()
+            val candsArr = intentObj.optJSONArray("candidates")
+            val cands = if (candsArr != null) {
+                (0 until candsArr.length()).mapNotNull { i ->
+                    val c = candsArr.optJSONObject(i) ?: return@mapNotNull null
+                    VoiceCandidate(c.optString("id"), c.optString("name"))
+                }
+            } else emptyList()
+            val intent = VoiceIntentResolution(
+                kind = intentObj.optString("kind", "normal"),
+                payload = intentObj.optString("payload", text),
+                targetAgent = intentObj.optString("target_agent").takeIf { it.isNotBlank() && it != "null" },
+                targetName = intentObj.optString("target_name").takeIf { it.isNotBlank() && it != "null" },
+                requestedModel = intentObj.optString("requested_model").takeIf { it.isNotBlank() && it != "null" },
+                changesDefault = intentObj.optBoolean("changes_default", false),
+                createsTask = intentObj.optBoolean("creates_task", true),
+                candidates = cands,
+                switchError = intentObj.optString("switch_error").takeIf { it.isNotBlank() && it != "null" },
+            )
+            val sel = obj.optJSONObject("selection")?.let { parseSelection(it) }
+            intent to sel
+        }
+    }
+
+    suspend fun getDiagnostics(): ApiResult<DiagnosticsSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(reqBuilder("/api/v1/diagnostics").get().build()).execute().use { resp ->
+                val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                if (!resp.isSuccessful || obj == null) {
+                    return@withContext ApiResult(false, resp.code, message = "HTTP ${resp.code}")
+                }
+                val tel = obj.optJSONObject("telemetry") ?: JSONObject()
+                val hc = obj.optJSONObject("host_capabilities") ?: JSONObject()
+                val metricsObj = tel.optJSONObject("metrics") ?: JSONObject()
+                val list = mutableListOf<MetricSummary>()
+                val keys = metricsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val m = metricsObj.optJSONObject(k) ?: continue
+                    list.add(
+                        MetricSummary(
+                            name = k,
+                            count = m.optInt("count"),
+                            attempts = m.optInt("attempts"),
+                            errors = m.optInt("errors"),
+                            timeouts = m.optInt("timeouts"),
+                            p50Ms = if (m.isNull("p50_ms")) null else m.optDouble("p50_ms"),
+                            p95Ms = if (m.isNull("p95_ms")) null else m.optDouble("p95_ms"),
+                            maxMs = if (m.isNull("max_ms")) null else m.optDouble("max_ms"),
+                        ),
+                    )
+                }
+                val fs = tel.optJSONObject("frame_size") ?: JSONObject()
+                val cnt = tel.optJSONObject("counters") ?: JSONObject()
+                val asrObj = hc.optJSONObject("asr") ?: JSONObject()
+                ApiResult(
+                    true,
+                    resp.code,
+                    DiagnosticsSummary(
+                        uptimeS = tel.optInt("uptime_s"),
+                        activeQuality = tel.optString("active_quality", "auto"),
+                        privacyNotice = tel.optString("privacy_notice", ""),
+                        metrics = list,
+                        frameP50Kb = if (fs.isNull("p50_kb")) null else fs.optDouble("p50_kb"),
+                        frameP95Kb = if (fs.isNull("p95_kb")) null else fs.optDouble("p95_kb"),
+                        streamStalls = cnt.optInt("stream_stalls"),
+                        streamReconnects = cnt.optInt("stream_reconnects"),
+                        availableAiCount = hc.optInt("available_ai_count"),
+                        hasLocalBrain = hc.optBoolean("has_local_llm_brain"),
+                        asrLabel = asrObj.optString("label", ""),
+                    ),
+                )
+            }
+        }.getOrElse { ApiResult(false, 0, message = it.message ?: "error") }
+    }
+
+    suspend fun reportClientDiagnostics(
+        metrics: Map<String, Double>,
+        counters: Map<String, Int> = emptyMap(),
+    ): ApiResult<Boolean> {
+        val mObj = JSONObject()
+        metrics.forEach { (k, v) -> mObj.put(k, v) }
+        val cObj = JSONObject()
+        counters.forEach { (k, v) -> cObj.put(k, v) }
+        val body = JSONObject().put("metrics", mObj).put("counters", cObj)
+        return postJson("/api/v1/diagnostics/client", body) { true }
+    }
+
+    suspend fun updateIslandConfig(enabled: Boolean? = null, followLume: Boolean? = null): ApiResult<IslandStatus> {
+        val body = JSONObject()
+        if (enabled != null) body.put("enabled", enabled)
+        if (followLume != null) body.put("follow_lume", followLume)
+        return postJson("/api/v1/island/config", body) { obj ->
+            parseIslandStatus(obj.optJSONObject("island") ?: JSONObject())
         }
     }
 
@@ -871,12 +1018,17 @@ class PilotApi(
     }
 
     /**
-     * Zero-bufferbloat 1-frame-in-flight binary WebSocket screen streamer.
-     * Immediately sends a 1-byte "a" ACK as soon as each frame arrives off the wire so TCP
-     * send buffers NEVER accumulate stale frames over 5G / relay networks (<0.35s latency!).
-     * Returns true if the WS opened cleanly; returns false if unsupported so caller can fallback to MJPEG.
+     * Zero-bufferbloat 1-frame-in-flight binary WebSocket screen streamer (`proto=2` FFP2 + backward-compat `proto=1`).
+     * Supports in-band quality switching via `onSocketReady` without tearing down the WebSocket!
      */
-    suspend fun streamScreenWs(quality: String = "native", onFrame: (Bitmap) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun streamScreenWs(
+        quality: String = "auto",
+        isRemote: Boolean = false,
+        expectedQualityGenProvider: () -> Int = { 1 },
+        onSocketReady: (WebSocket?) -> Unit = {},
+        onStall: (seq: Int, tier: String) -> Unit = { _, _ -> },
+        onFramePacket: (ScreenFramePacket) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
         val base = store.baseUrl.trimEnd('/')
         if (base.isBlank()) return@withContext false
         val wsBase = when {
@@ -884,9 +1036,10 @@ class PilotApi(
             base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
             else -> return@withContext false
         }
-        val q = quality.ifBlank { "native" }
+        val q = VoiceAndScreenLogic.normalizeQuality(quality)
+        val remoteFlag = if (isRemote) "1" else "0"
         val req = Request.Builder()
-            .url("$wsBase/api/v1/screen/ws?quality=$q")
+            .url("$wsBase/api/v1/screen/ws?quality=$q&proto=2&remote=$remoteFlag")
             .header("X-Pilot-Token", store.deviceToken)
             .build()
 
@@ -899,6 +1052,14 @@ class PilotApi(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     didOpen = true
+                    onSocketReady(webSocket)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    if (obj.optString("type") == "stall") {
+                        onStall(obj.optInt("seq"), obj.optString("tier", ""))
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -908,10 +1069,12 @@ class PilotApi(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    onSocketReady(null)
                     closed.complete(didOpen)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    onSocketReady(null)
                     closed.complete(didOpen)
                 }
             },
@@ -923,10 +1086,30 @@ class PilotApi(
                     val opts = BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
-                    for (jpeg in latestFrames) {
+                    for (raw in latestFrames) {
                         if (!isActive) break
-                        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
-                        if (bmp != null) onFrame(bmp)
+                        val parsed = VoiceAndScreenLogic.parseFfp2Packet(raw)
+                        val expGen = expectedQualityGenProvider()
+                        if (!VoiceAndScreenLogic.shouldAcceptFrame(parsed, expGen)) {
+                            continue
+                        }
+                        val t0 = System.nanoTime()
+                        val bmp = BitmapFactory.decodeByteArray(parsed.jpegBytes, 0, parsed.jpegBytes.size, opts)
+                        val decodeMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(0)
+                        if (bmp != null) {
+                            onFramePacket(
+                                ScreenFramePacket(
+                                    bitmap = bmp,
+                                    seq = parsed.seq,
+                                    qualityGen = parsed.qualityGen,
+                                    tier = parsed.tier,
+                                    isSettleCrisp = parsed.isSettleCrisp,
+                                    encodeMs = parsed.encodeMs,
+                                    captureMs = parsed.captureMs,
+                                    decodeMs = decodeMs,
+                                ),
+                            )
+                        }
                     }
                 }
                 try {
@@ -937,6 +1120,7 @@ class PilotApi(
                 }
             }
         } finally {
+            onSocketReady(null)
             latestFrames.close()
             runCatching { ws.close(1000, "stopped") }
             runCatching { ws.cancel() }
@@ -1125,6 +1309,28 @@ class PilotApi(
         if (arr == null) return emptyList()
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
+            val capObj = o.optJSONObject("capabilities")
+            val caps = if (capObj != null) {
+                AgentCapabilities(
+                    canLaunch = capObj.optBoolean("can_launch"),
+                    canSend = capObj.optBoolean("can_send"),
+                    canReadReply = capObj.optBoolean("can_read_reply"),
+                    canSelectModel = capObj.optBoolean("can_select_model"),
+                    canAttachScreenshot = capObj.optBoolean("can_attach_screenshot"),
+                    canResume = capObj.optBoolean("can_resume"),
+                    canStopConfirm = capObj.optBoolean("can_stop_confirm"),
+                )
+            } else {
+                AgentCapabilities(
+                    canLaunch = o.optBoolean("available"),
+                    canSend = o.optBoolean("available"),
+                    canReadReply = o.optString("transport") != "window_relay",
+                    canAttachScreenshot = o.optBoolean("supports_screenshot"),
+                    canResume = o.optBoolean("supports_resume"),
+                )
+            }
+            val alArr = o.optJSONArray("aliases")
+            val aliases = if (alArr != null) (0 until alArr.length()).map { alArr.optString(it) } else emptyList()
             AgentInfo(
                 id = o.optString("id"),
                 name = o.optString("name"),
@@ -1136,9 +1342,69 @@ class PilotApi(
                 sandbox = o.optString("sandbox", "workspace-write"),
                 mode = o.optString("mode", "dry-run"),
                 detail = o.optString("detail", ""),
+                enabled = o.optBoolean("enabled", true),
+                installed = o.optBoolean("installed", o.optBoolean("available")),
+                status = o.optString("status", if (o.optBoolean("available")) "ready" else "not_installed"),
+                capabilities = caps,
+                modelName = o.optString("model_name").takeIf { it.isNotBlank() && it != "null" },
+                modelSource = o.optString("model_source", "app_managed_unknown"),
+                modelLabel = o.optString("model_label", ""),
+                aliases = aliases,
+                lastProbedAt = o.optString("last_probed_at", ""),
+                custom = o.optBoolean("custom", false),
             )
         }
     }
+
+    private fun parseRoles(arr: JSONArray?): List<OrcaRole> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            OrcaRole(
+                id = o.optString("id"),
+                label = o.optString("label"),
+                description = o.optString("description"),
+                agentId = o.optString("agent_id"),
+                agentName = o.optString("agent_name", "未分配"),
+                available = o.optBoolean("available"),
+                explicit = o.optBoolean("explicit"),
+            )
+        }
+    }
+
+    private fun parseSelection(o: JSONObject): SessionSelection = SessionSelection(
+        selectedAgent = o.optString("selected_agent"),
+        shortName = o.optString("short_name"),
+        selectionVersion = o.optInt("selection_version", 0),
+        requestedModel = o.optString("requested_model").takeIf { it.isNotBlank() && it != "null" },
+        modelName = o.optString("model_name").takeIf { it.isNotBlank() && it != "null" },
+        modelSource = o.optString("model_source", "app_managed_unknown"),
+        modelLabel = o.optString("model_label", ""),
+        targetAvailable = o.optBoolean("target_available", false),
+        confirmed = o.optBoolean("confirmed", false),
+    )
+
+    private fun parseAsrCapabilities(o: JSONObject): AsrCapabilities = AsrCapabilities(
+        pcOfflineAsr = o.optBoolean("pc_offline_asr"),
+        launcherAsr = o.optBoolean("launcher_asr"),
+        pcAsrReady = o.optBoolean("pc_asr_ready"),
+        preferredMode = o.optString("preferred_mode", "phone_system"),
+        label = o.optString("label", "手机系统识别（可能联网）"),
+        hint = o.optString("hint", ""),
+    )
+
+    private fun parseIslandStatus(o: JSONObject): IslandStatus = IslandStatus(
+        enabled = o.optBoolean("enabled"),
+        followLume = o.optBoolean("follow_lume", true),
+        visible = o.optBoolean("visible"),
+        phase = o.optString("phase", "idle"),
+        title = o.optString("title"),
+        subtitle = o.optString("subtitle"),
+        lumeDetected = o.optBoolean("lume_detected"),
+        anchorMode = o.optString("anchor_mode", "standalone_top"),
+        captureExcluded = o.optBoolean("capture_excluded"),
+        fallbackToTray = o.optBoolean("fallback_to_tray"),
+    )
 
     private fun parseConfirms(arr: JSONArray?): List<ConfirmItem> {
         if (arr == null) return emptyList()
@@ -1175,6 +1441,7 @@ class PilotApi(
             answer = o.optString("answer").takeIf { it.isNotBlank() && it != "null" },
             staleReason = o.optString("stale_reason").takeIf { it.isNotBlank() && it != "null" },
             createdTs = o.optString("created_ts", ""),
+            provider = o.optString("provider", ""),
         )
     }
 

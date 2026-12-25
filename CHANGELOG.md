@@ -2,6 +2,25 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.5.0] - 2026-12-25 (Personal AI Control Center: P0 Streaming & Zero-Misroute Voice + Orca AI Tool Center + Independent Desktop Island)
+
+- **P0 Adaptive Streaming & Strict Backpressure (`pilot/win32_screen.py`, `pilot/brain/viewport.py`, `pilot/api/routes_remote.py`, `PilotViewModel.kt`, `RemoteDisplay.kt`)**:
+  - Replaced fullscreen forced 4K override with layout-only fullscreen; manual quality selection is preserved across fullscreen and switches in-band (`q:<tier>:<gen>`) over `?proto=2` (`FFP2` binary header) without reconnecting the WebSocket.
+  - Default `auto` quality adapts between smooth 1280px (LAN) / 1024px (remote) while interacting and auto-delivers a crisp 1920px 4:4:4 settle frame after >=350ms idle; per-viewer quality isolation ensures a second client never overwrites the first client's tier while sharing a single OS screen grab (`RawScreenCapture`).
+  - Fixed `wakeup.clear()` lost-wakeup race in `_frame_loop()`, enforced strict 1-frame-in-flight ACK stall backoff (no runaway sends on timeout), paused remote clicks on reconnect until first fresh frame arrives, and surfaced `"画面已停留 X 秒"` freeze warning when stalled >= 2s.
+- **P0 Zero-Misroute Voice & Server-Confirmed Switching (`pilot/orca/voice_router.py`, `VoiceRecorder.kt`, `VoiceAndScreenLogic.kt`, `PilotViewModel.kt`)**:
+  - Moved `VoiceRecorder.stopAndBuildWavAsync()` completely off the UI thread (`Dispatchers.IO`).
+  - Added upfront `asr_capabilities` in `/api/v1/status` so phones route directly to system speech recognition when the PC lacks offline ASR instead of forcing the user to speak twice.
+  - Froze an immutable `VoiceRecordingSnapshot` at mic press; any agent switch, reply-target change, host switch, or E-Stop during transcription diverts late transcripts safely into the draft box (zero misroute).
+  - Added server-confirmed `POST /api/v1/session/select-agent` with monotonic `selection_version` and strict sentence-anchored conservative voice intent routing (switch without task creation, one-shot delegation without changing default, model request check, PC command, stop/takeover, and quoted-text false-trigger guard).
+- **P1 Orca Unified AI Tool Center & Honest Model Provenance (`pilot/orca/registry.py`, `pilot/api/routes_orca.py`, `pilot/agents/codex.py`, `pilot/agents/gui_relay.py`)**:
+  - Removed hardcoded `available=True` on Antigravity; separated tool installation, setup/auth, launch-only, window-relay, native reply, model-selection, and stop-confirm capabilities.
+  - Separated `runtime_reported` vs `configured_unconfirmed` vs `app_managed_unknown` model provenance (capturing Codex JSONL runtime model IDs and blocking HTTP 409 when a user requests an explicit model on an unsupported window-relay tool).
+  - Added per-host Orca role allocation (`coding`, `analysis`, `writing`, `office`, `desktop`, `general`), custom launch-only tool registration, desktop input lock serialization, and optional same-workdir coding serialization.
+- **P1/P2 Privacy-Safe Monotonic Telemetry & Independent Desktop Status Island (`pilot/telemetry.py`, `pilot/island.py`, `pilot/tray.py`)**:
+  - Added `GET /api/v1/diagnostics` + `POST /api/v1/diagnostics/client` for P50/P95 timing histograms with zero PII/prompt/path storage.
+  - Added standalone non-focus-stealing Windows Desktop Status Island (`WS_EX_NOACTIVATE`, `WDA_EXCLUDEFROMCAPTURE` with auto-fallback to tray) with optional passive Lume layout follow (works with zero Lume dependency).
+
 ## [0.4.13] - 2026-12-21 (Stable Shared APK Signing for Cloud Releases)
 
 - **Fix: cloud APK could not upgrade existing installs.** The `v0.4.12` GitHub Actions build was signed with a random per-runner debug key, so Android would reject it as a conflicting package on every phone that installed a locally-built APK. `android/app/build.gradle.kts` now honours `FFP_KEYSTORE_FILE` (+ optional password/alias env vars), `release.yml` restores the shared keystore from the `FFP_KEYSTORE_B64` secret, and the release job now **fails closed** if the secret is missing or the signer SHA-256 does not match the existing installs.

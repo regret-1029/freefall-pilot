@@ -266,6 +266,13 @@ def main(argv: list[str] | None = None) -> int:
     srv_thread = threading.Thread(target=_run_server, name="pilot-uvicorn", daemon=True)
     srv_thread.start()
 
+    # Optional independent Desktop Status Island (never requires Lume; auto-excludes from capture)
+    pilot_state = getattr(app.state, "pilot", None)
+    if pilot_state is not None:
+        pilot_state.island.start_overlay(
+            streaming_active_fn=lambda: bool(pilot_state.brain.active_mjpeg_viewers > 0)
+        )
+
     # Wait until HTTP port is listening, then open /pair automatically for effortless onboarding
     def _open_when_ready() -> None:
         if _wait_for_port(cfg.port, timeout_s=8.0) and not args.no_browser:
@@ -346,8 +353,30 @@ def main(argv: list[str] | None = None) -> int:
 
         threading.Thread(target=_run, name="pilot-check-updates", daemon=True).start()
 
+    def _on_toggle_island(icon: Any, _item: Any) -> None:
+        if pilot_state is None:
+            return
+        cur = bool(pilot_state.island.enabled)
+        pilot_state.configure_island(enabled=not cur)
+        try:
+            icon.notify("已开启桌面状态条（灵动岛）" if not cur else "已隐藏桌面状态条", "掌舵 · Freefall Pilot")
+        except Exception:
+            pass
+
+    def _on_toggle_follow_lume(icon: Any, _item: Any) -> None:
+        if pilot_state is None:
+            return
+        cur = bool(pilot_state.island.follow_lume)
+        pilot_state.configure_island(follow_lume=not cur)
+        try:
+            icon.notify("已开启 Lume 位置跟随" if not cur else "已切回顶部居中独立显示", "掌舵 · Freefall Pilot")
+        except Exception:
+            pass
+
     def _on_quit(icon: Any, _item: Any) -> None:
         logger.info("Shutting down Freefall Pilot from tray menu")
+        if pilot_state is not None:
+            pilot_state.island.stop_overlay()
         server.should_exit = True
         icon.stop()
 
@@ -367,6 +396,16 @@ def main(argv: list[str] | None = None) -> int:
         pystray.MenuItem("打开配对二维码 (/pair)", _on_open_pair, default=True),
         pystray.MenuItem("检查云端更新 (GitHub Releases)", _on_check_updates),
         pystray.MenuItem("设置 Codex 工作目录...", _on_set_workdir),
+        pystray.MenuItem(
+            "桌面状态条（灵动岛）",
+            _on_toggle_island,
+            checked=lambda _item: bool(pilot_state and pilot_state.island.enabled),
+        ),
+        pystray.MenuItem(
+            "跟随 Lume 位置（检测到时生效）",
+            _on_toggle_follow_lume,
+            checked=lambda _item: bool(pilot_state and pilot_state.island.follow_lume),
+        ),
         pystray.MenuItem(
             "开机登录自启",
             _on_toggle_autostart,

@@ -28,6 +28,11 @@ class EventBus:
         self._seq = 0
         self._history: deque[dict[str, Any]] = deque(maxlen=maxlen)
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._listeners: list[Any] = []
+
+    def add_listener(self, cb: Any) -> None:
+        if cb not in self._listeners:
+            self._listeners.append(cb)
 
     def publish(self, event_type: str, **payload: Any) -> dict[str, Any]:
         self._seq += 1
@@ -39,6 +44,11 @@ class EventBus:
             **payload,
         }
         self._history.append(evt)
+        for cb in list(self._listeners):
+            try:
+                cb(event_type, payload)
+            except Exception:
+                pass
         dead: list[asyncio.Queue[dict[str, Any]]] = []
         for q in self._subscribers:
             try:

@@ -175,9 +175,9 @@ def test_builtin_voice_commands_and_stream_quality_presets(tmp_path: Path) -> No
         tok = _pair_android(client)
         hdrs = {"X-Pilot-Token": tok}
 
-        # Stream quality switching: default native (1:1 up to 4K) -> hd -> smooth -> ultra alias
+        # Stream quality switching: default auto -> hd -> smooth -> ultra alias
         st0 = client.get("/api/v1/status", headers=hdrs).json()
-        assert st0["brain"]["stream_quality"] == "native"
+        assert st0["brain"]["stream_quality"] == "auto"
         vp = client.post("/api/v1/viewport", json={"quality": "hd"}, headers=hdrs).json()
         assert vp["ok"] is True and vp["stream_quality"] == "hd"
         vp2 = client.post("/api/v1/viewport", json={"quality": "smooth"}, headers=hdrs).json()
@@ -249,10 +249,13 @@ def test_ws_screen_stream_ack_and_single_shot_voice_command(tmp_path: Path) -> N
         assert body["executed"] is True and body["exec_ok"] is True
         inj.press_combo.assert_called_with(["volume_up"])
 
-        # 2. Zero-bufferbloat WS binary screen stream sends JPEG and obeys 1-byte ACK + inline quality switch
+        # 2. Zero-bufferbloat WS binary screen stream sends JPEG and isolates per-viewer quality cleanly
         with client.websocket_connect("/api/v1/screen/ws?quality=turbo", headers=hdrs) as ws:
-            assert pilot.brain.stream_quality == "turbo"
             raw_jpg = ws.receive_bytes()
             assert raw_jpg.startswith(b"\xff\xd8") and raw_jpg.endswith(b"\xff\xd9")
-            ws.send_text("q:hd")
-            assert pilot.brain.stream_quality == "hd"
+            # Viewer quality is isolated to _stream_viewers (does NOT clobber global stream_quality)
+            assert any(v["quality"] == "turbo" for v in pilot.brain._stream_viewers.values())
+            ws.send_text("q:hd:2")
+            raw_jpg2 = ws.receive_bytes()
+            assert raw_jpg2.startswith(b"\xff\xd8") and raw_jpg2.endswith(b"\xff\xd9")
+            assert any(v["quality"] == "hd" for v in pilot.brain._stream_viewers.values())

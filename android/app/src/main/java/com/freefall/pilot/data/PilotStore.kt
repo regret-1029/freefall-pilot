@@ -95,9 +95,25 @@ class PilotStore(context: Context) : PilotCredentialsStore {
         get() = prefs.getString("device_name", "Windows-PC") ?: "Windows-PC"
         set(value) = prefs.edit().putString("device_name", value).apply()
 
+    private fun hostPrefPrefix(): String {
+        val raw = deviceName.ifBlank { baseUrl }.trim().lowercase()
+        val safe = raw.replace(Regex("[^a-z0-9_.-]+"), "_").take(40).ifBlank { "default" }
+        return "host_${safe}_"
+    }
+
     var selectedAgent: String
-        get() = prefs.getString("selected_agent", "codex") ?: "codex"
-        set(value) = prefs.edit().putString("selected_agent", value).apply()
+        get() = prefs.getString(hostPrefPrefix() + "selected_agent", null)
+            ?: prefs.getString("selected_agent", "codex")
+            ?: "codex"
+        set(value) = prefs.edit().putString(hostPrefPrefix() + "selected_agent", value).apply()
+
+    var streamQuality: String
+        get() = prefs.getString(hostPrefPrefix() + "stream_quality", "auto") ?: "auto"
+        set(value) = prefs.edit().putString(hostPrefPrefix() + "stream_quality", value).apply()
+
+    var phoneVoiceConsentGiven: Boolean
+        get() = prefs.getBoolean("phone_voice_consent", false)
+        set(value) = prefs.edit().putBoolean("phone_voice_consent", value).apply()
 
     // B2: Screenshots are NEVER sticky/default-on; every attachment requires explicit per-message preview.
     var attachScreenshot: Boolean

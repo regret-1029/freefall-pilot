@@ -42,6 +42,7 @@ from .api import (
     _is_loopback_request,
     _resolve_apk_path,
     register_admin_routes,
+    register_orca_routes,
     register_remote_routes,
     register_task_routes,
 )
@@ -95,6 +96,7 @@ def create_app(
             if cloud_update_task is not None and not cloud_update_task.done():
                 cloud_update_task.cancel()
             await state.agents.shutdown()
+            state.island.stop_overlay()
             await state.stop_status_cache()
             state.tunnel.stop()
             await state.asr.close()
@@ -105,6 +107,7 @@ def create_app(
     app.state.pilot = state
 
     register_admin_routes(app, state, auth)
+    register_orca_routes(app, state, auth)
     register_task_routes(app, state, auth)
     register_remote_routes(app, state, auth)
 

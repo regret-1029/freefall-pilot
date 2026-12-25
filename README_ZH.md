@@ -1,4 +1,4 @@
-# 掌舵 · Freefall Pilot (`v0.4.12`)
+# 掌舵 · Freefall Pilot (`v0.5.0`)
 
 **面向 Windows 桌面 AI 代理与实时控屏的手机驾驶舱——把多 Agent 调度、窗口级看屏交互与硬件级急停思维做到一起。**
 
@@ -123,7 +123,7 @@ flowchart LR
 py -3.11 -m venv "$env:USERPROFILE\freefall-pilot-venv"
 & "$env:USERPROFILE\freefall-pilot-venv\Scripts\Activate.ps1"
 python -m pip install --upgrade pip
-pip install .\freefall_pilot-0.4.12-py3-none-any.whl
+pip install .\freefall_pilot-0.5.0-py3-none-any.whl
 
 freefall-pilot --version
 freefall-pilot info

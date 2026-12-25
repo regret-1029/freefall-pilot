@@ -31,13 +31,27 @@ class GuiRelayAdapterMixin:
             request_id=request_id,
         )
         local_id = rec["local_id"]
-        res = await asyncio.to_thread(
-            self.wake.relay_instruction,
-            app_id,
-            text,
-            auto_send=auto_send,
-            generation=generation,
-        )
+        desktop_lock = getattr(self, "_desktop_input_lock", None)
+        if desktop_lock is not None:
+            async with desktop_lock:
+                if not self.stop_gate.is_valid(generation):
+                    res = {"ok": False, "aborted": True, "message": "排队期间急停已拦截窗口发送"}
+                else:
+                    res = await asyncio.to_thread(
+                        self.wake.relay_instruction,
+                        app_id,
+                        text,
+                        auto_send=auto_send,
+                        generation=generation,
+                    )
+        else:
+            res = await asyncio.to_thread(
+                self.wake.relay_instruction,
+                app_id,
+                text,
+                auto_send=auto_send,
+                generation=generation,
+            )
         aborted = bool(res.get("aborted"))
         ok = bool(res.get("ok"))
         pasted = bool(res.get("pasted"))

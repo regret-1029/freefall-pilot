@@ -202,45 +202,179 @@ private fun ToggleRow(icon: ImageVector, title: String, detail: String, checked:
 @Composable
 internal fun AgentPickerSheet(vm: PilotViewModel, state: PilotUiState, onDismiss: () -> Unit) {
     val agents = state.status?.agents.orEmpty()
+    val roles = state.status?.roles.orEmpty()
     val current = agents.find { it.id == (state.replyTargetTask?.agent ?: state.selectedAgent) }
-    PilotSheet("选择助手", onDismiss) {
-        if (current != null) {
-            item {
-                AgentOptions(current, state, vm, onDismiss)
-                SectionLabel("全部助手")
+    var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = AI 工具中心, 1 = 角色分工
+    var editingRoleId by rememberSaveable { mutableStateOf<String?>(null) }
+    val colors = MaterialTheme.colorScheme
+
+    PilotSheet(
+        title = "AI 工具中心",
+        onDismiss = onDismiss,
+        headerAction = {
+            IconButton(onClick = vm::probeTools, enabled = !state.probingTools) {
+                if (state.probingTools) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.Refresh, "重新检测本机工具", tint = colors.secondary)
+            }
+        },
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                    .background(colors.surfaceVariant, RoundedCornerShape(13.dp)).padding(3.dp),
+            ) {
+                listOf("本机工具" to 0, "角色分工 (Orca)" to 1).forEach { (lbl, idx) ->
+                    val sel = tab == idx
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) colors.surface else Color.Transparent)
+                            .clickable { tab = idx; editingRoleId = null }
+                            .heightIn(min = 42.dp).padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            lbl,
+                            fontSize = 14.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (sel) colors.secondary else colors.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
-        item {
+        if (tab == 0) {
+            if (current != null) {
+                item {
+                    AgentOptions(current, state, vm, onDismiss)
+                    SectionLabel("全部已发现与支持的 AI 工具")
+                }
+            }
             if (agents.isEmpty()) {
-                EmptyRows(Icons.Rounded.SmartToy, "暂未获取助手列表", "请检查电脑连接后重试")
+                item { EmptyRows(Icons.Rounded.SmartToy, "暂未获取工具列表", "请检查电脑连接后重试") }
             } else {
-                Group {
-                    agents.forEachIndexed { index, agent ->
-                        if (index > 0) Rule()
-                        val selected = current?.id == agent.id
-                        val visual = agentVisual(agent.id)
-                        val detail = when {
-                            !agent.available && agent.id == "freefall" -> "电脑端 Freefall 未连接"
-                            !agent.available -> "电脑上未检测到此助手"
-                            agent.id == "codex" -> "读写项目文件，支持附图和追问"
-                            agent.id == "freefall" -> "看屏操作，可先演练"
-                            agent.id == "antigravity" -> "在电脑上打开应用、网页或处理任务"
-                            agent.transport == "window_relay" -> "通过桌面窗口发送，回复需在电脑查看"
-                            else -> agent.roleDesc.ifBlank { visual.fallbackDesc }
+                val anyAvailable = agents.any { it.available }
+                if (!anyAvailable) {
+                    item {
+                        Surface(
+                            shape = groupShape,
+                            color = colors.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("当前电脑未接入可用 AI 助手", style = MaterialTheme.typography.titleSmall)
+                                Hint("无需安装大模型也可正常使用看屏、触控板、键盘与电脑快捷指令；在电脑安装或配置工作目录后点右上角刷新即可接入。")
+                            }
                         }
-                        SheetRow(
-                            visual.fallbackName.ifBlank { agent.name }, detail,
-                            Modifier.selectable(selected, role = Role.RadioButton) {
-                                if (state.replyTargetTask?.agent?.let { it != agent.id } == true) vm.setReplyTarget(null)
-                                vm.selectAgent(agent.id)
-                                onDismiss()
-                            },
-                            selected = selected,
-                            leading = { AgentBadge(agent.id) },
-                            trailing = {
-                                if (agent.available && visual.recommended) Hint("推荐", color = MaterialTheme.colorScheme.secondary)
-                            },
-                        )
+                    }
+                }
+                item {
+                    Group {
+                        agents.forEachIndexed { index, agent ->
+                            if (index > 0) Rule()
+                            val selected = current?.id == agent.id
+                            val visual = agentVisual(agent.id)
+                            val statusBadge = when (agent.status) {
+                                "ready" -> "直连就绪"
+                                "window_relay_ready" -> "窗口投递"
+                                "installed_needs_setup" -> "待配置"
+                                "installed_launch_only" -> "仅打开"
+                                "offline" -> "离线"
+                                "disabled" -> "已停用"
+                                else -> "未安装"
+                            }
+                            val capChips = buildList {
+                                if (agent.capabilities.canReadReply) add("可回传")
+                                if (agent.capabilities.canSelectModel) add("可选模型")
+                                if (agent.capabilities.canAttachScreenshot) add("可看图")
+                                if (agent.capabilities.canStopConfirm) add("可确认急停")
+                                if (agent.transport == "window_relay") add("结果看电脑")
+                                if (agent.transport == "launch_only") add("仅启动入口")
+                            }.joinToString(" · ")
+                            val modelPart = agent.modelLabel.ifBlank { "" }
+                            val sub = listOf(statusBadge, modelPart, capChips, agent.detail)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString("\n")
+                            SheetRow(
+                                agent.name.ifBlank { visual.fallbackName },
+                                sub,
+                                Modifier.selectable(selected, enabled = agent.available, role = Role.RadioButton) {
+                                    if (state.replyTargetTask?.agent?.let { it != agent.id } == true) vm.setReplyTarget(null)
+                                    vm.selectAgent(agent.id)
+                                    onDismiss()
+                                },
+                                selected = selected,
+                                leading = { AgentBadge(agent.id) },
+                                trailing = {
+                                    Switch(
+                                        checked = agent.enabled,
+                                        onCheckedChange = { vm.toggleToolEnabled(agent.id, it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedTrackColor = colors.secondary,
+                                            checkedThumbColor = colors.onSecondary,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                Hint(
+                    "按每台电脑独立保存角色分配。语音说「切到编程助手」或「让文案写一段…」时将优先匹配对应工具。",
+                    Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
+                )
+            }
+            if (roles.isEmpty()) {
+                item { EmptyRows(Icons.Rounded.AutoAwesome, "暂未获取角色配置", "请升级电脑端至 v0.5.0 以上或点右上角刷新") }
+            } else {
+                item {
+                    Group {
+                        roles.forEachIndexed { index, role ->
+                            if (index > 0) Rule()
+                            val expanding = editingRoleId == role.id
+                            Column {
+                                SheetRow(
+                                    title = "${role.label} → ${role.agentName}",
+                                    subtitle = role.description + if (!role.available && role.agentId.isNotBlank()) "（当前不可用）" else "",
+                                    modifier = Modifier.clickable {
+                                        editingRoleId = if (expanding) null else role.id
+                                    },
+                                    leading = { RowIcon(Icons.Rounded.Tune) },
+                                    trailing = {
+                                        Icon(
+                                            if (expanding) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            null,
+                                            tint = colors.onSurfaceVariant,
+                                        )
+                                    },
+                                )
+                                if (expanding) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val choices = agents.filter { it.enabled && (it.available || it.installed) }
+                                        if (choices.isEmpty()) {
+                                            Hint("当前电脑暂无可分配的已安装助手")
+                                        } else {
+                                            choices.take(4).forEach { cand ->
+                                                FilterChip(
+                                                    selected = role.agentId == cand.id,
+                                                    onClick = {
+                                                        vm.updateRoleMapping(role.id, cand.id)
+                                                        editingRoleId = null
+                                                    },
+                                                    label = { Text(cand.shortName, maxLines = 1) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -607,12 +741,91 @@ private fun HistoryText(label: String, value: String?) {
 }
 
 @Composable
+internal fun DiagnosticsSheet(
+    state: PilotUiState,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val d = state.diagnostics
+    val colors = MaterialTheme.colorScheme
+    PilotSheet(
+        title = "延迟与连接诊断",
+        onDismiss = onDismiss,
+        headerAction = {
+            IconButton(onClick = onRefresh, enabled = !state.diagnosticsLoading) {
+                if (state.diagnosticsLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.Refresh, "刷新诊断", tint = colors.secondary)
+            }
+        },
+    ) {
+        if (d == null) {
+            item { EmptyRows(Icons.Rounded.Speed, "正在收集诊断数据", "点击右上角刷新查看本机实时耗时分布") }
+        } else {
+            item {
+                Group {
+                    SheetRow("当前画质档位", "${state.streamQuality}（实际帧档位：${state.activeFrameTier}）", leading = { RowIcon(Icons.Rounded.HighQuality) })
+                    Rule()
+                    SheetRow("帧体积（P50 / P95）", "${d.frameP50Kb?.let { "${it} KB" } ?: "-"} / ${d.frameP95Kb?.let { "${it} KB" } ?: "-"}", leading = { RowIcon(Icons.Rounded.DataUsage) })
+                    Rule()
+                    SheetRow("卡顿 / 重连次数", "停顿 ${d.streamStalls} 次 · 重连 ${d.streamReconnects} 次", leading = { RowIcon(Icons.Rounded.NetworkCheck) })
+                    Rule()
+                    SheetRow("语音识别能力", d.asrLabel.ifBlank { "未知" }, leading = { RowIcon(Icons.Rounded.Mic) })
+                    Rule()
+                    SheetRow("本机可用 AI 数量", "${d.availableAiCount} 个（本地视觉模型：${if (d.hasLocalBrain) "在线" else "未启用"}）", leading = { RowIcon(Icons.Rounded.SmartToy) })
+                }
+                SectionLabel("分段耗时（单调时钟 P50 / P95）")
+            }
+            if (d.metrics.isEmpty()) {
+                item { Hint("暂无采样，操作画面、切换助手或说话后点右上角刷新即可查看。", Modifier.padding(6.dp)) }
+            } else {
+                item {
+                    Group {
+                        d.metrics.forEachIndexed { idx, m ->
+                            if (idx > 0) Rule()
+                            val label = when (m.name) {
+                                "capture_ms" -> "电脑抓屏耗时"
+                                "encode_ms" -> "JPEG 编码耗时"
+                                "screen_rtt_ms" -> "画面往返 RTT"
+                                "switch_confirm_ms" -> "助手切换确认"
+                                "voice_stop_ms" -> "松手停录打包"
+                                "voice_asr_ms" -> "服务端语音识别"
+                                "voice_text_ms" -> "松手到出字总耗时"
+                                else -> m.name
+                            }
+                            SheetRow(
+                                label,
+                                "样本 ${m.count}/${m.attempts} · 错误 ${m.errors} · 超时 ${m.timeouts}",
+                                leading = { RowIcon(Icons.Rounded.Timer) },
+                                trailing = {
+                                    Text(
+                                        "${m.p50Ms?.toInt() ?: "-"} / ${m.p95Ms?.toInt() ?: "-"}ms",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.secondary,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (d.privacyNotice.isNotBlank()) {
+                item { Hint(d.privacyNotice, Modifier.padding(top = 12.dp, start = 6.dp, end = 6.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun SettingsDialog(
     state: PilotUiState,
     onDismiss: () -> Unit,
     onToggleVoiceAutoSend: () -> Unit,
     onSaveUrls: (String, String) -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onToggleIsland: (Boolean) -> Unit,
+    onToggleFollowLume: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     onStartUpdate: () -> Unit,
     onUnpair: () -> Unit,
@@ -650,6 +863,33 @@ internal fun SettingsDialog(
                     leading = { RowIcon(Icons.Rounded.BatteryChargingFull) },
                     trailing = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant) },
                 )
+                Rule()
+                SheetRow(
+                    "延迟与连接诊断", "查看 P50 / P95 分段耗时、卡顿与本机能力", Modifier.clickable(onClick = onOpenDiagnostics),
+                    leading = { RowIcon(Icons.Rounded.Speed) },
+                    trailing = { Icon(Icons.Rounded.ChevronRight, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant) },
+                )
+                val island = state.status?.island
+                if (island != null) {
+                    Rule()
+                    ToggleRow(
+                        Icons.Rounded.ViewCompact,
+                        "电脑桌面状态条（灵动岛）",
+                        if (island.lumeDetected) "已检测到 Lume，独立悬浮不抢焦点" else "无需 Lume 独立运行，不显示正文与隐私",
+                        island.enabled,
+                        { onToggleIsland(!island.enabled) },
+                    )
+                    if (island.enabled) {
+                        Rule()
+                        ToggleRow(
+                            Icons.Rounded.Dock,
+                            "跟随 Lume 位置",
+                            if (island.lumeDetected) "当前贴合 Lume 下方显示" else "未检测到 Lume 时自动顶部居中",
+                            island.followLume,
+                            { onToggleFollowLume(!island.followLume) },
+                        )
+                    }
+                }
                 Rule()
                 val upd = state.availableUpdate
                 SheetRow(

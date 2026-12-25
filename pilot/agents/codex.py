@@ -30,9 +30,11 @@ class CodexAdapterMixin:
         source_ip: str | None,
         generation: int,
         request_id: str | None = None,
+        requested_model: str | None = None,
     ) -> dict[str, Any]:
         pkg = sys.modules["pilot.agents"]
-        exe = pkg.discover_codex_bin(self.cfg.codex_bin)
+        codex_ov = self.orca.get_tool_override("codex").get("custom_path", "") if hasattr(self, "orca") else ""
+        exe = pkg.discover_codex_bin(codex_ov or self.cfg.codex_bin)
         if exe is None:
             raise RuntimeError("未找到本机 codex.exe，请先安装并登录 ChatGPT / Codex")
 
@@ -73,6 +75,8 @@ class CodexAdapterMixin:
 
             if resume_session_id:
                 cmd = [str(exe), "exec", "resume", resume_session_id, "--json", "--skip-git-repo-check"]
+                if requested_model:
+                    cmd.extend(["-m", requested_model])
                 if sandbox == "read-only":
                     cmd.extend(["-c", 'sandbox_mode="read-only"'])
                 elif sandbox == "danger-full-access":
@@ -84,6 +88,8 @@ class CodexAdapterMixin:
                 cmd.append(text)
             else:
                 cmd = [str(exe), "exec", "--json", "--skip-git-repo-check", "-C", str(workdir)]
+                if requested_model:
+                    cmd.extend(["-m", requested_model])
                 if sandbox == "read-only":
                     # NEVER pass --approve-for-me in read-only (codex-cli maps --approve-for-me to workspace-write!)
                     cmd.extend(["-s", "read-only"])
@@ -100,7 +106,7 @@ class CodexAdapterMixin:
                 agent="codex",
                 session_id=resume_session_id,
                 mode=sandbox,
-                provider="chatgpt:codex-cli",
+                provider=f"configured:{requested_model}" if requested_model else "chatgpt:codex-cli",
                 parent_local_id=parent_local_id,
                 state="active",
                 actor=actor,
@@ -142,7 +148,23 @@ class CodexAdapterMixin:
         final_messages: list[str] = []
         notes: list[str] = []
         thread_id: str | None = None
+        reported_model: str | None = None
+        workdir_lock = getattr(self, "_workdir_lock", None)
+        serialize = bool(getattr(self, "orca", None) and self.orca.serialize_same_workdir)
+        lock_acquired = False
         try:
+            if serialize and workdir_lock is not None:
+                if workdir_lock.locked():
+                    self.ledger.update_task(local_id, state="queued", notes=["同工作区排队等待前序编程任务结束"])
+                    self.bus.publish("task.queued", local_id=local_id, agent="codex", state="queued")
+                await workdir_lock.acquire()
+                lock_acquired = True
+                if not self.stop_gate.is_valid(generation):
+                    self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="排队期间急停已拦截 Codex 启动")
+                    self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
+                    return
+                self.ledger.update_task(local_id, state="active")
+
             if not self.stop_gate.is_valid(generation):
                 self.ledger.update_task(local_id, state="stopped", outcome="stopped", reply="急停已拦截 Codex 启动")
                 self.bus.publish("task.stopped", local_id=local_id, agent="codex", state="stopped", outcome="stopped")
@@ -183,6 +205,17 @@ class CodexAdapterMixin:
                 except Exception:
                     continue
                 etype = ev.get("type", "")
+                ev_model = (
+                    ev.get("model")
+                    or (ev.get("response") or {}).get("model")
+                    or (ev.get("thread") or {}).get("model")
+                )
+                if isinstance(ev_model, str) and ev_model.strip() and ev_model.strip() != reported_model:
+                    reported_model = ev_model.strip()
+                    if hasattr(self, "orca"):
+                        self.orca.record_runtime_model("codex", reported_model)
+                    self.ledger.update_task(local_id, provider=f"runtime:{reported_model}")
+                    self.bus.publish("task.model_reported", local_id=local_id, agent="codex", model=reported_model, model_source="runtime_reported")
                 if etype == "thread.started" and ev.get("thread_id"):
                     thread_id = str(ev["thread_id"])
                     self.ledger.update_task(local_id, session_id=thread_id)
@@ -264,6 +297,11 @@ class CodexAdapterMixin:
             notes.append(f"exception: {exc}")
             self.ledger.update_task(local_id, state="failed", outcome="error", notes=notes[-12:])
         finally:
+            if lock_acquired and workdir_lock is not None:
+                try:
+                    workdir_lock.release()
+                except Exception:
+                    pass
             self._running_procs.pop(local_id, None)
             self._running_tasks.pop(local_id, None)
             self.power.release(f"codex-{local_id}")

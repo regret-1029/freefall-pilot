@@ -132,6 +132,11 @@ class PilotConfig(BaseModel):
     rustdesk_id: str = ""
     moonlight_host: str = ""
 
+    # Independent Desktop Status Island (optional; works with zero Lume dependency)
+    island_enabled: bool = False
+    island_follow_lume: bool = True
+    island_hide_when_captured: bool = True
+
     def resolved_data_dir(self) -> Path:
         p = Path(self.data_dir)
         p.mkdir(parents=True, exist_ok=True)

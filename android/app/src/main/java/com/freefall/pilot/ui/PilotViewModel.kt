@@ -11,12 +11,18 @@ import com.freefall.pilot.BuildConfig
 import com.freefall.pilot.audio.VoiceRecorder
 import com.freefall.pilot.data.ApkUpdateInfo
 import com.freefall.pilot.data.DesktopWindow
+import com.freefall.pilot.data.DiagnosticsSummary
+import com.freefall.pilot.data.OrcaRole
 import com.freefall.pilot.data.PilotStatus
 import com.freefall.pilot.data.PilotStore
 import com.freefall.pilot.data.StagedAttachment
 import com.freefall.pilot.data.StopReceipt
 import com.freefall.pilot.data.TaskItem
 import com.freefall.pilot.data.TrackpadAccumulator
+import com.freefall.pilot.data.VoiceAndScreenLogic
+import com.freefall.pilot.data.VoiceCandidate
+import com.freefall.pilot.data.VoiceDeliveryDecision
+import com.freefall.pilot.data.VoiceRecordingSnapshot
 import com.freefall.pilot.net.PilotApi
 import com.freefall.pilot.service.PilotEventRelay
 import com.freefall.pilot.service.PilotForegroundService
@@ -46,6 +52,17 @@ data class PilotUiState(
     val darkTheme: Boolean = false,
     val selectedTab: Int = 0, // 0 = AI Takeover, 1 = System Commands
     val selectedAgent: String = "codex",
+    val selectionVersion: Int = 0,
+    val selectionConfirmed: Boolean = false,
+    val selectionLegacyUnconfirmed: Boolean = false,
+    val agentSwitchingTo: String? = null,
+    val requestedModel: String? = null,
+    val oneShotTargetAgent: String? = null,
+    val ambiguousVoiceCandidates: List<VoiceCandidate> = emptyList(),
+    val pendingVoiceDraftPayload: String = "",
+    val probingTools: Boolean = false,
+    val diagnostics: DiagnosticsSummary? = null,
+    val diagnosticsLoading: Boolean = false,
     val stagedAttachment: StagedAttachment? = null,
     val stagingFrame: Boolean = false,
     val voiceAutoSend: Boolean = false,
@@ -63,7 +80,11 @@ data class PilotUiState(
     val windows: List<DesktopWindow> = emptyList(),
     val imeText: String = "",
     val streaming: Boolean = true,
-    val streamQuality: String = "native", // smooth | hd | native (1:1 up to 4K 3840px)
+    val streamQuality: String = "auto", // auto | turbo | smooth | hd | native
+    val activeFrameTier: String = "smooth",
+    val lastFrameIsSettle: Boolean = false,
+    val screenStaleSeconds: Int = 0,
+    val awaitingFirstFrame: Boolean = false,
     val fullscreen: Boolean = false,
     val fullscreenFill: Boolean = false,
     val streamInterrupted: Boolean = false,
@@ -113,6 +134,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             deviceName = store.deviceName,
             darkTheme = store.darkTheme,
             selectedAgent = store.selectedAgent,
+            streamQuality = store.streamQuality,
             voiceAutoSend = store.voiceAutoSend,
             autoSendRelay = store.autoSendRelay,
             guideDismissed = store.guideDismissed,
@@ -128,28 +150,39 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingRelY = AtomicInteger(0)
     private var relFlushJob: Job? = null
     private var inputWs: WebSocket? = null
+    private var screenWs: WebSocket? = null
     private var inputWsBaseUrl: String = ""
     private var mjpegBaseUrl: String = ""
+    private val screenQualityGen = AtomicInteger(1)
+    private val switchRequestSeq = AtomicInteger(0)
+    @Volatile
+    private var lastFrameMonoMs: Long = 0L
     @Volatile
     private var inputWsOpen = false
     private val wasdHoldJobs = ConcurrentHashMap<String, Job>()
     private var voiceJob: Job? = null
     private var attachmentJob: Job? = null
-    private var preFullscreenQuality: String = "native"
-    private var autoDowngradedForRemote: Boolean = false
     private var lastCloudCheckMs: Long = 0L
+    @Volatile
+    private var activeVoiceSessionId: String = ""
+    @Volatile
+    private var activeVoiceSnapshot: VoiceRecordingSnapshot? = null
     @Volatile
     private var activeVoicePcDirect: Boolean = false
 
     init {
-        // Tick countdown timers & live Dynamic-Island elapsed timer while in foreground
+        // Tick countdown timers, live elapsed timer & stale-screen detector while in foreground
         viewModelScope.launch {
             while (isActive) {
                 delay(1000)
                 val cur = _ui.value
+                val nowMonoMs = System.nanoTime() / 1_000_000L
+                val stale = if (inForeground && cur.streaming && cur.screenBitmap != null && !cur.streamInterrupted) {
+                    VoiceAndScreenLogic.staleSeconds(lastFrameMonoMs, nowMonoMs, 2000L)
+                } else 0
                 val hasLive = cur.status?.pendingConfirms?.isNotEmpty() == true || cur.activeSinceSec != null
-                if (inForeground && hasLive) {
-                    _ui.update { it.copy(nowSec = System.currentTimeMillis() / 1000) }
+                if (inForeground && (hasLive || stale != cur.screenStaleSeconds)) {
+                    _ui.update { it.copy(nowSec = System.currentTimeMillis() / 1000, screenStaleSeconds = stale) }
                 }
             }
         }
@@ -224,15 +257,162 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun selectAgent(agentId: String) {
-        store.selectedAgent = agentId
+    fun selectAgent(agentId: String, requestedModel: String? = null) {
+        val cleanId = agentId.trim().lowercase()
+        val prevAgent = _ui.value.selectedAgent
+        val reqToken = switchRequestSeq.incrementAndGet()
+        // Immediate <16ms UI feedback ("正在切换…") while awaiting PC server confirmation
         _ui.update {
-            val effectiveAgent = it.replyTargetTask?.agent ?: agentId
             it.copy(
-                selectedAgent = agentId,
-                stagedAttachment = if (effectiveAgent == "codex") it.stagedAttachment else null,
+                agentSwitchingTo = cleanId,
+                ambiguousVoiceCandidates = emptyList(),
+                pendingVoiceDraftPayload = "",
                 draftRequestId = null,
             )
+        }
+        if (!store.isPaired) {
+            store.selectedAgent = cleanId
+            _ui.update { it.copy(selectedAgent = cleanId, agentSwitchingTo = null, selectionConfirmed = false) }
+            return
+        }
+        val t0 = System.nanoTime()
+        viewModelScope.launch {
+            val res = api.selectAgent(cleanId, requestedModel)
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            if (res.ok && res.data != null) {
+                val sel = res.data
+                val curVer = _ui.value.selectionVersion
+                if (!VoiceAndScreenLogic.shouldApplySwitchConfirmation(reqToken, switchRequestSeq.get(), sel.selectionVersion, curVer)) {
+                    return@launch
+                }
+                store.selectedAgent = sel.selectedAgent
+                _ui.update {
+                    val effectiveAgent = it.replyTargetTask?.agent ?: sel.selectedAgent
+                    it.copy(
+                        selectedAgent = sel.selectedAgent,
+                        selectionVersion = sel.selectionVersion,
+                        selectionConfirmed = true,
+                        selectionLegacyUnconfirmed = false,
+                        agentSwitchingTo = null,
+                        requestedModel = sel.requestedModel,
+                        stagedAttachment = if (effectiveAgent == "codex") it.stagedAttachment else null,
+                    )
+                }
+                val modelHint = sel.modelLabel.ifBlank { "模型未回传" }
+                showToast("已切换至 ${sel.shortName} · $modelHint")
+                launch { runCatching { api.reportClientDiagnostics(mapOf("switch_confirm_ms" to elapsedMs)) } }
+            } else if (res.code == 404) {
+                // Backward compatibility with <= v0.4.13 PC hosts without /api/v1/session/select-agent
+                if (reqToken < switchRequestSeq.get()) return@launch
+                store.selectedAgent = cleanId
+                _ui.update {
+                    it.copy(
+                        selectedAgent = cleanId,
+                        selectionConfirmed = false,
+                        selectionLegacyUnconfirmed = true,
+                        agentSwitchingTo = null,
+                        requestedModel = requestedModel,
+                    )
+                }
+                showToast("手机已选，旧版电脑端未确认（建议升级电脑端）")
+            } else {
+                // Server rejected (disabled / unavailable / unsupported model) -> keep previous agent!
+                if (reqToken < switchRequestSeq.get()) return@launch
+                _ui.update { it.copy(selectedAgent = prevAgent, agentSwitchingTo = null) }
+                showToast(res.message.ifBlank { "切换助手失败，已保留原选择" })
+            }
+        }
+    }
+
+    fun probeTools() {
+        if (_ui.value.probingTools || !store.isPaired) return
+        _ui.update { it.copy(probingTools = true) }
+        viewModelScope.launch {
+            val res = api.probeTools()
+            _ui.update { it.copy(probingTools = false) }
+            if (res.ok) {
+                showToast("已完成本机 AI 工具检测")
+                refreshAll()
+            } else {
+                showToast(res.message.ifBlank { "检测失败，请检查电脑连接" })
+            }
+        }
+    }
+
+    fun toggleToolEnabled(toolId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val res = api.updateToolEnabled(toolId, enabled)
+            if (res.ok) {
+                showToast(if (enabled) "已启用该助手" else "已停用该助手")
+                refreshAll()
+            } else {
+                showToast(res.message.ifBlank { "修改状态失败" })
+            }
+        }
+    }
+
+    fun updateRoleMapping(roleId: String, agentId: String) {
+        viewModelScope.launch {
+            val res = api.updateRoles(mapOf(roleId to agentId))
+            if (res.ok) {
+                showToast("已更新角色分工（仅作用于当前电脑）")
+                refreshAll()
+            } else {
+                showToast(res.message.ifBlank { "角色配置失败" })
+            }
+        }
+    }
+
+    fun loadDiagnostics() {
+        if (!store.isPaired) return
+        _ui.update { it.copy(diagnosticsLoading = true) }
+        viewModelScope.launch {
+            val res = api.getDiagnostics()
+            _ui.update {
+                it.copy(
+                    diagnosticsLoading = false,
+                    diagnostics = res.data ?: it.diagnostics,
+                )
+            }
+            if (!res.ok) showToast(res.message.ifBlank { "无法获取诊断数据" })
+        }
+    }
+
+    fun toggleDesktopIsland(enabled: Boolean) {
+        viewModelScope.launch {
+            val res = api.updateIslandConfig(enabled = enabled)
+            if (res.ok) {
+                showToast(if (enabled) "已开启电脑桌面状态条（灵动岛）" else "已隐藏桌面状态条")
+                refreshAll()
+            } else {
+                showToast(res.message.ifBlank { "切换状态条失败" })
+            }
+        }
+    }
+
+    fun toggleIslandFollowLume(follow: Boolean) {
+        viewModelScope.launch {
+            val res = api.updateIslandConfig(followLume = follow)
+            if (res.ok) {
+                showToast(if (follow) "已开启 Lume 位置跟随（检测到 Lume 时贴合下方）" else "已切回顶部居中独立显示")
+                refreshAll()
+            } else {
+                showToast(res.message.ifBlank { "设置跟随模式失败" })
+            }
+        }
+    }
+
+    fun clearAmbiguousVoiceCandidates() {
+        _ui.update { it.copy(ambiguousVoiceCandidates = emptyList(), pendingVoiceDraftPayload = "") }
+    }
+
+    fun pickAmbiguousCandidate(candidateId: String) {
+        val payload = _ui.value.pendingVoiceDraftPayload.trim()
+        _ui.update { it.copy(ambiguousVoiceCandidates = emptyList(), pendingVoiceDraftPayload = "") }
+        if (payload.isNotBlank()) {
+            submitInput(overrideText = payload, overrideAgent = candidateId)
+        } else {
+            selectAgent(candidateId)
         }
     }
 
@@ -311,59 +491,51 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setStreamQuality(quality: String, silent: Boolean = false) {
-        val q = when (quality.lowercase()) {
-            "turbo", "smooth", "hd" -> quality.lowercase()
-            else -> "native"
-        }
+        val q = VoiceAndScreenLogic.normalizeQuality(quality)
         val changed = _ui.value.streamQuality != q
+        store.streamQuality = q
         _ui.update { it.copy(streamQuality = q) }
         if (!silent) {
             val label = when (q) {
+                "auto" -> "自动（流畅跟手 + 静止补清帧）"
                 "native" -> "原画/4K 零缩放 4:4:4"
-                "turbo" -> "极速5G（超低延迟 <0.5s）"
-                "smooth" -> "流畅低带宽"
+                "turbo" -> "极速5G（1024px 超低延迟）"
+                "smooth" -> "流畅（1280px）"
                 else -> "高清 1080p 4:4:4"
             }
             showToast("画质已切换：$label")
         }
-        if (store.isPaired) {
-            viewModelScope.launch {
-                runCatching { api.setViewport(hwnd = null, includeHwnd = false, quality = q) }
-            }
-            if (changed && inForeground && _ui.value.streaming) {
-                startMjpegLoop()
-            } else if (changed && inForeground) {
-                refreshSnapshot()
+        if (store.isPaired && changed) {
+            val nextGen = screenQualityGen.incrementAndGet()
+            // Send in-band over existing screen WS with ZERO disconnect/reconnect!
+            val sentInline = screenWs?.send("q:$q:$nextGen") == true
+            if (!sentInline) {
+                viewModelScope.launch {
+                    runCatching { api.setViewport(hwnd = null, includeHwnd = false, quality = q) }
+                }
+                if (inForeground && _ui.value.streaming) {
+                    startMjpegLoop()
+                } else if (inForeground) {
+                    refreshSnapshot()
+                }
             }
         }
     }
 
     fun cycleStreamQuality() {
-        val next = when (_ui.value.streamQuality) {
-            "native" -> "hd"
-            "hd" -> "smooth"
-            "smooth" -> "turbo"
-            else -> "native"
-        }
-        setStreamQuality(next)
+        setStreamQuality(VoiceAndScreenLogic.nextQualityCycle(_ui.value.streamQuality))
     }
 
+    /** Fullscreen ONLY changes layout — NEVER overrides the user's chosen quality tier! */
     fun setFullscreen(enabled: Boolean) {
         if (_ui.value.fullscreen == enabled) return
+        val keptQuality = VoiceAndScreenLogic.resolveFullscreenQuality(_ui.value.streamQuality)
         if (enabled) {
-            preFullscreenQuality = _ui.value.streamQuality
-            _ui.update { it.copy(fullscreen = true) }
-            // Keep ultra-low-latency 5G preset when on remote link; upgrade to 1:1 native on LAN Wi-Fi
-            if (!_ui.value.usingRemoteLink && _ui.value.streamQuality != "native") {
-                setStreamQuality("native", silent = true)
-            }
+            _ui.update { it.copy(fullscreen = true, streamQuality = keptQuality) }
             ensureInputSocket()
         } else {
             releaseAllHeldControls()
-            _ui.update { it.copy(fullscreen = false) }
-            if (_ui.value.streamQuality != preFullscreenQuality) {
-                setStreamQuality(preFullscreenQuality, silent = true)
-            }
+            _ui.update { it.copy(fullscreen = false, streamQuality = keptQuality) }
         }
     }
 
@@ -501,8 +673,16 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 store.baseUrl != store.lanUrl
             _ui.update {
                 val st = stRes.data ?: it.status
-                val validIds = st?.agents?.map { a -> a.id }.orEmpty()
-                val agent = if (validIds.isNotEmpty() && it.selectedAgent !in validIds) validIds.first() else it.selectedAgent
+                val srvSel = st?.sessionSelection
+                // NEVER silently jump to validIds.first()! Adopt server-confirmed selection only if newer or initial.
+                val nextAgent = when {
+                    it.agentSwitchingTo != null -> it.selectedAgent
+                    srvSel != null && srvSel.confirmed && srvSel.selectionVersion > it.selectionVersion -> srvSel.selectedAgent
+                    it.selectedAgent.isBlank() && srvSel != null && srvSel.selectedAgent.isNotBlank() -> srvSel.selectedAgent
+                    else -> it.selectedAgent
+                }
+                val nextVer = if (srvSel != null && srvSel.selectionVersion > it.selectionVersion) srvSel.selectionVersion else it.selectionVersion
+                val nextConfirmed = if (srvSel != null && srvSel.confirmed && srvSel.selectedAgent == nextAgent) true else it.selectionConfirmed
                 val tasksList = tkRes.data ?: it.tasks
                 val hasActive = tasksList.any { t -> t.source == "pilot" && (t.state == "active" || t.state == "queued") }
                 val now = System.currentTimeMillis() / 1000
@@ -517,7 +697,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     lanUrl = store.lanUrl,
                     remoteUrl = store.remoteUrl,
                     usingRemoteLink = nowRemote,
-                    selectedAgent = agent,
+                    selectedAgent = nextAgent,
+                    selectionVersion = nextVer,
+                    selectionConfirmed = nextConfirmed,
                     status = st,
                     deviceName = st?.deviceName ?: it.deviceName,
                     tasks = tasksList,
@@ -547,46 +729,81 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (store.baseUrl.isNotBlank() && store.baseUrl != prevBaseUrl) {
-                // Active URL failed over (Wi-Fi <-> 5G Mesh): immediately drop stale input WS & MJPEG sockets!
                 closeInputSocket()
                 ensureInputSocket()
                 if (inForeground && _ui.value.streaming && mjpegBaseUrl != store.baseUrl) {
                     startMjpegLoop()
                 }
             }
-            if (!prevRemote && nowRemote && _ui.value.streamQuality != "turbo") {
-                autoDowngradedForRemote = true
-                setStreamQuality("turbo", silent = true)
-                showToast("已切至 5G 远程，画质自动切为「极速5G」确保延迟 <0.5s（顶部可手动切高清）")
-            } else if (prevRemote && !nowRemote && autoDowngradedForRemote) {
-                autoDowngradedForRemote = false
-                setStreamQuality("native", silent = true)
-                showToast("已切回局域网 Wi-Fi，自动恢复原画画质")
+            // In `auto` mode, reconnect flag handles LAN <-> 5G seamlessly; NEVER overwrite a user's manual quality lock!
+            if (prevRemote != nowRemote && _ui.value.streamQuality == "auto" && inForeground && _ui.value.streaming) {
+                startMjpegLoop()
+                showToast(if (nowRemote) "已切至远程网络（自动画质优先保流畅）" else "已切回局域网 Wi-Fi（自动画质 + 静止补清）")
             }
         }
     }
 
     private fun startMjpegLoop() {
         mjpegJob?.cancel()
+        screenWs = null
         mjpegBaseUrl = store.baseUrl
+        _ui.update { it.copy(awaitingFirstFrame = true) }
         mjpegJob = viewModelScope.launch {
+            var reconnects = 0
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 val q = _ui.value.streamQuality
+                val remote = _ui.value.usingRemoteLink
                 mjpegBaseUrl = store.baseUrl
-                val wsOpened = api.streamScreenWs(quality = q) { bmp ->
+                val initGen = screenQualityGen.get()
+                val wsOpened = api.streamScreenWs(
+                    quality = q,
+                    isRemote = remote,
+                    expectedQualityGenProvider = { screenQualityGen.get() },
+                    onSocketReady = { sock ->
+                        screenWs = sock
+                        if (sock != null && screenQualityGen.get() != initGen) {
+                            sock.send("q:${_ui.value.streamQuality}:${screenQualityGen.get()}")
+                        }
+                    },
+                    onStall = { _, _ ->
+                        val nowMono = System.nanoTime() / 1_000_000L
+                        val stale = VoiceAndScreenLogic.staleSeconds(lastFrameMonoMs, nowMono, 2000L).coerceAtLeast(2)
+                        _ui.update { it.copy(screenStaleSeconds = stale) }
+                    },
+                ) { pkt ->
                     if (isActive && inForeground) {
-                        _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
+                        lastFrameMonoMs = System.nanoTime() / 1_000_000L
+                        _ui.update {
+                            it.copy(
+                                screenBitmap = pkt.bitmap,
+                                activeFrameTier = if (pkt.tier != "unknown") pkt.tier else it.activeFrameTier,
+                                lastFrameIsSettle = pkt.isSettleCrisp,
+                                screenStaleSeconds = 0,
+                                awaitingFirstFrame = false,
+                                streamInterrupted = false,
+                            )
+                        }
                     }
                 }
                 if (!wsOpened && isActive && inForeground && store.isPaired && _ui.value.streaming) {
                     api.streamMjpeg(quality = q) { bmp ->
                         if (isActive && inForeground) {
-                            _ui.update { it.copy(screenBitmap = bmp, streamInterrupted = false) }
+                            lastFrameMonoMs = System.nanoTime() / 1_000_000L
+                            _ui.update {
+                                it.copy(
+                                    screenBitmap = bmp,
+                                    screenStaleSeconds = 0,
+                                    awaitingFirstFrame = false,
+                                    streamInterrupted = false,
+                                )
+                            }
                         }
                     }
                 }
                 if (isActive && inForeground) {
-                    _ui.update { it.copy(streamInterrupted = true) }
+                    reconnects++
+                    _ui.update { it.copy(streamInterrupted = true, awaitingFirstFrame = true) }
+                    launch { runCatching { api.reportClientDiagnostics(emptyMap(), mapOf("stream_reconnects" to 1)) } }
                     delay(1200)
                 }
             }
@@ -627,21 +844,37 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             "已受理任务 #${task.localId}（$fallbackAgentLabel 处理中）"
     }
 
-    fun submitInput(overrideText: String? = null) {
+    fun submitInput(
+        overrideText: String? = null,
+        overrideAgent: String? = null,
+        overrideRequestedModel: String? = null,
+    ) {
         val cur = _ui.value
         if (cur.submitting) return
         val text = (overrideText ?: cur.inputText).trim()
         if (text.isBlank()) return
+        val targetAgent = (overrideAgent ?: cur.selectedAgent).trim().lowercase()
+        val targetInfo = cur.status?.agents?.find { it.id == targetAgent }
+        if (cur.selectedTab == 0 && cur.replyTargetTask == null && targetInfo != null && !targetInfo.available) {
+            showToast("助手「${targetInfo.shortName}」当前不可用（${targetInfo.detail.ifBlank { "未就绪" }}），请先切换可用助手")
+            return
+        }
         val reqId = if (overrideText == null) {
             cur.draftRequestId ?: UUID.randomUUID().toString()
         } else {
             UUID.randomUUID().toString()
         }
-        _ui.update { it.copy(submitting = true, draftRequestId = if (overrideText == null) reqId else it.draftRequestId) }
+        _ui.update {
+            it.copy(
+                submitting = true,
+                oneShotTargetAgent = if (overrideAgent != null && overrideAgent != cur.selectedAgent) overrideAgent else null,
+                draftRequestId = if (overrideText == null) reqId else it.draftRequestId,
+            )
+        }
 
         viewModelScope.launch {
             try {
-                if (cur.selectedTab == 1) {
+                if (cur.selectedTab == 1 && overrideAgent == null) {
                     val r = api.submitCommand(text)
                     when {
                         r.confirmRequired -> {
@@ -657,7 +890,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     refreshAll()
                     return@launch
                 }
-                val replyTask = cur.replyTargetTask
+                val replyTask = if (overrideAgent == null) cur.replyTargetTask else null
                 if (replyTask != null) {
                     val att = if (replyTask.agent == "codex") cur.stagedAttachment else null
                     val r = api.replyTask(replyTask.localId, text, att, reqId)
@@ -687,21 +920,23 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     refreshAll()
                     return@launch
                 }
-                val att = if (cur.selectedAgent == "codex") cur.stagedAttachment else null
+                val att = if (targetAgent == "codex") cur.stagedAttachment else null
                 val r = api.submitTask(
-                    agent = cur.selectedAgent,
+                    agent = targetAgent,
                     text = text,
                     stagedAttachment = att,
                     autoSend = cur.autoSendRelay,
                     requestId = reqId,
+                    requestedModel = overrideRequestedModel ?: cur.requestedModel,
                 )
-                val label = cur.status?.agents?.find { it.id == cur.selectedAgent }?.shortName ?: cur.selectedAgent
+                val label = cur.status?.agents?.find { it.id == targetAgent }?.shortName ?: targetAgent
                 if (r.ok && r.data != null) {
                     _ui.update {
                         it.copy(
                             inputText = if (overrideText == null) "" else it.inputText,
                             stagedAttachment = null,
                             draftRequestId = null,
+                            oneShotTargetAgent = null,
                         )
                     }
                     showToast(taskSubmitToast(r.data, label))
@@ -719,7 +954,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 refreshAll()
             } finally {
-                _ui.update { it.copy(submitting = false) }
+                _ui.update { it.copy(submitting = false, oneShotTargetAgent = null) }
             }
         }
     }
@@ -1259,16 +1494,50 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // -- Native Hold-to-Talk Microphone (Works over LAN HTTP + Android Native Speech Fallback) --
+    // -- Native Hold-to-Talk Microphone (Upfront ASR Probe + Immutable Snapshot + Zero-Misroute Guard) --
+
+    private fun freezeVoiceSnapshot(forcePcDirect: Boolean): VoiceRecordingSnapshot {
+        val cur = _ui.value
+        val sid = UUID.randomUUID().toString()
+        val snap = VoiceRecordingSnapshot(
+            voiceSessionId = sid,
+            hostBaseUrl = cur.baseUrl,
+            deviceName = cur.deviceName,
+            pcDirect = forcePcDirect || cur.selectedTab == 1,
+            targetAgent = cur.replyTargetTask?.agent ?: cur.selectedAgent,
+            replyTargetTask = cur.replyTargetTask,
+            requestedModel = cur.requestedModel,
+            selectionVersion = cur.selectionVersion,
+        )
+        activeVoiceSessionId = sid
+        activeVoiceSnapshot = snap
+        activeVoicePcDirect = snap.pcDirect
+        return snap
+    }
 
     fun startVoiceRecording(forcePcDirect: Boolean = false): Boolean {
-        val pcDirect = forcePcDirect || _ui.value.selectedTab == 1
-        activeVoicePcDirect = pcDirect
+        val snap = freezeVoiceSnapshot(forcePcDirect)
+        // Upfront ASR probe: if PC lacks offline ASR, launch Android system speech ONCE instead of forcing a retry!
+        val asr = _ui.value.status?.asrCapabilities
+        if (asr != null && !asr.pcAsrReady) {
+            _ui.update {
+                it.copy(
+                    phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
+                    phoneVoiceFallbackPcDirect = snap.pcDirect,
+                )
+            }
+            if (!store.phoneVoiceConsentGiven) {
+                store.phoneVoiceConsentGiven = true
+                showToast("电脑未装离线语音，已直接启用手机系统识别（可能联网）")
+            }
+            return false
+        }
         val ok = recorder.start { amp ->
             _ui.update { it.copy(micAmplitude = amp) }
         }
         if (ok) {
-            _ui.update { it.copy(isRecording = true, micAmplitude = 0.1f, voiceForcePcDirect = pcDirect) }
+            _ui.update { it.copy(isRecording = true, micAmplitude = 0.1f, voiceForcePcDirect = snap.pcDirect) }
+            viewModelScope.launch { runCatching { api.resolveVoiceIntent("", applySwitch = false, voiceState = "listening") } }
         } else {
             showToast("麦克风初始化失败，请确认录音权限已授予")
         }
@@ -1277,22 +1546,31 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopVoiceRecordingAndTranscribe() {
         if (!_ui.value.isRecording) return
-        val pcDirect = activeVoicePcDirect || _ui.value.voiceForcePcDirect || _ui.value.selectedTab == 1
+        val snap = activeVoiceSnapshot ?: freezeVoiceSnapshot(activeVoicePcDirect)
+        val tRelease = System.nanoTime()
+        // Immediate UI feedback: drop recording animation before IO stop/WAV wrap
         _ui.update { it.copy(isRecording = false, micAmplitude = 0f, isTranscribing = true) }
         voiceJob = viewModelScope.launch {
-            val wav = recorder.stopAndBuildWav()
+            val wav = recorder.stopAndBuildWavAsync()
+            val stopMs = (System.nanoTime() - tRelease) / 1_000_000.0
+            launch { runCatching { api.reportClientDiagnostics(mapOf("voice_stop_ms" to stopMs)) } }
             if (wav == null) {
                 _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
                 showToast("说话时间太短，请按住多说一会")
                 return@launch
             }
-            if (pcDirect) {
-                // Single-round-trip voice command: transcribe + execute in ONE HTTP request (<0.4s!)
+            if (snap.pcDirect) {
                 val res = api.transcribeAndExecuteWav(wav)
                 if (!isActive) return@launch
                 _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
+                val decision = evaluateCurrentVoiceTarget(snap)
                 val data = res.data
                 if (res.ok && data != null) {
+                    if (decision is VoiceDeliveryDecision.KeepInDraft) {
+                        updateInput(data.transcript)
+                        showToast(decision.reason)
+                        return@launch
+                    }
                     when {
                         data.confirmRequired -> {
                             showToast("「${data.transcript}」需在确认卡片中核对")
@@ -1302,10 +1580,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                             showToast(data.execMessage.ifBlank { "已执行：${data.transcript}" })
                             if (!data.execOk) refreshAll()
                         }
-                        else -> {
-                            // Older PC server without ?execute=1 support: fallback cleanly
-                            sendSystemCommand(data.transcript)
-                        }
+                        else -> sendSystemCommand(data.transcript)
                     }
                 } else if (res.confirmRequired) {
                     _ui.update {
@@ -1314,7 +1589,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                             phoneVoiceFallbackPcDirect = true,
                         )
                     }
-                    showToast("电脑未装离线语音模型，已自动唤起手机语音识别")
+                    showToast("电脑未装离线语音模型，已切至手机语音识别（可能联网）")
                 } else {
                     showToast(res.message)
                 }
@@ -1323,15 +1598,11 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
             val res = api.transcribeWav(wav)
             if (!isActive) return@launch
+            val textMs = (System.nanoTime() - tRelease) / 1_000_000.0
             _ui.update { it.copy(isTranscribing = false, voiceForcePcDirect = false) }
             if (res.ok && !res.data.isNullOrBlank()) {
-                val transcript = res.data.trim()
-                if (_ui.value.voiceAutoSend) {
-                    submitInput(overrideText = transcript)
-                } else {
-                    updateInput(transcript)
-                    showToast("已识别到输入框，核对后点发送")
-                }
+                launch { runCatching { api.reportClientDiagnostics(mapOf("voice_text_ms" to textMs)) } }
+                handleRecognizedTranscript(res.data.trim(), snap)
             } else if (res.confirmRequired) {
                 _ui.update {
                     it.copy(
@@ -1339,19 +1610,119 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                         phoneVoiceFallbackPcDirect = false,
                     )
                 }
-                showToast("电脑未装离线语音模型，已自动唤起手机语音识别")
+                showToast("电脑未装离线语音模型，已切至手机语音识别（可能联网）")
             } else {
                 showToast(res.message)
             }
         }
     }
 
+    private fun evaluateCurrentVoiceTarget(snap: VoiceRecordingSnapshot): VoiceDeliveryDecision {
+        val cur = _ui.value
+        return VoiceAndScreenLogic.evaluateVoiceCallbackTarget(
+            snapshot = snap,
+            activeVoiceSessionId = activeVoiceSessionId,
+            currentHostBaseUrl = cur.baseUrl,
+            currentAgent = cur.replyTargetTask?.agent ?: cur.selectedAgent,
+            currentReplyTaskId = cur.replyTargetTask?.localId,
+            currentTab = cur.selectedTab,
+            currentSelectionVersion = cur.selectionVersion,
+            estopLocked = cur.status?.estopLocked == true || cur.stopPending,
+        )
+    }
+
+    private suspend fun handleRecognizedTranscript(transcript: String, snap: VoiceRecordingSnapshot) {
+        val decision = evaluateCurrentVoiceTarget(snap)
+        if (decision is VoiceDeliveryDecision.KeepInDraft) {
+            updateInput(transcript)
+            showToast(decision.reason)
+            viewModelScope.launch { runCatching { api.reportClientDiagnostics(emptyMap(), mapOf("voice_draft_fallbacks" to 1)) } }
+            return
+        }
+        // Deterministic voice intent routing (switch / one-shot / model / pc-cmd / stop / ambiguous)
+        val resolved = api.resolveVoiceIntent(transcript, applySwitch = true, voiceState = "idle")
+        if (resolved.ok && resolved.data != null) {
+            val (intent, confirmedSel) = resolved.data
+            when (intent.kind) {
+                "stop_takeover" -> {
+                    emergencyStop()
+                    return
+                }
+                "pc_command" -> {
+                    if (intent.payload.isNotBlank()) sendSystemCommand(intent.payload)
+                    return
+                }
+                "switch_agent" -> {
+                    if (confirmedSel != null) {
+                        store.selectedAgent = confirmedSel.selectedAgent
+                        _ui.update {
+                            it.copy(
+                                selectedAgent = confirmedSel.selectedAgent,
+                                selectionVersion = confirmedSel.selectionVersion,
+                                selectionConfirmed = true,
+                                selectionLegacyUnconfirmed = false,
+                                agentSwitchingTo = null,
+                                requestedModel = confirmedSel.requestedModel,
+                            )
+                        }
+                        showToast("已切换至 ${confirmedSel.shortName} · ${confirmedSel.modelLabel.ifBlank { "模型未回传" }}")
+                    } else {
+                        showToast(intent.switchError ?: "切换助手未成功，保留原选择")
+                    }
+                    return
+                }
+                "ambiguous" -> {
+                    updateInput(intent.payload.ifBlank { transcript })
+                    _ui.update {
+                        it.copy(
+                            ambiguousVoiceCandidates = intent.candidates,
+                            pendingVoiceDraftPayload = intent.payload,
+                        )
+                    }
+                    showToast("目标助手存在多个匹配，请点选候选助手")
+                    return
+                }
+                "oneshot_delegate" -> {
+                    val target = intent.targetAgent
+                    if (!target.isNullOrBlank() && intent.payload.isNotBlank()) {
+                        if (_ui.value.voiceAutoSend) {
+                            showToast("本次交给 ${intent.targetName ?: target}（默认助手不变）")
+                            submitInput(overrideText = intent.payload, overrideAgent = target)
+                        } else {
+                            updateInput(transcript)
+                            showToast("识别为单次交给 ${intent.targetName ?: target}，核对后点发送")
+                        }
+                        return
+                    }
+                }
+                "model_request" -> {
+                    if (!intent.requestedModel.isNullOrBlank() && intent.payload.isNotBlank()) {
+                        if (_ui.value.voiceAutoSend) {
+                            submitInput(overrideText = intent.payload, overrideRequestedModel = intent.requestedModel)
+                        } else {
+                            updateInput(transcript)
+                            showToast("要求使用模型 ${intent.requestedModel}，核对后点发送")
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        // Normal utterance: respect voiceAutoSend and strictly use frozen snapshot target!
+        if (_ui.value.voiceAutoSend) {
+            submitInput(overrideText = transcript, overrideAgent = snap.targetAgent)
+        } else {
+            updateInput(transcript)
+            showToast("已识别到输入框，核对后点发送")
+        }
+    }
+
     fun triggerPhoneVoiceInput(forcePcDirect: Boolean = false) {
-        val pcDirect = forcePcDirect || _ui.value.selectedTab == 1
+        val snap = freezeVoiceSnapshot(forcePcDirect)
         _ui.update {
             it.copy(
                 phoneVoiceFallbackTick = it.phoneVoiceFallbackTick + 1,
-                phoneVoiceFallbackPcDirect = pcDirect,
+                phoneVoiceFallbackPcDirect = snap.pcDirect,
             )
         }
     }
@@ -1359,18 +1730,23 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     fun onPhoneSpeechRecognized(text: String?) {
         val cleaned = text?.trim().orEmpty()
         if (cleaned.isBlank()) return
-        val pcDirect = _ui.value.phoneVoiceFallbackPcDirect || _ui.value.selectedTab == 1
-        if (pcDirect) {
-            sendSystemCommand(cleaned)
-        } else if (_ui.value.voiceAutoSend) {
-            submitInput(overrideText = cleaned)
-        } else {
+        val snap = activeVoiceSnapshot ?: freezeVoiceSnapshot(_ui.value.phoneVoiceFallbackPcDirect)
+        val decision = evaluateCurrentVoiceTarget(snap)
+        if (decision is VoiceDeliveryDecision.KeepInDraft) {
             updateInput(cleaned)
-            showToast("已识别到输入框，核对后点发送")
+            showToast(decision.reason)
+            return
+        }
+        if (snap.pcDirect) {
+            sendSystemCommand(cleaned)
+        } else {
+            viewModelScope.launch { handleRecognizedTranscript(cleaned, snap) }
         }
     }
 
     fun cancelVoiceRecording() {
+        activeVoiceSessionId = ""
+        activeVoiceSnapshot = null
         voiceJob?.cancel()
         recorder.cancel()
         activeVoicePcDirect = false

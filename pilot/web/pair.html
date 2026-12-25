@@ -84,7 +84,27 @@
     </div>
 
     <div class="card">
-      <h2 style="margin:0 0 8px;font-size:16px;">3. 已配对设备</h2>
+      <h2 style="margin:0 0 8px;font-size:16px;">3. AI 工具中心（Orca 统一管理）与桌面状态条</h2>
+      <p style="margin:0 0 10px;color:var(--muted);font-size:12px;">
+        真实检测本机已安装的 AI 工具与能力边界（未安装或未配置工作目录的不会假报在线）；每台电脑独立保存角色分工。
+      </p>
+      <div class="row" style="margin-bottom:10px;">
+        <button id="probeToolsBtn" class="tool-chip">重新检测本机 AI 工具</button>
+        <button id="toggleIslandBtn" class="tool-chip">开启桌面状态条（灵动岛）</button>
+        <button id="toggleLumeBtn" class="tool-chip">跟随 Lume 位置：开</button>
+        <span id="islandStateText" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+      <div id="toolCenterList" style="font-size:13px;color:var(--muted);">加载中…</div>
+      <div class="row" style="margin-top:12px;">
+        <input id="customToolName" type="text" class="composer-input" style="max-width:160px;" placeholder="自定义工具名（如 Cursor）" />
+        <input id="customToolPath" type="text" class="composer-input" style="max-width:280px;" placeholder="程序 .exe 完整路径（仅启动入口）" />
+        <button id="addCustomToolBtn" class="tool-chip">登记启动入口</button>
+        <span id="customToolState" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 8px;font-size:16px;">4. 已配对设备</h2>
       <div id="deviceList" style="font-size:13px;color:var(--muted);">加载中…</div>
     </div>
   </div>
@@ -170,7 +190,99 @@
           };
         });
       }
+      const isl = d.island || {};
+      $("toggleIslandBtn").textContent = isl.enabled ? "隐藏桌面状态条（灵动岛）" : "开启桌面状态条（灵动岛）";
+      $("toggleLumeBtn").textContent = `跟随 Lume 位置：${isl.follow_lume !== false ? "开" : "关"}`;
+      $("islandStateText").textContent = isl.lume_detected ? "已检测到 Lume" : "独立模式（无需 Lume）";
+      await loadToolCenter();
     }
+
+    async function loadToolCenter() {
+      const r = await fetch("/api/v1/tools");
+      if (!r.ok) return;
+      const d = await r.json();
+      const tools = d.tools || [];
+      if (!tools.length) {
+        $("toolCenterList").textContent = "暂未发现 AI 工具（手动控屏与快捷命令仍可正常使用）。";
+        return;
+      }
+      const statusLabel = {
+        ready: "直连就绪",
+        window_relay_ready: "窗口投递",
+        installed_needs_setup: "待配置",
+        installed_launch_only: "仅打开",
+        offline: "离线",
+        disabled: "已停用",
+        not_installed: "未安装",
+      };
+      $("toolCenterList").innerHTML = tools.map((t) => `
+        <div class="dev-row">
+          <div>
+            <b>${t.name}</b>
+            <code style="margin-left:6px;">${statusLabel[t.status] || t.status}</code>
+            <span style="margin-left:6px;color:var(--muted);font-size:12px;">${t.model_label || ""}</span>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${t.detail || ""}</div>
+          </div>
+          <button class="tool-chip" data-toggle-tool="${t.id}" data-next-enabled="${t.enabled ? "0" : "1"}">
+            ${t.enabled ? "停用" : "启用"}
+          </button>
+        </div>
+      `).join("");
+      $("toolCenterList").querySelectorAll("[data-toggle-tool]").forEach((btn) => {
+        btn.onclick = async () => {
+          const tid = btn.getAttribute("data-toggle-tool");
+          const en = btn.getAttribute("data-next-enabled") === "1";
+          await fetch(`/api/v1/tools/${encodeURIComponent(tid)}/config`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: en }),
+          });
+          loadToolCenter();
+        };
+      });
+    }
+
+    $("probeToolsBtn").onclick = async () => {
+      $("toolCenterList").textContent = "正在重新检测本机 AI 工具…";
+      await fetch("/api/v1/tools/probe", { method: "POST" });
+      await loadToolCenter();
+    };
+    $("toggleIslandBtn").onclick = async () => {
+      const r0 = await fetch("/api/v1/island/state");
+      const cur = r0.ok ? (await r0.json()).island : {};
+      await fetch("/api/v1/island/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !cur.enabled }),
+      });
+      await loadInfo();
+    };
+    $("toggleLumeBtn").onclick = async () => {
+      const r0 = await fetch("/api/v1/island/state");
+      const cur = r0.ok ? (await r0.json()).island : {};
+      await fetch("/api/v1/island/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ follow_lume: cur.follow_lume === false }),
+      });
+      await loadInfo();
+    };
+    $("addCustomToolBtn").onclick = async () => {
+      const name = $("customToolName").value.trim();
+      const exe_path = $("customToolPath").value.trim();
+      const r = await fetch("/api/v1/tools/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, exe_path }),
+      });
+      const d = await r.json();
+      $("customToolState").textContent = r.ok ? "已登记（仅启动入口）" : (d.detail || "登记失败");
+      if (r.ok) {
+        $("customToolName").value = "";
+        $("customToolPath").value = "";
+        loadToolCenter();
+      }
+    };
 
     async function genInvite() {
       const r = await fetch("/api/v1/invites", { method: "POST" });

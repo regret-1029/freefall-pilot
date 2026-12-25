@@ -18,13 +18,16 @@ from .. import __version__
 from ..agents import AgentRouter
 from ..asr import OfflineSenseVoiceWorker
 from ..brain_client import BrainSupervisor, EventBus
-from ..config import PilotConfig
+from ..config import PilotConfig, save_config
+from ..island import DesktopIslandController
 from ..launcher_bridge import LauncherBridge
 from ..ledger import Ledger
 from ..notifier import Notifier
+from ..orca import OrcaToolRegistry
 from ..power import PowerKeepAwake
 from ..security import AuthRateLimiter, constant_time_eq, verify_pin
 from ..stop_gate import StopGate
+from ..telemetry import PilotTelemetry
 from ..tunnel import TunnelManager
 from ..updater import CloudUpdater
 from ..wake import WakeManager
@@ -176,6 +179,14 @@ class PilotAppState:
         self.config_path = config_path
         self.ledger = Ledger(cfg.db_path())
         self.bus = EventBus()
+        self.telemetry = PilotTelemetry()
+        self.orca = OrcaToolRegistry(cfg.resolved_data_dir())
+        self.island = DesktopIslandController(
+            enabled=bool(getattr(cfg, "island_enabled", False)),
+            follow_lume=bool(getattr(cfg, "island_follow_lume", True)),
+            hide_when_captured=bool(getattr(cfg, "island_hide_when_captured", True)),
+        )
+        self.bus.add_listener(self.island.on_event)
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
         self.tunnel = TunnelManager(cfg)
         self.updater = CloudUpdater(cfg, cfg.resolved_data_dir())
@@ -199,6 +210,7 @@ class PilotAppState:
             capture_fn=capture_fn,
             spawn_brain=spawn_brain,
             stop_gate=self.stop_gate,
+            telemetry=self.telemetry,
         )
         self.agents = AgentRouter(
             cfg,
@@ -209,6 +221,7 @@ class PilotAppState:
             self.power,
             notify_callback=self.notifier.send,
             stop_gate=self.stop_gate,
+            orca=self.orca,
         )
         self._cached_launcher: dict[str, Any] = {"online": False, "url": cfg.launcher_url}
         self._cached_wake_apps: list[dict[str, Any]] = []
@@ -279,6 +292,51 @@ class PilotAppState:
 
     def clear_staged_frames(self) -> None:
         self._staged_frames.clear()
+
+    def asr_capabilities_snapshot(self) -> dict[str, Any]:
+        """Truthful upfront ASR capability probe so mobile knows before recording which engine is ready."""
+        pc_offline = bool(self.asr.available())
+        launcher_online = bool((self._cached_launcher or {}).get("online"))
+        if pc_offline or launcher_online:
+            preferred = "pc_offline"
+            label = "本机离线识别"
+            hint = "电脑本地离线转写（不上传云端）"
+        else:
+            preferred = "phone_system"
+            label = "手机系统识别（可能联网）"
+            hint = "电脑未安装离线语音模型，将使用手机系统识别或直接打字"
+        return {
+            "pc_offline_asr": pc_offline,
+            "launcher_asr": launcher_online,
+            "pc_asr_ready": pc_offline or launcher_online,
+            "preferred_mode": preferred,
+            "label": label,
+            "hint": hint,
+        }
+
+    def island_snapshot(self) -> dict[str, Any]:
+        return self.island.snapshot()
+
+    def configure_island(
+        self,
+        *,
+        enabled: bool | None = None,
+        follow_lume: bool | None = None,
+        hide_when_captured: bool | None = None,
+    ) -> dict[str, Any]:
+        snap = self.island.configure(
+            enabled=enabled,
+            follow_lume=follow_lume,
+            hide_when_captured=hide_when_captured,
+        )
+        if enabled is not None:
+            self.cfg.island_enabled = bool(enabled)
+        if follow_lume is not None:
+            self.cfg.island_follow_lume = bool(follow_lume)
+        if hide_when_captured is not None:
+            self.cfg.island_hide_when_captured = bool(hide_when_captured)
+        save_config(self.cfg, self.config_path)
+        return snap
 
     def apk_snapshot(self) -> dict[str, Any]:
         apk_file = _resolve_apk_path(self.cfg.resolved_data_dir())

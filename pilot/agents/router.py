@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from ..brain_client import BrainSupervisor, EventBus
 from ..config import PilotConfig
 from ..ledger import Ledger
+from ..orca import OrcaToolRegistry
 from ..power import PowerKeepAwake
 from ..stop_gate import ControlLockedError, StopGate
 from ..wake import WakeManager
@@ -20,6 +21,11 @@ from .codex import CodexAdapterMixin
 from .gui_relay import GuiRelayAdapterMixin
 
 logger = logging.getLogger("pilot.agents")
+
+
+class ModelUnsupportedError(RuntimeError):
+    """Raised when the user explicitly requests a model on a tool that cannot enforce model selection."""
+
 
 
 class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMixin):
@@ -44,6 +50,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         power: PowerKeepAwake,
         notify_callback: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None,
         stop_gate: StopGate | None = None,
+        orca: OrcaToolRegistry | None = None,
     ) -> None:
         self.cfg = cfg
         self.ledger = ledger
@@ -53,10 +60,13 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         self.power = power
         self.notify_callback = notify_callback
         self.stop_gate = stop_gate or brain.stop_gate
+        self.orca = orca or OrcaToolRegistry(cfg.resolved_data_dir())
         self._running_procs: dict[int, asyncio.subprocess.Process] = {}
         self._running_tasks: dict[int, asyncio.Task[Any]] = {}
         self._spawning_tasks: set[int] = set()
         self._request_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._desktop_input_lock = asyncio.Lock()
+        self._workdir_lock = asyncio.Lock()
         self.codex_sandbox: str = cfg.codex_sandbox if cfg.codex_sandbox in ("read-only", "workspace-write") else "workspace-write"
 
     async def shutdown(self) -> None:
@@ -73,86 +83,20 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
 
     def list_agents(self, wake_apps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         pkg = sys.modules["pilot.agents"]
-        codex_bin = pkg.discover_codex_bin(self.cfg.codex_bin)
-        agy_mode, _agy_info = self._antigravity_transport()
+        codex_ov = self.orca.get_tool_override("codex").get("custom_path", "")
+        codex_bin = pkg.discover_codex_bin(codex_ov or self.cfg.codex_bin)
+        agy_mode, agy_info = self._antigravity_transport()
         w_list = wake_apps if wake_apps is not None else self.wake.list_apps()
         wake_map = {w["app_id"]: w for w in w_list}
-
-        return [
-            {
-                "id": "codex",
-                "name": "GPT（ChatGPT 订阅）",
-                "short_name": "GPT",
-                "role_desc": "聪明全能 · 可看电脑截图写代码、查文件、多轮追问",
-                "transport": "cli_stream",
-                "available": codex_bin is not None,
-                "supports_screenshot": True,
-                "supports_resume": True,
-                "sandbox": self.codex_sandbox,
-                "detail": "直连对话（免 API 费）" if codex_bin else "未找到 codex.exe",
-            },
-            {
-                "id": "antigravity",
-                "name": "Antigravity（超级助手）",
-                "short_name": "Antigravity",
-                "role_desc": "直接调度电脑工具、文件与桌面操作",
-                "transport": agy_mode,
-                "available": True,
-                "running": bool((wake_map.get("antigravity") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "原生直连" if agy_mode in ("conversation_api", "agy_cli") else "安全核验窗口发送",
-            },
-            {
-                "id": "dsh",
-                "name": "DeepSeek（DSH 桌面）",
-                "short_name": "DeepSeek",
-                "role_desc": "深度思考 · 自动打开并核对窗口后安全发送",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("dsh") or {}).get("installed")),
-                "running": bool((wake_map.get("dsh") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "安全核验窗口发送",
-            },
-            {
-                "id": "workbuddy",
-                "name": "WorkBuddy（办公搭子）",
-                "short_name": "WorkBuddy",
-                "role_desc": "办公文档与任务 · 自动打开并核对窗口后安全发送",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("workbuddy") or {}).get("installed")),
-                "running": bool((wake_map.get("workbuddy") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "安全核验窗口发送",
-            },
-            {
-                "id": "doubao",
-                "name": "豆包（日常助手）",
-                "short_name": "豆包",
-                "role_desc": "轻松问答与写作 · 自动打开并核对窗口后安全发送",
-                "transport": "window_relay",
-                "available": bool((wake_map.get("doubao") or {}).get("installed")),
-                "running": bool((wake_map.get("doubao") or {}).get("running")),
-                "supports_screenshot": False,
-                "supports_resume": False,
-                "detail": "安全核验窗口发送",
-            },
-            {
-                "id": "freefall",
-                "name": "Freefall（看屏点鼠标）",
-                "short_name": "Freefall 控屏",
-                "role_desc": "直接看屏点鼠标打字 · 危险点击先在手机问你",
-                "transport": "ws_owner",
-                "available": self.brain.connected,
-                "mode": self.brain.mode,
-                "provider": self.brain.provider,
-                "supports_screenshot": True,
-                "supports_resume": False,
-                "detail": f"模型：{self.brain.provider or '未连接'}（本地 4B 较慢，建议优先用 GPT/Antigravity）",
-            },
-        ]
+        return self.orca.build_tool_list(
+            cfg=self.cfg,
+            codex_bin=codex_bin,
+            codex_sandbox=self.codex_sandbox,
+            agy_mode=agy_mode,
+            agy_info=agy_info,
+            wake_map=wake_map,
+            brain=self.brain,
+        )
 
     # -- Dispatch -----------------------------------------------------------
 
@@ -172,6 +116,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         actor: str = "mobile",
         source_ip: str | None = None,
         request_id: str | None = None,
+        requested_model: str | None = None,
+        role: str | None = None,
     ) -> dict[str, Any]:
         cleaned = text.strip()
         if not cleaned:
@@ -199,6 +145,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                         actor=actor,
                         source_ip=source_ip,
                         request_id=request_id,
+                        requested_model=requested_model,
+                        role=role,
                     )
                 finally:
                     if not lock.locked():
@@ -218,6 +166,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
             actor=actor,
             source_ip=source_ip,
             request_id=None,
+            requested_model=requested_model,
+            role=role,
         )
 
     async def _submit_unlocked(
@@ -236,10 +186,28 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         actor: str = "mobile",
         source_ip: str | None = None,
         request_id: str | None = None,
+        requested_model: str | None = None,
+        role: str | None = None,
     ) -> dict[str, Any]:
         pkg = sys.modules["pilot.agents"]
         gen = self.stop_gate.snapshot()
-        aid = (agent or self.cfg.default_agent or "codex").strip().lower()
+        resolved_agent = (agent or "").strip().lower()
+        if not resolved_agent and role:
+            rmap = self.orca.role_map(self.list_agents())
+            resolved_agent = rmap.get(role.strip().lower(), "")
+            if not resolved_agent:
+                raise ValueError(f"角色「{role}」当前未绑定可用助手，请先在工具中心配置")
+        aid = resolved_agent or (self.cfg.default_agent or "codex").strip().lower()
+
+        ov = self.orca.get_tool_override(aid)
+        if ov.get("enabled") is False:
+            raise PermissionError(f"助手「{aid}」已在电脑端工具中心停用")
+
+        clean_model = (requested_model or "").strip() or None
+        if clean_model and aid != "codex":
+            raise ModelUnsupportedError(
+                f"助手「{aid}」不支持指定模型「{clean_model}」，已停止发送（不会擅自换模型）"
+            )
 
         if aid == "freefall":
             return await self.brain.submit_task(
@@ -264,6 +232,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 source_ip=source_ip,
                 generation=gen,
                 request_id=request_id,
+                requested_model=clean_model,
             )
 
         # Fast-path desktop open ONLY allowed for Antigravity (explicit desktop-control agent)
