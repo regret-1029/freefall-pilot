@@ -30,7 +30,7 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.6.1"
+    assert m_py and m_py.group(1) == __version__ == "0.6.2"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
@@ -269,3 +269,37 @@ async def test_cloud_updater_latest_json_and_sha256_enforcement(tmp_path: Path, 
     monkeypatch.delenv("PILOT_APK_PATH", raising=False)
     resolved = _resolve_apk_path(tmp_path)
     assert resolved is not None and resolved.parent.name == "updates"
+
+
+def test_windows_background_subprocesses_use_create_no_window(monkeypatch) -> None:
+    """Prevent console-window flashing in --noconsole GUI FreefallPilot.exe during polling."""
+    import subprocess
+    import pilot.tunnel as tunnel_mod
+
+    seen_flags: list[int] = []
+
+    class _FakeProc:
+        returncode = 0
+        stdout = json.dumps({"BackendState": "Stopped", "Self": {"Online": False, "TailscaleIPs": []}})
+
+    def _fake_run(cmd, **kwargs):
+        seen_flags.append(int(kwargs.get("creationflags", 0)))
+        return _FakeProc()
+
+    monkeypatch.setattr(tunnel_mod.shutil, "which", lambda name: r"C:\Program Files\Tailscale\tailscale.exe")
+    monkeypatch.setattr(tunnel_mod.subprocess, "run", _fake_run)
+    monkeypatch.setattr(tunnel_mod, "_TS_CACHE_VAL", None)
+    monkeypatch.setattr(tunnel_mod, "_TS_CACHE_TS", 0.0)
+
+    r1 = tunnel_mod.detect_tailscale(ttl_s=15.0)
+    r2 = tunnel_mod.detect_tailscale(ttl_s=15.0)
+    assert r1["installed"] is True and r2["installed"] is True
+    assert len(seen_flags) == 1, "detect_tailscale must cache results to avoid repeated spawning"
+    expected_flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    assert seen_flags[0] == expected_flag, "detect_tailscale must set CREATE_NO_WINDOW on Windows"
+
+    # Also verify brain supervisor taskkill passes CREATE_NO_WINDOW
+    sup_src = (Path(__file__).resolve().parent.parent / "pilot" / "brain" / "supervisor.py").read_text(encoding="utf-8")
+    assert '["taskkill"' in sup_src
+    tk_idx = sup_src.index('["taskkill"')
+    assert "CREATE_NO_WINDOW" in sup_src[tk_idx : tk_idx + 360]

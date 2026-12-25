@@ -47,6 +47,10 @@ _ADAPTER_CACHE_LOCK = threading.Lock()
 _ADAPTER_CACHE_TS = 0.0
 _ADAPTER_CACHE_VAL: list[dict[str, Any]] = []
 
+_TS_CACHE_LOCK = threading.Lock()
+_TS_CACHE_TS = 0.0
+_TS_CACHE_VAL: dict[str, Any] | None = None
+
 
 def is_cgnat_vpn_ip(ip: str) -> bool:
     try:
@@ -230,33 +234,49 @@ def detect_lan_ips() -> list[str]:
     return list(info["lan_ips"])
 
 
-def detect_tailscale() -> dict[str, Any]:
+def detect_tailscale(*, ttl_s: float = 15.0) -> dict[str, Any]:
     """Detect whether Tailscale is installed and connected, plus its *.ts.net DNS name."""
+    global _TS_CACHE_TS, _TS_CACHE_VAL
+    now = time.monotonic()
+    if ttl_s > 0:
+        with _TS_CACHE_LOCK:
+            if _TS_CACHE_VAL is not None and (now - _TS_CACHE_TS) < ttl_s:
+                return dict(_TS_CACHE_VAL)
+
     exe = shutil.which("tailscale")
     if not exe:
         cand = Path(r"C:\Program Files\Tailscale\tailscale.exe")
         if cand.exists():
             exe = str(cand)
     if not exe:
-        return {"installed": False, "connected": False, "dns_name": None, "ips": []}
-    try:
-        proc = subprocess.run(
-            [exe, "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-            check=False,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return {"installed": True, "connected": False, "dns_name": None, "ips": []}
-        data = json.loads(proc.stdout)
-        self_node = data.get("Self") or {}
-        dns = str(self_node.get("DNSName") or "").rstrip(".") or None
-        ts_ips = [str(ip) for ip in (self_node.get("TailscaleIPs") or []) if ":" not in str(ip)]
-        online = bool(data.get("BackendState") == "Running" and self_node.get("Online"))
-        return {"installed": True, "connected": online, "dns_name": dns, "ips": ts_ips}
-    except Exception as exc:
-        return {"installed": True, "connected": False, "dns_name": None, "ips": [], "error": str(exc)}
+        result: dict[str, Any] = {"installed": False, "connected": False, "dns_name": None, "ips": []}
+    else:
+        try:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [exe, "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+                creationflags=creationflags,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                result = {"installed": True, "connected": False, "dns_name": None, "ips": []}
+            else:
+                data = json.loads(proc.stdout)
+                self_node = data.get("Self") or {}
+                dns = str(self_node.get("DNSName") or "").rstrip(".") or None
+                ts_ips = [str(ip) for ip in (self_node.get("TailscaleIPs") or []) if ":" not in str(ip)]
+                online = bool(data.get("BackendState") == "Running" and self_node.get("Online"))
+                result = {"installed": True, "connected": online, "dns_name": dns, "ips": ts_ips}
+        except Exception as exc:
+            result = {"installed": True, "connected": False, "dns_name": None, "ips": [], "error": str(exc)}
+
+    with _TS_CACHE_LOCK:
+        _TS_CACHE_TS = now
+        _TS_CACHE_VAL = dict(result)
+    return dict(result)
 
 
 class TunnelManager:

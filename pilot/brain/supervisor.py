@@ -237,6 +237,7 @@ class BrainSupervisor(ViewportCaptureMixin, BrainEventsMixin, BrainControlMixin)
                     stderr=subprocess.DEVNULL,
                     timeout=5,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             else:
                 proc.kill()
