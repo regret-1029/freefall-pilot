@@ -503,7 +503,15 @@ def test_p1_5_and_p2_1_telemetry_privacy_and_desktop_island(tmp_path: Path) -> N
         lume_rect=None,
         follow_lume=True,
     )
-    assert mode_s == "standalone_top" and y_s == 14 and x_s == (2560 - 220) // 2
+    assert mode_s == "bezel_notch" and y_s == 0 and x_s == (2560 - 220) // 2
+    x_p, y_p, mode_p = compute_island_position(
+        screen_w=2560,
+        pill_w=220,
+        lume_rect=None,
+        follow_lume=True,
+        style="pill",
+    )
+    assert mode_p == "standalone_top" and y_p == 12 and x_p == (2560 - 220) // 2
 
     # Real EventBus event names from router.emergency_stop_all (`stop.result`) & routes_tasks.resume (`control.resumed`)
     isl.on_event("stop.result", {"stop_status": "partial"})

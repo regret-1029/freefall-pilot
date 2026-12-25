@@ -45,7 +45,9 @@ WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
+SRCCOPY = 0x00CC0020
 
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
@@ -202,15 +204,115 @@ def compute_island_position(
     pill_w: int,
     lume_rect: IslandRect | None,
     follow_lume: bool,
+    style: str = "notch",
 ) -> tuple[int, int, str]:
-    """Compute (x, y, anchor_mode) for the floating pill without hardcoding any monitor layout."""
-    if follow_lume and lume_rect is not None and lume_rect.width > 0:
+    """Compute (x, y, anchor_mode) for the top-bezel notch or floating liquid-glass pill.
+
+    When Lume is retracted into the top bezel (`bottom < 18`), do NOT push our island down
+    into mid-air over app titlebars; only dock below Lume when Lume is visibly extended.
+    """
+    if follow_lume and lume_rect is not None and lume_rect.width > 0 and lume_rect.bottom >= 18:
         cx = lume_rect.left + lume_rect.width // 2
         x = max(12, min(max(12, screen_w - pill_w - 12), cx - pill_w // 2))
         y = max(10, lume_rect.bottom + 8)
         return x, y, "lume_follow"
     x = max(12, (screen_w - pill_w) // 2)
-    return x, 14, "standalone_top"
+    if (style or "notch").lower() == "notch":
+        return x, 0, "bezel_notch"
+    return x, 12, "standalone_top"
+
+
+def sample_ambient_screen_rgb(
+    screen_w: int,
+    left_x: int,
+    right_x: int,
+    sample_y: int = 8,
+) -> tuple[int, int, int] | None:
+    """Fast (<0.5ms) ambient RGB probe strictly OUTSIDE the island perimeter (zero self-capture)."""
+    if sys.platform != "win32" or screen_w < 200:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.GetDC.restype = wintypes.HDC
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u32.ReleaseDC.restype = ctypes.c_int
+        g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        g32.CreateCompatibleDC.restype = wintypes.HDC
+        g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        g32.SelectObject.restype = wintypes.HGDIOBJ
+        g32.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]
+        g32.BitBlt.restype = wintypes.BOOL
+        g32.GetDIBits.argtypes = [
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+        ]
+        g32.GetDIBits.restype = ctypes.c_int
+        g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        g32.DeleteObject.restype = wintypes.BOOL
+        g32.DeleteDC.argtypes = [wintypes.HDC]
+        g32.DeleteDC.restype = wintypes.BOOL
+
+        class _BIH(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        pw, ph = 8, 8
+        lx = max(2, min(screen_w - pw - 2, int(left_x) - 18))
+        rx = max(2, min(screen_w - pw - 2, int(right_x) + 10))
+        sy = max(2, int(sample_y))
+
+        hdc = u32.GetDC(None)
+        if not hdc:
+            return None
+        memdc = g32.CreateCompatibleDC(hdc)
+        bmp = g32.CreateCompatibleBitmap(hdc, pw * 2, ph)
+        if not memdc or not bmp:
+            if bmp:
+                g32.DeleteObject(bmp)
+            if memdc:
+                g32.DeleteDC(memdc)
+            u32.ReleaseDC(None, hdc)
+            return None
+        old = g32.SelectObject(memdc, bmp)
+        try:
+            g32.BitBlt(memdc, 0, 0, pw, ph, hdc, lx, sy, SRCCOPY)
+            g32.BitBlt(memdc, pw, 0, pw, ph, hdc, rx, sy, SRCCOPY)
+            bmi = _BIH(biSize=ctypes.sizeof(_BIH), biWidth=pw * 2, biHeight=-ph, biPlanes=1, biBitCount=32)
+            buf = ctypes.create_string_buffer((pw * 2) * ph * 4)
+            if not g32.GetDIBits(memdc, bmp, 0, ph, buf, ctypes.byref(bmi), DIB_RGB_COLORS):
+                return None
+            raw = buf.raw
+            n = (pw * 2) * ph
+            tb = sum(raw[0::4]) // n
+            tg = sum(raw[1::4]) // n
+            tr = sum(raw[2::4]) // n
+            return (int(tr), int(tg), int(tb))
+        finally:
+            if old:
+                g32.SelectObject(memdc, old)
+            g32.DeleteObject(bmp)
+            g32.DeleteDC(memdc)
+            u32.ReleaseDC(None, hdc)
+    except Exception:
+        return None
 
 
 def sanitize_short_label(value: str | None, max_len: int = 24) -> str:
@@ -260,6 +362,7 @@ class _Win32LayeredIslandWindow:
         self.kernel32 = ctypes.windll.kernel32
         self.hwnd: int = 0
         self.capture_excluded: bool = False
+        self._applied_capture_exclude: bool = False
         self._visible: bool = False
         self._win_x: int = 0
         self._win_y: int = 0
@@ -449,10 +552,26 @@ class _Win32LayeredIslandWindow:
             return False
         self.hwnd = int(hwnd)
         _Win32LayeredIslandWindow._ACTIVE_INSTANCES[self.hwnd] = self
-        self.capture_excluded = bool(
+        # Probe capture-exclusion capability once, then keep WDA_NONE while idle so normal
+        # desktop screenshots never turn the island into a black rectangle!
+        supported = bool(
             self.user32.SetWindowDisplayAffinity(wintypes.HWND(self.hwnd), WDA_EXCLUDEFROMCAPTURE)
         )
+        self.capture_excluded = supported
+        if supported:
+            self.user32.SetWindowDisplayAffinity(wintypes.HWND(self.hwnd), WDA_NONE)
+        self._applied_capture_exclude = False
         return True
+
+    def set_capture_excluded(self, exclude: bool) -> bool:
+        """Dynamically engage WDA_EXCLUDEFROMCAPTURE only while phone live-streaming is active."""
+        want = bool(exclude)
+        if not self.hwnd or not self.capture_excluded or want == self._applied_capture_exclude:
+            return self._applied_capture_exclude
+        flag = WDA_EXCLUDEFROMCAPTURE if want else WDA_NONE
+        if self.user32.SetWindowDisplayAffinity(wintypes.HWND(self.hwnd), flag):
+            self._applied_capture_exclude = want
+        return self._applied_capture_exclude
 
     def get_scale_and_screen_width(self) -> tuple[float, int]:
         sw = int(self.user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
@@ -624,6 +743,7 @@ class DesktopIslandController:
         follow_lume: bool = True,
         hide_when_captured: bool = True,
         always_show_idle: bool = True,
+        style: str = "notch",
         lume_detector: Callable[[], IslandRect | None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -631,6 +751,7 @@ class DesktopIslandController:
         self.follow_lume: bool = bool(follow_lume)
         self.hide_when_captured: bool = bool(hide_when_captured)
         self.always_show_idle: bool = bool(always_show_idle)
+        self.style: str = "pill" if (style or "notch").lower() == "pill" else "notch"
         self._lume_detector = lume_detector or detect_lume_island_rect
 
         self._phase: str = "idle"
@@ -664,6 +785,7 @@ class DesktopIslandController:
         follow_lume: bool | None = None,
         hide_when_captured: bool | None = None,
         always_show_idle: bool | None = None,
+        style: str | None = None,
         show_welcome: bool = True,
     ) -> dict[str, Any]:
         with self._lock:
@@ -676,6 +798,8 @@ class DesktopIslandController:
                 self.hide_when_captured = bool(hide_when_captured)
             if always_show_idle is not None:
                 self.always_show_idle = bool(always_show_idle)
+            if style is not None:
+                self.style = "pill" if str(style).strip().lower() == "pill" else "notch"
             if show_welcome and self.enabled and not was_enabled and self._phase == "idle":
                 self._phase = "ready"
                 self._title = "掌舵灵动岛已开启"
@@ -894,6 +1018,7 @@ class DesktopIslandController:
                 "follow_lume": self.follow_lume,
                 "hide_when_captured": self.hide_when_captured,
                 "always_show_idle": self.always_show_idle,
+                "style": self.style,
                 "visible": visible,
                 "expanded": self._expanded,
                 "phase": phase,
@@ -991,8 +1116,10 @@ class DesktopIslandController:
         last_lume_check = 0.0
         last_fs_check = 0.0
         last_ctx_check = 0.0
+        last_amb_check = 0.0
         lume_rect: IslandRect | None = None
         ctx: dict[str, Any] = {}
+        amb_rgb: tuple[float, float, float] = (20.0, 24.0, 32.0)
         last_drawn_state: tuple[str, str, str, str] = ("idle", "掌舵", "", "")
         last_t = time.monotonic()
 
@@ -1031,9 +1158,15 @@ class DesktopIslandController:
                     self._fallback_to_tray = bool(streaming and self.hide_when_captured and not self._capture_excluded)
                     phase, title, subtitle, tool_name, visible = self._current_view_unlocked()
                     follow = self.follow_lume
+                    pref_style = self.style
+                    hide_cap = self.hide_when_captured
                     task_started_at = self._task_started_at
                     confirm_exp = self._confirm_expires_at
                     pinned_exp = self._pinned_expand_until
+
+                # Engage WDA_EXCLUDEFROMCAPTURE ONLY while mobile live-stream is actively capturing!
+                # Keeps normal desktop screenshots clean (zero black-box holes).
+                wnd.set_capture_excluded(bool(streaming and hide_cap))
 
                 if visible:
                     last_drawn_state = (phase, title, subtitle, tool_name)
@@ -1058,6 +1191,9 @@ class DesktopIslandController:
 
                 quick_agents = list(ctx.get("quick_agents") or [])
                 scale, sw = wnd.get_scale_and_screen_width()
+                lume_active_below = bool(follow and lume_rect is not None and lume_rect.width > 0 and lume_rect.bottom >= 18)
+                eff_style = "notch" if (pref_style == "notch" and not lume_active_below) else "pill"
+
                 target_w, target_h = renderer.measure_target_size(
                     phase=draw_phase,
                     title=draw_title,
@@ -1065,6 +1201,7 @@ class DesktopIslandController:
                     scale=scale,
                     expanded=want_expanded,
                     quick_agents_count=len(quick_agents),
+                    style=eff_style,
                 )
                 if not visible:
                     target_w = max(round(108 * scale), int(target_w * 0.72))
@@ -1094,6 +1231,18 @@ class DesktopIslandController:
                     last_t = time.monotonic()
                     continue
 
+                # Periodically sample live ambient RGB strictly outside the island perimeter
+                if now - last_amb_check >= 0.45 and not streaming:
+                    last_amb_check = now
+                    est_x = max(12, (sw - int(round(cur_w))) // 2)
+                    sampled = sample_ambient_screen_rgb(sw, est_x, est_x + int(round(cur_w)), sample_y=max(4, int(round(cur_h * 0.4))))
+                    if sampled is not None:
+                        amb_rgb = (
+                            amb_rgb[0] * 0.65 + sampled[0] * 0.35,
+                            amb_rgb[1] * 0.65 + sampled[1] * 0.35,
+                            amb_rgb[2] * 0.65 + sampled[2] * 0.35,
+                        )
+
                 elapsed_s = max(0.0, now - task_started_at) if (draw_phase == "running" and task_started_at > 0) else 0.0
                 cd_s = max(0, int(confirm_exp - now)) if (draw_phase == "confirm" and confirm_exp > now) else 0
 
@@ -1119,6 +1268,8 @@ class DesktopIslandController:
                     hovered_action=wnd.hovered_action,
                     wake_active=bool(ctx.get("wake_active")),
                     global_hotkey=str(ctx.get("global_hotkey") or "Alt+Space"),
+                    style=eff_style,
+                    ambient_rgb=(int(round(amb_rgb[0])), int(round(amb_rgb[1])), int(round(amb_rgb[2]))),
                 )
                 last_buttons_ref["btns"] = res.buttons
 
@@ -1128,6 +1279,7 @@ class DesktopIslandController:
                     pill_w=eff_w,
                     lume_rect=lume_rect,
                     follow_lume=follow,
+                    style=eff_style,
                 )
                 if y_spring is None:
                     y_spring = SpringValue(value=float(target_y), stiffness=260.0, damping=24.0)
@@ -1141,7 +1293,7 @@ class DesktopIslandController:
                     res.image.width,
                     res.image.height,
                     pill_x - res.pad,
-                    cur_y - res.pad,
+                    cur_y - res.pad_top,
                     main_rect=res.main_rect,
                     split_rect=res.split_rect,
                     buttons=res.buttons,

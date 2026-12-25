@@ -132,6 +132,7 @@ class IslandConfigRequest(BaseModel):
     follow_lume: bool | None = None
     hide_when_captured: bool | None = None
     always_show_idle: bool | None = None
+    style: str | None = None
 
 
 class WorkbenchSendRequest(BaseModel):

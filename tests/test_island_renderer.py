@@ -7,6 +7,7 @@ import time
 from pilot.island import (
     DesktopIslandController,
     IslandRect,
+    compute_island_position,
     is_lume_island_window_candidate,
 )
 from pilot.island_renderer import (
@@ -111,6 +112,43 @@ def test_island_always_idle_toggle_welcome_and_fullscreen_safety_override() -> N
     # Idle visibility follows `always_show_idle`
     ctrl.on_event("control.resumed", {})
     assert ctrl.snapshot()["phase"] == "idle"
+
+
+def test_notch_zero_edge_clipping_and_smart_lume_anchor() -> None:
+    renderer = IslandRenderer()
+    for style in ("notch", "pill"):
+        for amb in ((20, 21, 23), (238, 244, 252)):
+            w, h = renderer.measure_target_size(phase="idle", title="掌舵", subtitle="", scale=1.5, style=style)
+            res = renderer.render_frame(
+                phase="idle", title="掌舵", subtitle="", tool_name="",
+                pill_w=w, pill_h=h, scale=1.5, t=1.0, style=style, ambient_rgb=amb,
+            )
+            im = res.image
+            iw, ih = im.size
+            assert max(im.getpixel((0, y))[3] for y in range(ih)) == 0
+            assert max(im.getpixel((iw - 1, y))[3] for y in range(ih)) == 0
+            assert max(im.getpixel((x, ih - 1))[3] for x in range(iw)) == 0
+            if style == "notch":
+                assert res.pad_top == 0
+            else:
+                assert max(im.getpixel((x, 0))[3] for x in range(iw)) == 0
+
+    # Retracted Lume (bottom=7) must NOT push our notch floating into mid-air
+    _, y_retracted, mode_r = compute_island_position(
+        screen_w=1728, pill_w=134, lume_rect=IslandRect(781, -29, 925, 7), follow_lume=True, style="notch"
+    )
+    assert y_retracted == 0 and mode_r == "bezel_notch"
+
+    # Actively extended Lume (bottom=44) docks cleanly below it
+    _, y_ext, mode_e = compute_island_position(
+        screen_w=1728, pill_w=134, lume_rect=IslandRect(781, 8, 925, 44), follow_lume=True, style="notch"
+    )
+    assert y_ext == 52 and mode_e == "lume_follow"
+
+    ctrl = DesktopIslandController(enabled=True, style="notch")
+    assert ctrl.snapshot()["style"] == "notch"
+    ctrl.configure(style="pill")
+    assert ctrl.snapshot()["style"] == "pill"
     assert ctrl.snapshot()["visible"] is True
     ctrl.configure(always_show_idle=False)
     assert ctrl.snapshot()["visible"] is False
@@ -137,3 +175,40 @@ def test_island_always_idle_toggle_welcome_and_fullscreen_safety_override() -> N
     assert ctrl.snapshot()["phase"] == "listening"
     ctrl.on_event("control.resumed", {})
     assert ctrl.snapshot()["phase"] == "idle"
+
+
+def test_notch_zero_edge_clipping_and_smart_lume_anchor() -> None:
+    renderer = IslandRenderer()
+    for style in ("notch", "pill"):
+        for amb in ((20, 21, 23), (238, 244, 252)):
+            w, h = renderer.measure_target_size(phase="idle", title="掌舵", subtitle="", scale=1.5, style=style)
+            res = renderer.render_frame(
+                phase="idle", title="掌舵", subtitle="", tool_name="",
+                pill_w=w, pill_h=h, scale=1.5, t=1.0, style=style, ambient_rgb=amb,
+            )
+            im = res.image
+            iw, ih = im.size
+            assert max(im.getpixel((0, y))[3] for y in range(ih)) == 0
+            assert max(im.getpixel((iw - 1, y))[3] for y in range(ih)) == 0
+            assert max(im.getpixel((x, ih - 1))[3] for x in range(iw)) == 0
+            if style == "notch":
+                assert res.pad_top == 0
+            else:
+                assert max(im.getpixel((x, 0))[3] for x in range(iw)) == 0
+
+    # Retracted Lume (bottom=7) must NOT push our notch floating into mid-air
+    _, y_retracted, mode_r = compute_island_position(
+        screen_w=1728, pill_w=134, lume_rect=IslandRect(781, -29, 925, 7), follow_lume=True, style="notch"
+    )
+    assert y_retracted == 0 and mode_r == "bezel_notch"
+
+    # Actively extended Lume (bottom=44) docks cleanly below it
+    _, y_ext, mode_e = compute_island_position(
+        screen_w=1728, pill_w=134, lume_rect=IslandRect(781, 8, 925, 44), follow_lume=True, style="notch"
+    )
+    assert y_ext == 52 and mode_e == "lume_follow"
+
+    ctrl = DesktopIslandController(enabled=True, style="notch")
+    assert ctrl.snapshot()["style"] == "notch"
+    ctrl.configure(style="pill")
+    assert ctrl.snapshot()["style"] == "pill"

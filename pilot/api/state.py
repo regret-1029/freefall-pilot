@@ -189,6 +189,7 @@ class PilotAppState:
             follow_lume=bool(getattr(cfg, "island_follow_lume", True)),
             hide_when_captured=bool(getattr(cfg, "island_hide_when_captured", True)),
             always_show_idle=bool(getattr(cfg, "island_always_show_idle", True)),
+            style=str(getattr(cfg, "island_style", "notch") or "notch"),
         )
         self.bus.add_listener(self.island.on_event)
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
@@ -353,12 +354,14 @@ class PilotAppState:
         follow_lume: bool | None = None,
         hide_when_captured: bool | None = None,
         always_show_idle: bool | None = None,
+        style: str | None = None,
     ) -> dict[str, Any]:
         snap = self.island.configure(
             enabled=enabled,
             follow_lume=follow_lume,
             hide_when_captured=hide_when_captured,
             always_show_idle=always_show_idle,
+            style=style,
         )
         if enabled is not None:
             self.cfg.island_enabled = bool(enabled)
@@ -368,6 +371,8 @@ class PilotAppState:
             self.cfg.island_hide_when_captured = bool(hide_when_captured)
         if always_show_idle is not None:
             self.cfg.island_always_show_idle = bool(always_show_idle)
+        if style is not None:
+            self.cfg.island_style = snap["style"]
         save_config(self.cfg, self.config_path)
         return snap
 

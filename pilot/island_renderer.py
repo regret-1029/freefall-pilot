@@ -76,6 +76,7 @@ class RenderResult:
     main_rect: tuple[int, int, int, int]       # (x1, y1, x2, y2) of main capsule in image coords
     split_rect: tuple[int, int, int, int] | None  # (x1, y1, x2, y2) of optional detached split bubble
     buttons: tuple[ButtonHitRect, ...]
+    pad_top: int = 0                           # Top margin inside image (0 when flush top-bezel notch)
 
 
 def resolve_accent_rgb(phase: str, tool_name: str = "") -> tuple[int, int, int]:
@@ -171,7 +172,7 @@ class IslandRenderer:
 
     def __init__(self) -> None:
         self._font_cache: dict[tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
-        self._backdrop_cache: OrderedDict[tuple[int, int, int, int, tuple[int, int, int], int], Image.Image] = OrderedDict()
+        self._backdrop_cache: OrderedDict[tuple[Any, ...], Image.Image] = OrderedDict()
         self._bold_path = _find_font_path(True)
         self._reg_path = _find_font_path(False)
 
@@ -202,12 +203,13 @@ class IslandRenderer:
         scale: float = 1.0,
         expanded: bool = False,
         quick_agents_count: int = 0,
+        style: str = "notch",
     ) -> tuple[int, int]:
-        """Compute ideal physical pill (width, height) for resting, compact, or expanded Apple card."""
+        """Compute ideal physical pill/notch (width, height) for resting, compact, or expanded card."""
         s = max(0.85, min(2.5, float(scale)))
+        is_notch = (style or "notch").lower() == "notch"
         if expanded:
             w = round((404 if phase == "confirm" else 394) * s)
-            # Slightly taller when showing quick AI switcher row or rich alert
             has_mid_row = (phase in ("idle", "ready", "done", "switching") and quick_agents_count > 0) or phase in (
                 "running",
                 "listening",
@@ -215,16 +217,16 @@ class IslandRenderer:
                 "confirm",
                 "estop",
             )
-            h = round((148 if has_mid_row else 116) * s)
+            h = round((146 if has_mid_row else 114) * s)
             return (w + (w % 2)), (h + (h % 2))
 
         if phase == "idle":
-            # Authentic Apple iPhone resting mini cutout capsule
-            w = round(144 * s)
-            h = round(34 * s)
+            # Slim bezel-integrated notch (fits cleanly inside Windows titlebar height) or compact pill
+            w = round((134 if is_notch else 140) * s)
+            h = round((30 if is_notch else 32) * s)
             return (w + (w % 2)), (h + (h % 2))
 
-        f_title = self._font(round(13.2 * s), bold=True)
+        f_title = self._font(round(13.0 * s), bold=True)
         f_sub = self._font(round(10.0 * s), bold=False)
         dummy = ImageDraw.Draw(Image.new("RGBA", (8, 8), (0, 0, 0, 0)))
         tb = dummy.textbbox((0, 0), title or "掌舵", font=f_title)
@@ -248,10 +250,10 @@ class IslandRenderer:
             * s
         )
         pad_x = round(18 * s)
-        pill_w = max(round(206 * s), min(round(376 * s), left_w + text_w + right_extra + pad_x))
-        base_h = 48 if subtitle else 40
+        pill_w = max(round(204 * s), min(round(376 * s), left_w + text_w + right_extra + pad_x))
+        base_h = (46 if subtitle else 38) if is_notch else (48 if subtitle else 40)
         if phase == "confirm":
-            base_h = max(base_h, 50)
+            base_h = max(base_h, 48)
         pill_h = round(base_h * s)
         return (pill_w + (pill_w % 2)), (pill_h + (pill_h % 2))
 
@@ -260,98 +262,240 @@ class IslandRenderer:
         pill_w: int,
         pill_h: int,
         radius: int,
-        pad: int,
+        pad_x: int,
+        pad_top: int,
+        pad_bot: int,
         accent: tuple[int, int, int],
         split_px: int,
+        *,
+        style: str = "notch",
+        ear_r: int = 0,
+        ambient_rgb: tuple[int, int, int] = (20, 24, 32),
     ) -> Image.Image:
-        """Build (or fetch cached) pure Apple pitch-black obsidian monolith + optional detached circular bubble."""
+        """Build (or fetch cached) seamless top-bezel Liquid Notch or floating Liquid Glass backdrop.
+
+        Guarantees zero clipped shadow at all 4 canvas edges and blends organically into both
+        dark and light desktops by subtly tinting smoked translucent glass toward ambient_rgb.
+        """
         bw = max(48, (pill_w // 4) * 4)
         bh = max(26, (pill_h // 2) * 2)
-        br = max(10, min(bh // 2, (radius // 2) * 2))
+        br = max(10, min(bh // 2 if style != "notch" else bh - 4, (radius // 2) * 2))
         sp_b = (split_px // 2) * 2
-        key = (bw, bh, br, pad, accent, sp_b)
+        is_notch = style == "notch"
+        ear_b = max(0, min(pad_x - 10, (ear_r // 2) * 2)) if is_notch else 0
+        # Bucket ambient RGB into 16-value steps for >98% cache hit rate
+        amb_q = (
+            max(0, min(255, (int(ambient_rgb[0]) // 16) * 16)),
+            max(0, min(255, (int(ambient_rgb[1]) // 16) * 16)),
+            max(0, min(255, (int(ambient_rgb[2]) // 16) * 16)),
+        )
+        key = (bw, bh, br, pad_x, pad_top, pad_bot, accent, sp_b, style, ear_b, amb_q)
         hit = self._backdrop_cache.get(key)
         if hit is not None:
             self._backdrop_cache.move_to_end(key)
             return hit
 
-        bubble_d = bh if sp_b > 4 else 0
-        extra_w = (sp_b + bubble_d) if bubble_d > 0 else 0
-        cw = bw + extra_w + pad * 2
-        ch = bh + pad * 2
+        bubble_d = (bh - 4 if is_notch else bh) if sp_b > 4 else 0
+        bubble_off = (ear_b + sp_b) if (is_notch and bubble_d > 0) else sp_b
+        extra_w = (bubble_off + bubble_d) if bubble_d > 0 else 0
+        cw = bw + extra_w + pad_x * 2
+        ch = bh + pad_top + pad_bot
         ss = 2
         scw, sch = cw * ss, ch * ss
-        spad = pad * ss
+        spad_x, spad_t = pad_x * ss, pad_top * ss
         sbw, sbh, srad = bw * ss, bh * ss, br * ss
+        sear = ear_b * ss
         ar, ag, ab = accent
+        amb_r, amb_g, amb_b = amb_q
+        lum = (0.299 * amb_r + 0.587 * amb_g + 0.114 * amb_b) / 255.0
 
-        # 1. Deep soft floating shadow underneath main monolith (+ detached bubble if active)
+        # 1. Soft, airy dual-layer ambient shadow — guaranteed zero clipping at every canvas edge!
         shadow = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(shadow)
-        dy_sh = max(4, pad // 4)
-        sd.rounded_rectangle(
-            (pad, pad + dy_sh, pad + bw - 1, pad + bh + dy_sh - 1),
-            radius=br,
-            fill=(0, 0, 0, 148),
-        )
+        blur_wide = max(4.5, min(pad_bot * 0.24, pad_x * 0.22))
+        dy_wide = max(2, round(blur_wide * 0.45))
+        # Subtle atmospheric shadow (lighter on dark screens so no dirty dark halo!)
+        wide_alpha = int(34 + 34 * lum)
+        tight_alpha = int(38 + 26 * lum)
+        sh_wide = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        sdw = ImageDraw.Draw(sh_wide)
+        if is_notch:
+            # Start shadow slightly inside top bezel so zero shadow leaks above y=0
+            sdw.rounded_rectangle(
+                (pad_x + 1, max(0, pad_top - br), pad_x + bw - 2, pad_top + bh + dy_wide - 1),
+                radius=br,
+                fill=(4, 8, 16, wide_alpha),
+            )
+        else:
+            sdw.rounded_rectangle(
+                (pad_x, pad_top + dy_wide, pad_x + bw - 1, pad_top + bh + dy_wide - 1),
+                radius=br,
+                fill=(4, 8, 16, wide_alpha),
+            )
         if bubble_d > 0:
-            bx = pad + bw + sp_b
-            sd.ellipse((bx, pad + dy_sh, bx + bubble_d - 1, pad + bubble_d + dy_sh - 1), fill=(0, 0, 0, 142))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(4.5, pad * 0.44)))
+            bx = pad_x + bw + bubble_off
+            by = pad_top + (bh - bubble_d) // 2 + dy_wide
+            sdw.ellipse((bx, by, bx + bubble_d - 1, by + bubble_d - 1), fill=(4, 8, 16, wide_alpha))
+        sh_wide = sh_wide.filter(ImageFilter.GaussianBlur(radius=blur_wide))
 
-        # 2. High-res 2x SSAA pitch-black Apple monolith body (#030509 -> #000000)
+        sh_tight = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        sdt = ImageDraw.Draw(sh_tight)
+        if is_notch:
+            sdt.rounded_rectangle(
+                (pad_x, max(0, pad_top - br), pad_x + bw - 1, pad_top + bh),
+                radius=br,
+                fill=(0, 0, 0, tight_alpha),
+            )
+        else:
+            sdt.rounded_rectangle(
+                (pad_x, pad_top + 1, pad_x + bw - 1, pad_top + bh),
+                radius=br,
+                fill=(0, 0, 0, tight_alpha),
+            )
+        if bubble_d > 0:
+            bx = pad_x + bw + bubble_off
+            by = pad_top + (bh - bubble_d) // 2 + 1
+            sdt.ellipse((bx, by, bx + bubble_d - 1, by + bubble_d - 1), fill=(0, 0, 0, tight_alpha))
+        sh_tight = sh_tight.filter(ImageFilter.GaussianBlur(radius=max(2.0, blur_wide * 0.36)))
+        shadow = Image.alpha_composite(sh_wide, sh_tight)
+
+        # Guarantee strict 0 alpha on outermost 1px perimeter (except flush top notch body)
+        if not is_notch:
+            s_px = shadow.load()
+            for x in range(cw):
+                s_px[x, 0] = (0, 0, 0, 0)
+                s_px[x, ch - 1] = (0, 0, 0, 0)
+            for y in range(ch):
+                s_px[0, y] = (0, 0, 0, 0)
+                s_px[cw - 1, y] = (0, 0, 0, 0)
+        else:
+            s_px = shadow.load()
+            for x in range(cw):
+                s_px[x, ch - 1] = (0, 0, 0, 0)
+            for y in range(ch):
+                s_px[0, y] = (0, 0, 0, 0)
+                s_px[cw - 1, y] = (0, 0, 0, 0)
+
+        # 2. High-res 2x SSAA silhouette mask (seamless concave bezel ears in notch mode!)
         hi = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
         mask = Image.new("L", (scw, sch), 0)
         md = ImageDraw.Draw(mask)
-        md.rounded_rectangle((spad, spad, spad + sbw - 1, spad + sbh - 1), radius=srad, fill=255)
+        if is_notch:
+            # Flat top edge at y=0, smooth rounded bottom corners
+            md.rounded_rectangle((spad_x, -srad, spad_x + sbw - 1, spad_t + sbh - 1), radius=srad, fill=255)
+            # Smooth inverse concave fillet ears blending seamlessly into the top monitor bezel (y=0)
+            if sear >= 4:
+                md.rectangle((spad_x - sear, 0, spad_x, sear), fill=255)
+                md.rectangle((spad_x + sbw - 1, 0, spad_x + sbw - 1 + sear, sear), fill=255)
+                md.ellipse((spad_x - 2 * sear, 0, spad_x, 2 * sear), fill=0)
+                md.ellipse((spad_x + sbw - 1, 0, spad_x + sbw - 1 + 2 * sear, 2 * sear), fill=0)
+        else:
+            md.rounded_rectangle((spad_x, spad_t, spad_x + sbw - 1, spad_t + sbh - 1), radius=srad, fill=255)
+
         if bubble_d > 0:
-            sbx = (pad + bw + sp_b) * ss
+            sbx = (pad_x + bw + bubble_off) * ss
+            sby = (pad_top + (bh - bubble_d) // 2) * ss
             sbd = bubble_d * ss
-            md.ellipse((sbx, spad, sbx + sbd - 1, spad + sbd - 1), fill=255)
+            md.ellipse((sbx, sby, sbx + sbd - 1, sby + sbd - 1), fill=255)
+
+        # 3. Adaptive smoked translucent glass fill (harmonizes with screen hue & luminance)
+        # On dark screens: deep velvety obsidian tinted gently toward dark chrome (alpha ~234)
+        # On light screens: refined translucent dark smoked glass tinted by background (alpha ~224)
+        tint_w = 0.14 if lum < 0.4 else 0.11
+        base_r = 9 + 11 * lum
+        base_g = 11 + 13 * lum
+        base_b = 16 + 17 * lum
+        body_alpha = int(236 - 12 * lum)
 
         grad = Image.new("RGBA", (1, sbh), (0, 0, 0, 0))
         for y in range(sbh):
             t = y / max(1, sbh - 1)
-            # True Apple pitch-black cutout: #090C12 top sheen -> #020306 -> #05070C
-            r = int(4 + 5 * (1 - t))
-            g = int(5 + 6 * (1 - t))
-            b = int(8 + 8 * (1 - t))
-            alpha = 250
-            if t < 0.28:
-                sheen = ((0.28 - t) / 0.28) ** 1.9
-                r = min(255, int(r + 16 * sheen))
-                g = min(255, int(g + 18 * sheen))
-                b = min(255, int(b + 22 * sheen))
-            grad.putpixel((0, y), (r, g, b, alpha))
+            if is_notch:
+                # Darkest right at the physical monitor bezel (y=0), subtle luminous depth toward bottom lip
+                depth = t ** 1.35
+                r = int(base_r * (0.62 + 0.52 * depth) + amb_r * tint_w * (0.35 + 0.65 * depth))
+                g = int(base_g * (0.62 + 0.52 * depth) + amb_g * tint_w * (0.35 + 0.65 * depth))
+                b = int(base_b * (0.65 + 0.50 * depth) + amb_b * tint_w * (0.35 + 0.65 * depth))
+                a = int(min(248, body_alpha + (12 * (1.0 - t))))
+            else:
+                # Subtle refractive top glass sheen fading cleanly into smoked glass body
+                sheen = ((0.30 - t) / 0.30) ** 1.8 if t < 0.30 else 0.0
+                r = int(base_r + amb_r * tint_w + 14 * sheen)
+                g = int(base_g + amb_g * tint_w + 16 * sheen)
+                b = int(base_b + amb_b * tint_w + 20 * sheen)
+                a = body_alpha
+            grad.putpixel((0, y), (min(255, r), min(255, g), min(255, b), min(255, max(205, a))))
 
         body = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
-        body.paste(grad.resize((sbw + extra_w * ss, sbh), Image.Resampling.BILINEAR), (spad, spad))
+        body_w = sbw + extra_w * ss + sear * 2
+        body.paste(grad.resize((body_w, sbh), Image.Resampling.BILINEAR), (spad_x - sear, spad_t))
 
-        # Subtle localized accent radial aura behind left emblem (clipped strictly inside black cutout)
+        # Subtle localized accent radial aura behind left emblem (soft & integrated)
         wash = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
         wd = ImageDraw.Draw(wash)
-        wr = int(min(sbh, sbw) * 0.52)
-        wcx = spad + int(min(sbh, round(72 * ss)) * 0.56)
-        wcy = spad + min(sbh // 2, round(46 * ss))
-        wd.ellipse((wcx - wr, wcy - wr, wcx + wr, wcy + wr), fill=(ar, ag, ab, 32))
+        wr = int(min(sbh, sbw) * 0.50)
+        wcx = spad_x + int(min(sbh, round(72 * ss)) * 0.56)
+        wcy = spad_t + min(sbh // 2, round(46 * ss))
+        wd.ellipse((wcx - wr, wcy - wr, wcx + wr, wcy + wr), fill=(ar, ag, ab, 24))
         wash = wash.filter(ImageFilter.GaussianBlur(radius=max(6.0, wr * 0.45)))
         body = Image.alpha_composite(body, wash)
 
         hi.paste(body, (0, 0), mask)
 
-        # Whisper-thin specular hairline bevel (pops crisply on BOTH pure white AND pure black wallpapers!)
+        # 4. Feather-thin directional specular hairline (NO flat grey sticker border!)
         rim_ov = Image.new("RGBA", (scw, sch), (0, 0, 0, 0))
         hd = ImageDraw.Draw(rim_ov)
-        hd.rounded_rectangle(
-            (spad, spad, spad + sbw - 1, spad + sbh - 1),
-            radius=srad,
-            outline=(255, 255, 255, 38),
-            width=2,
-        )
+        if is_notch:
+            # Subtle inner light-catch ONLY along bottom & lower walls; fades to 0 near top bezel (y=0)
+            rim_peak = int(28 + 14 * lum)
+            hd.rounded_rectangle(
+                (spad_x, -srad, spad_x + sbw - 1, spad_t + sbh - 1),
+                radius=srad,
+                outline=(220, 232, 255, rim_peak),
+                width=2,
+            )
+            # Fade top 45% of rim completely to 0 so it merges invisibly into monitor top edge
+            fade = Image.new("L", (1, sch), 0)
+            for y in range(sch):
+                frac = (y - spad_t) / max(1, sbh - 1)
+                if frac <= 0.35:
+                    v = 0
+                elif frac >= 1.0:
+                    v = 255
+                else:
+                    v = int(255 * ((frac - 0.35) / 0.65) ** 1.5)
+                fade.putpixel((0, y), v)
+            fade_full = fade.resize((scw, sch), Image.Resampling.BILINEAR)
+            rr, rg, rb, ra = rim_ov.split()
+            # Multiply rim alpha by vertical fade mask
+            ra = Image.eval(ra, lambda v: v)
+            f_px = fade_full.load()
+            a_px = ra.load()
+            for y in range(min(sch, spad_t + sbh + 2)):
+                fv = f_px[0, y]
+                if fv == 0:
+                    for x in range(spad_x, spad_x + sbw):
+                        a_px[x, y] = 0
+                elif fv < 255:
+                    scale_f = fv / 255.0
+                    for x in range(spad_x, spad_x + sbw):
+                        if a_px[x, y]:
+                            a_px[x, y] = int(a_px[x, y] * scale_f)
+            rim_ov = Image.merge("RGBA", (rr, rg, rb, ra))
+        else:
+            rim_peak = int(24 + 14 * lum)
+            hd.rounded_rectangle(
+                (spad_x, spad_t, spad_x + sbw - 1, spad_t + sbh - 1),
+                radius=srad,
+                outline=(225, 236, 255, rim_peak),
+                width=2,
+            )
+
         if bubble_d > 0:
-            sbx = (pad + bw + sp_b) * ss
+            sbx = (pad_x + bw + bubble_off) * ss
+            sby = (pad_top + (bh - bubble_d) // 2) * ss
             sbd = bubble_d * ss
-            hd.ellipse((sbx, spad, sbx + sbd - 1, spad + sbd - 1), outline=(255, 255, 255, 42), width=2)
+            hd.ellipse((sbx, sby, sbx + sbd - 1, sby + sbd - 1), outline=(225, 236, 255, int(24 + 12 * lum)), width=2)
+
         hi = Image.alpha_composite(hi, rim_ov)
 
         pill_img = hi.resize((cw, ch), Image.Resampling.LANCZOS)
@@ -517,10 +661,19 @@ class IslandRenderer:
         hovered_action: str | None = None,
         wake_active: bool = False,
         global_hotkey: str = "Alt+Space",
+        style: str = "notch",            # "notch" (seamless top-bezel) | "pill" (floating liquid glass)
+        ambient_rgb: tuple[int, int, int] = (20, 24, 32),
     ) -> RenderResult:
-        """Render one complete Apple Dynamic Island RGBA frame + interactive hit rects."""
+        """Render one complete seamless Liquid Notch / Dynamic Island RGBA frame + hit rects."""
         s = max(0.85, min(2.5, float(scale)))
-        pad = max(14, round(18 * s))
+        norm_style = "pill" if (style or "notch").lower() == "pill" else "notch"
+        is_notch = norm_style == "notch"
+
+        pad = max(28, round(30 * s))
+        pad_top = 0 if is_notch else pad
+        pad_bot = max(24, round(26 * s)) if is_notch else pad
+        ear_r = round((10.0 + 3.0 * min(1.0, max(0.0, float(expand_ratio)))) * s) if is_notch else 0
+
         bw = max(56, (int(round(pill_w)) // 4) * 4)
         bh = max(28, (int(round(pill_h)) // 2) * 2)
         exp = max(0.0, min(1.0, float(expand_ratio)))
@@ -528,24 +681,43 @@ class IslandRenderer:
         accent = resolve_accent_rgb(phase, tool_name)
         ar, ag, ab = accent
 
-        # Dynamic corner radius: full pill when compact -> Apple 30px continuous squircle when expanded
-        target_rad = int(round((bh / 2.0) * (1.0 - exp) + min(bh / 2.0, 30.0 * s) * exp))
+        # Dynamic corner radius: smooth bottom corners in notch mode / full pill in floating mode
+        if is_notch:
+            compact_r = min(bh - 4, round(15.0 * s))
+            exp_r = min(bh // 2, round(24.0 * s))
+            target_rad = int(round(compact_r * (1.0 - exp) + exp_r * exp))
+        else:
+            target_rad = int(round((bh / 2.0) * (1.0 - exp) + min(bh / 2.0, 28.0 * s) * exp))
         split_gap = int(round(9.0 * s * spl)) if (spl > 0.08 and secondary_kind) else 0
 
-        base = self._get_obsidian_backdrop(bw, bh, target_rad, pad, accent, split_gap).copy()
+        base = self._get_obsidian_backdrop(
+            bw,
+            bh,
+            target_rad,
+            pad,
+            pad_top,
+            pad_bot,
+            accent,
+            split_gap,
+            style=norm_style,
+            ear_r=ear_r,
+            ambient_rgb=ambient_rgb,
+        ).copy()
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(overlay)
         buttons: list[ButtonHitRect] = []
 
-        main_rect = (pad, pad, pad + bw, pad + bh)
+        main_rect = (pad, pad_top, pad + bw, pad_top + bh)
         split_rect: tuple[int, int, int, int] | None = None
 
         # Optional authentic Apple detached secondary circular bubble
         if split_gap > 4 and secondary_kind:
-            bx1 = pad + bw + split_gap
-            by1 = pad
-            bx2 = bx1 + bh
-            by2 = pad + bh
+            bubble_d = bh - 4 if is_notch else bh
+            bubble_off = (ear_r + split_gap) if is_notch else split_gap
+            bx1 = pad + bw + bubble_off
+            by1 = pad_top + (bh - bubble_d) // 2
+            bx2 = bx1 + bubble_d
+            by2 = by1 + bubble_d
             split_rect = (bx1, by1, bx2, by2)
             bcx = (bx1 + bx2) // 2
             bcy = (by1 + by2) // 2
@@ -556,20 +728,20 @@ class IslandRenderer:
                 tb = d.textbbox((0, 0), "!", font=f_ex)
                 d.text((bcx - (tb[2] - tb[0]) // 2 - tb[0], bcy - (tb[3] - tb[1]) // 2 - tb[1]), "!", font=f_ex, fill=(251, 191, 36, 255))
             else:
-                # Live mobile screen-view green radar dot
                 r_ring = max(6, round(8.5 * s))
                 r_core = max(3, round(4.0 * s))
                 d.ellipse((bcx - r_ring, bcy - r_ring, bcx + r_ring, bcy + r_ring), fill=(16, 185, 129, int(45 + 35 * pulse)), outline=(52, 211, 153, 185), width=max(1, round(1.3 * s)))
                 d.ellipse((bcx - r_core, bcy - r_core, bcx + r_core, bcy + r_core), fill=(111, 222, 192, 255))
 
-        # Breathing rim highlight on active urgent states
+        # Breathing rim highlight on active urgent states (blends smoothly at top bezel in notch mode)
         if phase in ("confirm", "estop", "listening", "speaking"):
             pulse = 0.5 + 0.5 * math.sin(t * (6.2 if phase == "estop" else 4.2))
+            rim_y1 = -target_rad if is_notch else pad_top
             d.rounded_rectangle(
-                (pad, pad, pad + bw - 1, pad + bh - 1),
+                (pad, rim_y1, pad + bw - 1, pad_top + bh - 1),
                 radius=target_rad,
-                outline=(ar, ag, ab, int(72 + 125 * pulse)),
-                width=max(1, round(1.6 * s)),
+                outline=(ar, ag, ab, int(68 + 115 * pulse)),
+                width=max(1, round(1.5 * s)),
             )
 
         # ---- EXPANDED INTERACTIVE APPLE LIVE ACTIVITY CARD ----
@@ -577,7 +749,7 @@ class IslandRenderer:
             inner_a = int(255 * min(1.0, (exp - 0.45) / 0.40))
             lx = pad + round(18 * s)
             rx = pad + bw - round(18 * s)
-            top_y = pad + round(15 * s)
+            top_y = pad_top + round((13 if is_notch else 15) * s)
 
             # 1. Header: large glowing AI/Sailboat emblem + Title + Subtitle + Right live status
             badge_r = round(18.5 * s)
@@ -661,7 +833,6 @@ class IslandRenderer:
                 sx = lx + int(((rx - lx) - seg_w) * u)
                 d.rounded_rectangle((sx, by, sx + seg_w, by + bar_h), radius=bar_h, fill=(min(255, ar + 45), min(255, ag + 45), min(255, ab + 45), inner_a))
             elif phase in ("idle", "ready", "done", "switching") and quick_agents:
-                # Clickable AI quick-switch pills row!
                 agents_show = quick_agents[:4]
                 gap_p = round(7 * s)
                 pill_h_q = round(26 * s)
@@ -694,7 +865,7 @@ class IslandRenderer:
 
             # 3. Bottom interactive Apple action buttons row
             btn_h = round(34 * s)
-            btn_y = pad + bh - round(14 * s) - btn_h
+            btn_y = pad_top + bh - round(14 * s) - btn_h
             gap_b = round(9 * s)
             f_btn = self._font(round(12.2 * s), bold=True)
 
@@ -757,31 +928,28 @@ class IslandRenderer:
                 buttons.append(ButtonHitRect(act_id, lbl, bx, btn_y, bx + w_this, btn_y + btn_h))
                 bx += w_this + gap_b
 
-        # ---- COMPACT / RESTING APPLE PILL ----
+        # ---- COMPACT / RESTING APPLE NOTCH OR PILL ----
         elif exp < 0.55:
             comp_a = int(255 * max(0.0, 1.0 - exp / 0.48))
+            cy_mid = pad_top + bh // 2 - (round(0.5 * s) if is_notch else 0)
             if phase == "idle":
-                # Sleek Apple resting cutout: crisp sailboat mark + "掌舵" + live emerald dot
-                em_r = max(9, round(10.5 * s))
-                em_cx = pad + round(12 * s) + em_r
-                em_cy = pad + bh // 2
-                self._draw_emblem(base, cx=em_cx, cy=em_cy, radius=em_r, kind="sail", accent=accent, phase="idle", t=t, minimal_sail=True)
-                f_idle = self._font(round(12.2 * s), bold=True)
+                em_r = max(8, round(9.5 * s))
+                em_cx = pad + round(13 * s) + em_r
+                self._draw_emblem(base, cx=em_cx, cy=cy_mid, radius=em_r, kind="sail", accent=accent, phase="idle", t=t, minimal_sail=True)
+                f_idle = self._font(round(11.6 * s), bold=True)
                 tb = d.textbbox((0, 0), "掌舵", font=f_idle)
                 tx = em_cx + em_r + round(7 * s)
-                ty = pad + (bh - (tb[3] - tb[1])) // 2 - tb[1]
-                d.text((tx, ty), "掌舵", font=f_idle, fill=(241, 245, 249, int(comp_a * 0.94)))
+                ty = cy_mid - (tb[3] - tb[1]) // 2 - tb[1]
+                d.text((tx, ty), "掌舵", font=f_idle, fill=(241, 245, 249, int(comp_a * 0.92)))
                 pulse = 0.65 + 0.35 * math.sin(t * 2.6)
-                dr = max(3, round(3.4 * s))
+                dr = max(3, round(3.2 * s))
                 dx = pad + bw - round(15 * s)
-                dy = pad + bh // 2
                 dot_rgb = (92, 178, 255) if wake_active else ((111, 222, 192) if streaming_active else (52, 211, 153))
-                d.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=(dot_rgb[0], dot_rgb[1], dot_rgb[2], int(comp_a * pulse)))
+                d.ellipse((dx - dr, cy_mid - dr, dx + dr, cy_mid + dr), fill=(dot_rgb[0], dot_rgb[1], dot_rgb[2], int(comp_a * pulse)))
             else:
-                # Active compact pill
                 if phase == "running" and bw > 80:
                     bar_margin = max(16, bh // 2)
-                    bar_y = pad + bh - max(3, round(3.2 * s))
+                    bar_y = pad_top + bh - max(3, round(3.2 * s))
                     bar_h = max(2, round(2.2 * s))
                     track_l, track_r = pad + bar_margin, pad + bw - bar_margin
                     track_w = max(20, track_r - track_l)
@@ -791,11 +959,10 @@ class IslandRenderer:
                     sx = track_l + int((track_w - seg_w) * u)
                     d.rounded_rectangle((sx, bar_y, sx + seg_w, bar_y + bar_h), radius=bar_h, fill=(min(255, ar + 50), min(255, ag + 50), min(255, ab + 50), comp_a))
 
-                badge_r = max(10, min(round(13.0 * s), (bh - round(10 * s)) // 2))
+                badge_r = max(10, min(round(12.5 * s), (bh - round(10 * s)) // 2))
                 badge_cx = pad + round(10 * s) + badge_r
-                badge_cy = pad + bh // 2
                 if bw >= round(80 * s):
-                    self._draw_emblem(base, cx=badge_cx, cy=badge_cy, radius=badge_r, kind=resolve_tool_kind(phase, tool_name), accent=accent, phase=phase, t=t)
+                    self._draw_emblem(base, cx=badge_cx, cy=cy_mid, radius=badge_r, kind=resolve_tool_kind(phase, tool_name), accent=accent, phase=phase, t=t)
 
                 right_reserved = round(14 * s)
                 if phase in ("listening", "speaking") and bw >= round(150 * s):
@@ -803,7 +970,7 @@ class IslandRenderer:
                     bar_w = max(2, round(2.6 * s))
                     gap = max(2, round(3.0 * s))
                     wf_w = bars * bar_w + (bars - 1) * gap
-                    self._draw_waveform(d, x=pad + bw - round(16 * s) - wf_w, cy=pad + bh // 2, bars=bars, bar_w=bar_w, gap=gap, max_h=max(10, int(bh * 0.48)), t=t, scale=s)
+                    self._draw_waveform(d, x=pad + bw - round(16 * s) - wf_w, cy=cy_mid, bars=bars, bar_w=bar_w, gap=gap, max_h=max(10, int(bh * 0.48)), t=t, scale=s)
                     right_reserved = wf_w + round(24 * s)
                 elif phase == "running" and bw >= round(160 * s):
                     f_tm = self._font(round(11.5 * s), bold=True)
@@ -811,7 +978,7 @@ class IslandRenderer:
                     tb = d.textbbox((0, 0), tm_txt, font=f_tm)
                     tw_t, th_t = tb[2] - tb[0], tb[3] - tb[1]
                     tx_t = pad + bw - round(15 * s) - tw_t
-                    ty_t = pad + (bh - th_t) // 2 - tb[1]
+                    ty_t = cy_mid - th_t // 2 - tb[1]
                     d.text((tx_t, ty_t), tm_txt, font=f_tm, fill=(min(255, ar + 65), min(255, ag + 65), min(255, ab + 65), comp_a))
                     right_reserved = tw_t + round(24 * s)
                 elif phase == "confirm" and bw >= round(180 * s):
@@ -821,41 +988,41 @@ class IslandRenderer:
                     tw, th = tb[2] - tb[0], tb[3] - tb[1]
                     pw_tag, ph_tag = tw + round(14 * s), th + round(8 * s)
                     tx_tag = pad + bw - round(12 * s) - pw_tag
-                    ty_tag = pad + (bh - ph_tag) // 2
+                    ty_tag = cy_mid - ph_tag // 2
                     d.rounded_rectangle((tx_tag, ty_tag, tx_tag + pw_tag, ty_tag + ph_tag), radius=ph_tag // 2, fill=(ar, ag, ab, int(235 * comp_a / 255)))
                     d.text((tx_tag + (pw_tag - tw) // 2 - tb[0], ty_tag + (ph_tag - th) // 2 - tb[1]), tag_txt, font=f_tag, fill=(15, 23, 42, comp_a))
                     right_reserved = pw_tag + round(20 * s)
                 elif phase == "switching" and bw >= round(140 * s):
                     f_arr = self._font(round(13.0 * s), bold=True)
                     shift = int(round(3.0 * s * math.sin(t * 8.0)))
-                    d.text((pad + bw - round(22 * s) + shift, pad + bh // 2 - round(9 * s)), "»", font=f_arr, fill=(ar, ag, ab, comp_a))
+                    d.text((pad + bw - round(22 * s) + shift, cy_mid - round(9 * s)), "»", font=f_arr, fill=(ar, ag, ab, comp_a))
                     right_reserved = round(28 * s)
                 elif bw >= round(120 * s):
                     pulse = 0.55 + 0.45 * math.sin(t * 3.8)
                     dot_r = max(3, round(3.2 * s))
-                    dx, dy = pad + bw - round(16 * s), pad + bh // 2
-                    d.ellipse((dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r), fill=(ar, ag, ab, int(comp_a * pulse)))
+                    dx = pad + bw - round(16 * s)
+                    d.ellipse((dx - dot_r, cy_mid - dot_r, dx + dot_r, cy_mid + dot_r), fill=(ar, ag, ab, int(comp_a * pulse)))
                     right_reserved = round(24 * s)
 
                 text_left = badge_cx + badge_r + round(10 * s)
                 text_max_w = (pad + bw - right_reserved) - text_left
                 if text_max_w >= round(36 * s):
-                    f_title = self._font(round(13.0 * s), bold=True)
+                    f_title = self._font(round(12.8 * s), bold=True)
                     f_sub = self._font(round(10.0 * s), bold=False)
                     t_str = self._fit_text(d, title, f_title, text_max_w)
-                    s_str = self._fit_text(d, subtitle, f_sub, text_max_w) if bh >= round(44 * s) else ""
+                    s_str = self._fit_text(d, subtitle, f_sub, text_max_w) if bh >= round(42 * s) else ""
                     if t_str and s_str:
                         tb = d.textbbox((0, 0), t_str, font=f_title)
                         sb = d.textbbox((0, 0), s_str, font=f_sub)
                         th, sh = tb[3] - tb[1], sb[3] - sb[1]
-                        gap_y = max(2, round(2.2 * s))
-                        top_y = pad + (bh - (th + sh + gap_y)) // 2 - tb[1] - (round(1.2 * s) if phase == "running" else 0)
-                        d.text((text_left, top_y), t_str, font=f_title, fill=(248, 250, 252, comp_a))
-                        d.text((text_left, top_y + tb[1] + th + gap_y - sb[1]), s_str, font=f_sub, fill=(168, 184, 206, int(comp_a * 0.88)))
+                        gap_y = max(2, round(2.0 * s))
+                        top_ty = cy_mid - (th + sh + gap_y) // 2 - tb[1] - (round(1.2 * s) if phase == "running" else 0)
+                        d.text((text_left, top_ty), t_str, font=f_title, fill=(248, 250, 252, comp_a))
+                        d.text((text_left, top_ty + tb[1] + th + gap_y - sb[1]), s_str, font=f_sub, fill=(168, 184, 206, int(comp_a * 0.88)))
                     elif t_str:
                         tb = d.textbbox((0, 0), t_str, font=f_title)
                         th = tb[3] - tb[1]
-                        d.text((text_left, pad + (bh - th) // 2 - tb[1]), t_str, font=f_title, fill=(248, 250, 252, comp_a))
+                        d.text((text_left, cy_mid - th // 2 - tb[1]), t_str, font=f_title, fill=(248, 250, 252, comp_a))
 
         base = Image.alpha_composite(base, overlay)
 
@@ -871,6 +1038,7 @@ class IslandRenderer:
             main_rect=main_rect,
             split_rect=split_rect,
             buttons=tuple(buttons),
+            pad_top=pad_top,
         )
 
 

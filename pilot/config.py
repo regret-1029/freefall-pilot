@@ -138,6 +138,7 @@ class PilotConfig(BaseModel):
     island_follow_lume: bool = True
     island_hide_when_captured: bool = True
     island_always_show_idle: bool = True
+    island_style: str = "notch"  # notch (seamless top-bezel) | pill (floating liquid glass)
 
     # Desktop Voice Cockpit (J.A.R.V.I.S. brain, neural male TTS, progress broadcast & opt-in wake word)
     voice_tts_enabled: bool = True

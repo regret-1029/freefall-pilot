@@ -1889,7 +1889,7 @@
         <div class="brand-meta">
           <div class="brand-title-row">
             <span class="wordmark-text">掌舵</span>
-            <span class="ver-tag" id="sbVer">v0.9.2</span>
+            <span class="ver-tag" id="sbVer">v0.9.3</span>
           </div>
           <div class="live-sub" id="sbLiveBadge">
             <span class="live-dot"></span>
@@ -2322,6 +2322,16 @@
           </div>
           <div class="setting-row">
             <div>
+              <div class="setting-title">灵动岛融合形态</div>
+              <div class="setting-sub">「顶部贴边刘海」像 MacBook 顶边刘海无痕融入屏幕顶框，不挡应用标题栏；也可切换为「悬浮液态胶囊」</div>
+            </div>
+            <select id="islandStyleSelect" class="wb-select" style="max-width:196px;padding:6px 12px;">
+              <option value="notch">顶部贴边刘海（推荐）</option>
+              <option value="pill">悬浮液态胶囊</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div>
               <div class="setting-title">启用桌面灵动岛</div>
               <div class="setting-sub">手机语音听写、切换 AI、执行任务、审批或急停时丝滑变形，悬停/点击可直接展开快捷控屏与切 AI</div>
             </div>
@@ -2703,19 +2713,23 @@
       $("swIslandAlwaysIdle").checked = isl.always_show_idle !== false;
       $("swIslandFollow").checked = isl.follow_lume !== false;
       $("swIslandHideCap").checked = isl.hide_when_captured !== false;
+      const islStyleSel = $("islandStyleSelect");
+      if (islStyleSel && isl.style) islStyleSel.value = isl.style;
+      const anchorLabels = { bezel_notch: "顶部贴边刘海", lume_follow: "Lume 跟随", standalone_top: "顶部悬浮" };
+      const anchorText = anchorLabels[isl.anchor_mode] || isl.anchor_mode || "顶部贴边刘海";
       $("islRendererPill").textContent = `渲染器：${isl.renderer || "apple_dynamic_island_60fps"}`;
-      $("islLumePill").textContent = isl.lume_detected ? "Lume 联动：已检测到顶部胶囊" : "Lume 联动：未检测到（顶部居中）";
+      $("islLumePill").textContent = isl.lume_detected ? "Lume 联动：已检测到（展开时自动避让）" : "Lume 联动：独立模式";
       $("islLumePill").className = `pill ${isl.lume_detected ? "ok" : ""}`;
-      $("islCapturePill").textContent = isl.capture_excluded ? "投屏防录屏：已生效" : "投屏防录屏：待窗口启动";
+      $("islCapturePill").textContent = isl.capture_excluded ? "投屏防录屏：就绪（投屏时自动隐身）" : "投屏防录屏：待窗口启动";
       $("islCapturePill").className = `pill ${isl.capture_excluded ? "ok" : "warn"}`;
-      $("islAnchorPill").textContent = `锚点：${isl.anchor_mode || "standalone_top"}`;
+      $("islAnchorPill").textContent = `锚点：${anchorText}`;
       $("islMockTitle").textContent = isl.enabled ? (isl.title || "掌舵灵动岛已开启") : "桌面灵动岛当前未开启";
-      $("islMockSub").textContent = isl.lume_detected ? "已识别你的 Lume，将在正下方丝滑跟随" : "不依赖 Lume，独立悬浮于屏幕顶部正中";
+      $("islMockSub").textContent = isl.style === "pill" ? "环境自适应半透液态玻璃悬浮胶囊" : "顶部无痕贴边刘海 · 实时融合屏幕色调";
 
       // Sync Right Bento Cockpit Inspector — Dynamic Island Card
       const inspIslAnchor = $("inspIslAnchor");
       if (inspIslAnchor) {
-        inspIslAnchor.textContent = !isl.enabled ? "已关闭" : (isl.lume_detected ? "Lume 跟随" : "顶部居中");
+        inspIslAnchor.textContent = !isl.enabled ? "已关闭" : anchorText;
         inspIslAnchor.className = `pill ${isl.enabled ? "accent" : ""}`;
         $("inspIslTitle").textContent = isl.enabled ? (isl.title || "掌舵 · 灵动岛就绪") : "桌面灵动岛未开启";
         $("inspIslDot").classList.toggle("off", !isl.enabled);
@@ -2983,6 +2997,7 @@
         always_show_idle: $("swIslandAlwaysIdle").checked,
         follow_lume: $("swIslandFollow").checked,
         hide_when_captured: $("swIslandHideCap").checked,
+        style: $("islandStyleSelect").value || "notch",
       };
       const r = await fetch("/api/v1/island/config", {
         method: "POST",
@@ -2998,6 +3013,7 @@
     $("swIslandAlwaysIdle").addEventListener("change", saveIslandCfg);
     $("swIslandFollow").addEventListener("change", saveIslandCfg);
     $("swIslandHideCap").addEventListener("change", saveIslandCfg);
+    $("islandStyleSelect").addEventListener("change", saveIslandCfg);
     $("previewIslandBtn").addEventListener("click", async () => {
       $("swIslandEnabled").checked = true;
       await fetch("/api/v1/island/config", {
