@@ -3,6 +3,9 @@ package com.freefall.pilot.ui
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -88,6 +91,8 @@ data class PilotUiState(
     val fullscreen: Boolean = false,
     val fullscreenFill: Boolean = false,
     val streamInterrupted: Boolean = false,
+    val reconnecting: Boolean = false,
+    val connectionError: String? = null,
     val status: PilotStatus? = null,
     val tasks: List<TaskItem> = emptyList(),
     val screenBitmap: Bitmap? = null,
@@ -145,6 +150,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private var inForeground = false
     private var mjpegJob: Job? = null
     private var refreshDebounceJob: Job? = null
+    private var reconnectWatchdogJob: Job? = null
+    private var networkChangeJob: Job? = null
+    private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private val trackpadAcc = TrackpadAccumulator()
     private val pendingRelX = AtomicInteger(0)
     private val pendingRelY = AtomicInteger(0)
@@ -188,18 +196,66 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Subscribe to single SSE relay owned by PilotForegroundService (zero duplicate sockets)
         viewModelScope.launch {
-            PilotEventRelay.events.collect {
+            PilotEventRelay.events.collect { evType ->
                 if (inForeground && store.isPaired) {
-                    scheduleDebouncedRefresh()
+                    if (evType == "sse.connected") {
+                        refreshAll(forceProbeAll = false)
+                        if (_ui.value.streaming && (_ui.value.streamInterrupted || _ui.value.screenBitmap == null)) {
+                            startMjpegLoop()
+                        }
+                    } else {
+                        scheduleDebouncedRefresh()
+                    }
                 }
             }
         }
+        registerNetworkCallback()
         if (store.isPaired) {
             runCatching { PilotForegroundService.start(getApplication()) }
         }
     }
 
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = onSystemNetworkChanged()
+                override fun onLost(network: Network) = onSystemNetworkChanged()
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    ) {
+                        onSystemNetworkChanged()
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            connectivityCallback = cb
+        }
+    }
+
+    private fun onSystemNetworkChanged() {
+        if (!store.isPaired) return
+        networkChangeJob?.cancel()
+        networkChangeJob = viewModelScope.launch {
+            delay(500)
+            if (inForeground && store.isPaired) {
+                reconnectNow(silent = true)
+            }
+        }
+    }
+
     override fun onCleared() {
+        connectivityCallback?.let { cb ->
+            runCatching {
+                val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        }
+        connectivityCallback = null
+        networkChangeJob?.cancel()
+        reconnectWatchdogJob?.cancel()
         releaseAllHeldControls()
         closeInputSocket()
         recorder.cancel()
@@ -213,15 +269,53 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         inForeground = foreground
         if (!store.isPaired) return
         if (foreground) {
-            refreshAll()
-            ensureInputSocket()
-            if (_ui.value.streaming) startMjpegLoop() else refreshSnapshot()
+            ensureReconnectWatchdog()
+            reconnectNow(silent = true)
         } else {
+            reconnectWatchdogJob?.cancel()
+            reconnectWatchdogJob = null
             releaseAllHeldControls()
             closeInputSocket()
             mjpegJob?.cancel()
             mjpegJob = null
             if (_ui.value.isRecording) cancelVoiceRecording()
+        }
+    }
+
+    private fun ensureReconnectWatchdog() {
+        if (reconnectWatchdogJob?.isActive == true) return
+        reconnectWatchdogJob = viewModelScope.launch {
+            while (isActive && inForeground && store.isPaired) {
+                delay(4000)
+                val cur = _ui.value
+                val disconnected = cur.status == null || cur.connectionError != null ||
+                    (cur.streaming && cur.streamInterrupted && cur.screenBitmap == null)
+                if (disconnected && !cur.reconnecting) {
+                    val ok = refreshAllSuspend(forceProbeAll = true)
+                    if (ok && inForeground && store.isPaired) {
+                        ensureInputSocket()
+                        if (_ui.value.streaming && (mjpegJob?.isActive != true || _ui.value.streamInterrupted || _ui.value.screenBitmap == null)) {
+                            startMjpegLoop()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun reconnectNow(silent: Boolean = false) {
+        if (!store.isPaired) return
+        if (!silent) showToast("正在自动探测 Wi-Fi / 组网链路并重连…")
+        _ui.update { it.copy(reconnecting = true) }
+        viewModelScope.launch {
+            val ok = refreshAllSuspend(forceProbeAll = true)
+            if (inForeground && store.isPaired && ok) {
+                ensureInputSocket()
+                if (_ui.value.streaming) startMjpegLoop() else refreshSnapshot()
+            } else if (inForeground && store.isPaired && !ok && _ui.value.streaming && mjpegJob?.isActive != true) {
+                // Keep screen stream loop alive so recovery is immediate when host returns
+                startMjpegLoop()
+            }
         }
     }
 
@@ -467,7 +561,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         store.lanUrl = lan
         store.remoteUrl = remote
         _ui.update { it.copy(lanUrl = store.lanUrl, remoteUrl = store.remoteUrl) }
-        showToast("已保存双地址容灾配置")
+        showToast("已保存双地址容灾配置，正在自动切换测试…")
+        reconnectNow(silent = true)
     }
 
     fun toggleTouchControl() {
@@ -662,91 +757,115 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     // -- Live Data ----------------------------------------------------------
 
-    fun refreshAll() {
+    fun refreshAll(forceProbeAll: Boolean = false) {
         if (!store.isPaired) return
         viewModelScope.launch {
-            val stRes = api.getStatus()
-            if (stRes.code == 401) {
-                showToast("设备会话已被吊销或过期，请重新扫码配对")
-                unpair()
-                return@launch
-            }
-            val tkRes = api.getTasks(40)
-            val prevBaseUrl = _ui.value.baseUrl
-            val prevRemote = _ui.value.usingRemoteLink
-            val nowRemote = store.remoteUrl.isNotBlank() &&
-                store.baseUrl == store.remoteUrl &&
-                store.baseUrl != store.lanUrl
+            refreshAllSuspend(forceProbeAll = forceProbeAll)
+        }
+    }
+
+    private suspend fun refreshAllSuspend(forceProbeAll: Boolean = false): Boolean {
+        if (!store.isPaired) return false
+        if (_ui.value.status == null || forceProbeAll) {
+            _ui.update { it.copy(reconnecting = true) }
+        }
+        val prevBaseUrl = _ui.value.baseUrl
+        val stRes = api.getStatus(forceProbeAll = forceProbeAll)
+        if (stRes.code == 401) {
+            showToast("设备会话已被吊销或过期，请重新扫码配对")
+            unpair()
+            return false
+        }
+        if (!stRes.ok) {
             _ui.update {
-                val st = stRes.data ?: it.status
-                val srvSel = st?.sessionSelection
-                // NEVER silently jump to validIds.first()! Adopt server-confirmed selection only if newer or initial.
-                val nextAgent = when {
-                    it.agentSwitchingTo != null -> it.selectedAgent
-                    srvSel != null && srvSel.confirmed && srvSel.selectionVersion > it.selectionVersion -> srvSel.selectedAgent
-                    it.selectedAgent.isBlank() && srvSel != null && srvSel.selectedAgent.isNotBlank() -> srvSel.selectedAgent
-                    else -> it.selectedAgent
-                }
-                val nextVer = if (srvSel != null && srvSel.selectionVersion > it.selectionVersion) srvSel.selectionVersion else it.selectionVersion
-                val nextConfirmed = if (srvSel != null && srvSel.confirmed && srvSel.selectedAgent == nextAgent) true else it.selectionConfirmed
-                val tasksList = tkRes.data ?: it.tasks
-                val hasActive = tasksList.any { t -> t.source == "pilot" && (t.state == "active" || t.state == "queued") }
-                val now = System.currentTimeMillis() / 1000
-                val viewportPaused = st?.brain?.viewportStatus == "paused_unavailable"
-                val keepStopReceipt = when {
-                    st?.estopLocked == true -> it.lastStopReceipt
-                    it.lastStopReceipt?.stopStatus in listOf("partial", "unconfirmed") -> it.lastStopReceipt
-                    else -> null
-                }
                 it.copy(
+                    reconnecting = false,
                     baseUrl = store.baseUrl,
                     lanUrl = store.lanUrl,
                     remoteUrl = store.remoteUrl,
-                    usingRemoteLink = nowRemote,
-                    selectedAgent = nextAgent,
-                    selectionVersion = nextVer,
-                    selectionConfirmed = nextConfirmed,
-                    status = st,
-                    deviceName = st?.deviceName ?: it.deviceName,
-                    tasks = tasksList,
-                    screenBitmap = if (viewportPaused) null else it.screenBitmap,
-                    stagedAttachment = if (viewportPaused) null else it.stagedAttachment,
-                    lastStopReceipt = keepStopReceipt,
-                    touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
-                    activeSinceSec = if (hasActive) (it.activeSinceSec ?: now) else null,
-                    nowSec = now,
-                    availableUpdate = pickNewerUpdate(
-                        st?.apk?.takeIf { apk -> apk.available && apk.versionCode > BuildConfig.VERSION_CODE },
-                        it.availableUpdate?.takeIf { apk -> apk.source == "github" && apk.versionCode > BuildConfig.VERSION_CODE },
-                    ),
+                    connectionError = stRes.message.ifBlank { "连接电脑失败，请检查电脑服务与网络" },
                 )
             }
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastCloudCheckMs > 30 * 60 * 1000L) {
-                lastCloudCheckMs = nowMs
-                viewModelScope.launch {
-                    val cloud = api.checkCloudRelease()
-                    val cApk = cloud.data
-                    if (cloud.ok && cApk != null && cApk.versionCode > BuildConfig.VERSION_CODE) {
-                        _ui.update { cur ->
-                            cur.copy(availableUpdate = pickNewerUpdate(cur.availableUpdate, cApk))
-                        }
+            return false
+        }
+        val tkRes = api.getTasks(40)
+        val prevRemote = _ui.value.usingRemoteLink
+        val nowRemote = store.remoteUrl.isNotBlank() &&
+            store.baseUrl == store.remoteUrl &&
+            store.baseUrl != store.lanUrl
+        _ui.update {
+            val st = stRes.data ?: it.status
+            val srvSel = st?.sessionSelection
+            // NEVER silently jump to validIds.first()! Adopt server-confirmed selection only if newer or initial.
+            val nextAgent = when {
+                it.agentSwitchingTo != null -> it.selectedAgent
+                srvSel != null && srvSel.confirmed && srvSel.selectionVersion > it.selectionVersion -> srvSel.selectedAgent
+                it.selectedAgent.isBlank() && srvSel != null && srvSel.selectedAgent.isNotBlank() -> srvSel.selectedAgent
+                else -> it.selectedAgent
+            }
+            val nextVer = if (srvSel != null && srvSel.selectionVersion > it.selectionVersion) srvSel.selectionVersion else it.selectionVersion
+            val nextConfirmed = if (srvSel != null && srvSel.confirmed && srvSel.selectedAgent == nextAgent) true else it.selectionConfirmed
+            val tasksList = tkRes.data ?: it.tasks
+            val hasActive = tasksList.any { t -> t.source == "pilot" && (t.state == "active" || t.state == "queued") }
+            val now = System.currentTimeMillis() / 1000
+            val viewportPaused = st?.brain?.viewportStatus == "paused_unavailable"
+            val keepStopReceipt = when {
+                st?.estopLocked == true -> it.lastStopReceipt
+                it.lastStopReceipt?.stopStatus in listOf("partial", "unconfirmed") -> it.lastStopReceipt
+                else -> null
+            }
+            it.copy(
+                reconnecting = false,
+                connectionError = null,
+                baseUrl = store.baseUrl,
+                lanUrl = store.lanUrl,
+                remoteUrl = store.remoteUrl,
+                usingRemoteLink = nowRemote,
+                selectedAgent = nextAgent,
+                selectionVersion = nextVer,
+                selectionConfirmed = nextConfirmed,
+                status = st,
+                deviceName = st?.deviceName ?: it.deviceName,
+                tasks = tasksList,
+                screenBitmap = if (viewportPaused) null else it.screenBitmap,
+                stagedAttachment = if (viewportPaused) null else it.stagedAttachment,
+                lastStopReceipt = keepStopReceipt,
+                touchControlEnabled = if (st?.highRiskBlocked == true) false else it.touchControlEnabled,
+                activeSinceSec = if (hasActive) (it.activeSinceSec ?: now) else null,
+                nowSec = now,
+                availableUpdate = pickNewerUpdate(
+                    st?.apk?.takeIf { apk -> apk.available && apk.versionCode > BuildConfig.VERSION_CODE },
+                    it.availableUpdate?.takeIf { apk -> apk.source == "github" && apk.versionCode > BuildConfig.VERSION_CODE },
+                ),
+            )
+        }
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastCloudCheckMs > 30 * 60 * 1000L) {
+            lastCloudCheckMs = nowMs
+            viewModelScope.launch {
+                val cloud = api.checkCloudRelease()
+                val cApk = cloud.data
+                if (cloud.ok && cApk != null && cApk.versionCode > BuildConfig.VERSION_CODE) {
+                    _ui.update { cur ->
+                        cur.copy(availableUpdate = pickNewerUpdate(cur.availableUpdate, cApk))
                     }
                 }
             }
-            if (store.baseUrl.isNotBlank() && store.baseUrl != prevBaseUrl) {
-                closeInputSocket()
-                ensureInputSocket()
-                if (inForeground && _ui.value.streaming && mjpegBaseUrl != store.baseUrl) {
-                    startMjpegLoop()
-                }
-            }
-            // In `auto` mode, reconnect flag handles LAN <-> 5G seamlessly; NEVER overwrite a user's manual quality lock!
-            if (prevRemote != nowRemote && _ui.value.streamQuality == "auto" && inForeground && _ui.value.streaming) {
+        }
+        if (store.baseUrl.isNotBlank() && store.baseUrl != prevBaseUrl) {
+            PilotEventRelay.requestSseReconnect()
+            closeInputSocket()
+            ensureInputSocket()
+            if (inForeground && _ui.value.streaming && mjpegBaseUrl != store.baseUrl) {
                 startMjpegLoop()
-                showToast(if (nowRemote) "已切至远程网络（自动画质优先保流畅）" else "已切回局域网 Wi-Fi（自动画质 + 静止补清）")
             }
         }
+        // In `auto` mode, reconnect flag handles LAN <-> 5G seamlessly; NEVER overwrite a user's manual quality lock!
+        if (prevRemote != nowRemote && _ui.value.streamQuality == "auto" && inForeground && _ui.value.streaming) {
+            startMjpegLoop()
+            showToast(if (nowRemote) "已切至远程/组网链路（自动画质优先保流畅）" else "已切回局域网 Wi-Fi（自动画质 + 静止补清）")
+        }
+        return true
     }
 
     private fun startMjpegLoop() {
@@ -759,7 +878,8 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive && inForeground && store.isPaired && _ui.value.streaming) {
                 val q = _ui.value.streamQuality
                 val remote = _ui.value.usingRemoteLink
-                mjpegBaseUrl = store.baseUrl
+                val attemptBase = store.baseUrl
+                mjpegBaseUrl = attemptBase
                 val initGen = screenQualityGen.get()
                 val wsOpened = api.streamScreenWs(
                     quality = q,
@@ -779,6 +899,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 ) { pkt ->
                     if (isActive && inForeground) {
                         lastFrameMonoMs = System.nanoTime() / 1_000_000L
+                        reconnects = 0
                         _ui.update {
                             it.copy(
                                 screenBitmap = pkt.bitmap,
@@ -787,22 +908,47 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                                 screenStaleSeconds = 0,
                                 awaitingFirstFrame = false,
                                 streamInterrupted = false,
+                                connectionError = null,
+                                reconnecting = false,
                             )
                         }
                     }
                 }
                 if (!wsOpened && isActive && inForeground && store.isPaired && _ui.value.streaming) {
-                    api.streamMjpeg(quality = q) { bmp ->
-                        if (isActive && inForeground) {
-                            lastFrameMonoMs = System.nanoTime() / 1_000_000L
-                            _ui.update {
-                                it.copy(
-                                    screenBitmap = bmp,
-                                    screenStaleSeconds = 0,
-                                    awaitingFirstFrame = false,
-                                    streamInterrupted = false,
-                                )
+                    // Failover FIRST before attempting legacy MJPEG (avoids wasting 8s on an unreachable IP!)
+                    val probe = api.getStatus(forceProbeAll = true)
+                    if (probe.ok) {
+                        if (store.baseUrl != attemptBase) {
+                            refreshAll(forceProbeAll = false)
+                            continue
+                        }
+                        // Same host IS reachable via HTTP -> legacy server without /screen/ws, use MJPEG fallback
+                        api.streamMjpeg(quality = q) { bmp ->
+                            if (isActive && inForeground) {
+                                lastFrameMonoMs = System.nanoTime() / 1_000_000L
+                                reconnects = 0
+                                _ui.update {
+                                    it.copy(
+                                        screenBitmap = bmp,
+                                        screenStaleSeconds = 0,
+                                        awaitingFirstFrame = false,
+                                        streamInterrupted = false,
+                                        connectionError = null,
+                                        reconnecting = false,
+                                    )
+                                }
                             }
+                        }
+                    } else if (probe.code == 401) {
+                        showToast("设备会话已被吊销或过期，请重新扫码配对")
+                        unpair()
+                        return@launch
+                    } else {
+                        _ui.update {
+                            it.copy(
+                                reconnecting = false,
+                                connectionError = probe.message.ifBlank { it.connectionError },
+                            )
                         }
                     }
                 }
@@ -810,7 +956,12 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     reconnects++
                     _ui.update { it.copy(streamInterrupted = true, awaitingFirstFrame = true) }
                     launch { runCatching { api.reportClientDiagnostics(emptyMap(), mapOf("stream_reconnects" to 1)) } }
-                    delay(1200)
+                    val backoffMs = when {
+                        reconnects <= 2 -> 1200L
+                        reconnects <= 5 -> 2500L
+                        else -> 4000L
+                    }
+                    delay(backoffMs)
                 }
             }
         }

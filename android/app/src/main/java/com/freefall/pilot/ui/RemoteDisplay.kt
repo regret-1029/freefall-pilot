@@ -31,6 +31,7 @@ internal fun RemoteDisplay(
     immersive: Boolean = false,
     fillScreen: Boolean = false,
     onWindows: () -> Unit,
+    onSettings: () -> Unit = {},
 ) {
     val brain = state.status?.brain
     val paused = brain?.viewportStatus == "paused_unavailable"
@@ -45,18 +46,63 @@ internal fun RemoteDisplay(
             val small = maxHeight < 150.dp
             Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!small) Icon(if (paused) Icons.Outlined.PauseCircle else Icons.Outlined.DesktopWindows,
-                    null, Modifier.size(32.dp), tint = Color(0xFFB6D3F9))
-                Text(if (paused) "当前窗口暂停采集" else "正在等待电脑画面", color = Color.White,
-                    style = MaterialTheme.typography.titleMedium)
-                if (!small) Text(if (paused) brain?.viewportError ?: "请恢复窗口，或手动切换查看范围"
-                    else "请检查电脑端服务和网络连接", color = Color(0xFFB9C8DC),
-                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-                Row {
-                    TextButton(onClick = { vm.refreshAll(); vm.refreshSnapshot() }) {
-                        Text("刷新画面", color = Color(0xFFAACFFF))
+                if (!small) Icon(
+                    when {
+                        paused -> Icons.Outlined.PauseCircle
+                        state.connectionError != null -> Icons.Outlined.CloudOff
+                        else -> Icons.Outlined.DesktopWindows
+                    },
+                    null,
+                    Modifier.size(32.dp),
+                    tint = if (state.connectionError != null && !paused) Color(0xFFFCA5A5) else Color(0xFFB6D3F9),
+                )
+                Text(
+                    when {
+                        paused -> "当前窗口暂停采集"
+                        state.reconnecting -> "正在连接电脑…"
+                        state.connectionError != null -> "暂时连不上电脑"
+                        else -> "正在等待电脑画面"
+                    },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (!small) {
+                    val detailText = when {
+                        paused -> brain?.viewportError ?: "请恢复窗口，或手动切换查看范围"
+                        !state.connectionError.isNullOrBlank() -> state.connectionError
+                        else -> "正在同步电脑画面，支持 Wi-Fi / 组网自动切换"
                     }
-                    TextButton(onClick = onWindows) { Text("切换窗口", color = Color(0xFFAACFFF)) }
+                    Text(
+                        detailText,
+                        color = if (state.connectionError != null && !paused) Color(0xFFFECACA) else Color(0xFFB9C8DC),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (!paused && state.baseUrl.isNotBlank()) {
+                        val altHint = listOf(state.lanUrl, state.remoteUrl)
+                            .filter { it.isNotBlank() && it != state.baseUrl }
+                            .firstOrNull()
+                            ?.removePrefix("http://")
+                            ?.removePrefix("https://")
+                        val curLabel = state.baseUrl.removePrefix("http://").removePrefix("https://")
+                        val addrLine = if (altHint != null) "当前：$curLabel · 备用：$altHint" else "当前：$curLabel"
+                        Text(
+                            addrLine,
+                            color = Color(0xFF7FA3CA),
+                            textAlign = TextAlign.Center,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { vm.reconnectNow() }) {
+                        Text(if (state.connectionError != null) "重试/切链路" else "刷新画面", color = Color(0xFFAACFFF))
+                    }
+                    if (state.connectionError != null && !paused) {
+                        TextButton(onClick = onSettings) { Text("检查地址", color = Color(0xFFAACFFF)) }
+                    } else {
+                        TextButton(onClick = onWindows) { Text("切换窗口", color = Color(0xFFAACFFF)) }
+                    }
                 }
             }
         } else {

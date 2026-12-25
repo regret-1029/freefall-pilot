@@ -12,8 +12,8 @@ android {
         applicationId = "com.freefall.pilot"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.5.1"
+        versionCode = 22
+        versionName = "0.5.2"
         buildConfigField("String", "UPDATE_REPO", "\"regret-1029/freefall-pilot\"")
     }
 

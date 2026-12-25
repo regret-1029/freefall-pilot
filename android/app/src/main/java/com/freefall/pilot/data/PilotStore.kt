@@ -39,6 +39,15 @@ fun isPrivateOrMeshHost(host: String): Boolean {
     }
 }
 
+/** Check whether a host belongs to 172.16.0.0/12 private range (commonly used by PGY / OrayBoxVpnEnt). */
+fun isRfc1918ClassBHost(host: String): Boolean {
+    val parts = host.trim().split(".")
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 172 && octets[1] in 16..31
+}
+
 fun isCgnatMeshUrl(url: String): Boolean {
     val host = runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty()
     return host.isNotBlank() && isCgnatMeshHost(host)
@@ -49,10 +58,18 @@ interface PilotCredentialsStore {
     var baseUrl: String
     var lanUrl: String
     var remoteUrl: String
+    var extraCandidateUrls: List<String>
+        get() = emptyList()
+        set(_) {}
     var deviceToken: String
     var stopToken: String
     var deviceName: String
     fun alternateUrl(): String?
+    fun allCandidateUrls(): List<String> =
+        (listOf(baseUrl, lanUrl, remoteUrl) + extraCandidateUrls)
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
 }
 
 /**
@@ -71,7 +88,7 @@ class PilotStore(context: Context) : PilotCredentialsStore {
             if (clean.startsWith("https://") || isCgnatMeshUrl(clean)) {
                 if (remoteUrl.isBlank()) remoteUrl = clean
             } else if (clean.startsWith("http://")) {
-                if (lanUrl.isBlank()) lanUrl = clean
+                if (lanUrl.isBlank() && clean != remoteUrl) lanUrl = clean
             }
         }
 
@@ -82,6 +99,17 @@ class PilotStore(context: Context) : PilotCredentialsStore {
     override var remoteUrl: String
         get() = prefs.getString("remote_url", "") ?: ""
         set(value) = prefs.edit().putString("remote_url", value.trim().trimEnd('/')).apply()
+
+    override var extraCandidateUrls: List<String>
+        get() = (prefs.getString("extra_candidate_urls", "") ?: "")
+            .split("\n")
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() }
+            .distinct()
+        set(value) {
+            val cleaned = value.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct().take(10)
+            prefs.edit().putString("extra_candidate_urls", cleaned.joinToString("\n")).apply()
+        }
 
     override var deviceToken: String
         get() = readSecret("device_token_enc", legacyKey = "device_token")
@@ -141,11 +169,10 @@ class PilotStore(context: Context) : PilotCredentialsStore {
     val isPaired: Boolean
         get() = baseUrl.isNotBlank() && deviceToken.isNotBlank()
 
-    /** Return alternate URL (LAN <-> Remote HTTPS) for automatic failover when switching WiFi/5G. */
+    /** Return alternate URL (LAN <-> Remote/VPN) for automatic failover when switching WiFi/5G. */
     override fun alternateUrl(): String? {
         val cur = baseUrl
-        val candidates = listOf(lanUrl, remoteUrl).filter { it.isNotBlank() && it != cur }
-        return candidates.firstOrNull()
+        return allCandidateUrls().firstOrNull { it != cur }
     }
 
     fun clearPairing() {

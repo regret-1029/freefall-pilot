@@ -655,6 +655,15 @@ class Ledger:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def list_active_token_hashes(self, limit: int = 32) -> list[str]:
+        """Return SHA-256 token hashes of non-revoked paired devices (for HMAC LAN discovery)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT token_hash FROM devices WHERE revoked = 0 ORDER BY last_seen_ts DESC LIMIT ?",
+                (max(1, min(int(limit), 64)),),
+            ).fetchall()
+            return [str(r["token_hash"]) for r in rows if r["token_hash"]]
+
     def revoke_device(self, device_id: str) -> bool:
         with self._lock:
             cur = self._conn.execute("UPDATE devices SET revoked = 1 WHERE device_id = ?", (device_id,))

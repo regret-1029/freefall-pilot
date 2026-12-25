@@ -222,6 +222,8 @@ data class NetworkEndpoints(
     val remoteUrl: String = "",
     val vpnUrl: String = "",
     val vpnProvider: String = "",
+    val lanCandidates: List<String> = emptyList(),
+    val vpnCandidates: List<String> = emptyList(),
 )
 
 data class PilotStatus(

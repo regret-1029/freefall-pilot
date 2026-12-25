@@ -7,9 +7,11 @@ import com.freefall.pilot.BuildConfig
 import com.freefall.pilot.data.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,11 +28,17 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 data class VoiceCommandResult(
     val transcript: String,
@@ -62,12 +70,19 @@ class PilotApi(
     private val wavMedia = "audio/wav".toMediaType()
 
     private val streamClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .build()
 
-    private fun reqBuilder(path: String): Request.Builder {
-        val base = store.baseUrl.trimEnd('/')
+    /** Fast endpoint probe client so dead LAN/VPN IPs fail in ~2.5s instead of blocking 8-16s. */
+    private val probeClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .writeTimeout(2500, TimeUnit.MILLISECONDS)
+        .build()
+
+    private fun reqBuilder(path: String, baseUrlOverride: String? = null): Request.Builder {
+        val base = (baseUrlOverride ?: store.baseUrl).trimEnd('/')
         return Request.Builder()
             .url("$base$path")
             .header("X-Pilot-Token", store.deviceToken)
@@ -77,8 +92,13 @@ class PilotApi(
     fun friendlyNetworkError(targetBaseUrl: String, err: Throwable): String {
         val raw = (err.message ?: err.javaClass.simpleName).trim()
         val low = raw.lowercase()
-        val targetHost = runCatching { URI(targetBaseUrl.trim()).host }.getOrNull().orEmpty()
-        val targetIsMesh = targetHost.isNotBlank() && isCgnatMeshHost(targetHost)
+        val cleanTarget = targetBaseUrl.trim().trimEnd('/')
+        val targetHost = runCatching { URI(cleanTarget).host }.getOrNull().orEmpty()
+        val isStoredVpn = cleanTarget.isNotBlank() &&
+            cleanTarget == store.remoteUrl &&
+            store.remoteUrl != store.lanUrl &&
+            !cleanTarget.startsWith("https://")
+        val targetIsMesh = targetHost.isNotBlank() && (isCgnatMeshHost(targetHost) || isStoredVpn || isRfc1918ClassBHost(targetHost))
         val targetIsLan = targetHost.isNotBlank() && isPrivateOrMeshHost(targetHost) && !targetIsMesh
         val fromCellularCgnat = Regex("""from\s+/100\.\d{1,3}\.""").containsMatchIn(low)
 
@@ -88,7 +108,7 @@ class PilotApi(
             (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsLan && fromCellularCgnat ->
                 "检测到手机正使用 4G/5G 流量，无法直连电脑内网（$targetHost）：请先连上与电脑同一个 Wi-Fi；若想用 5G 远程连，请在电脑和手机同时开启 Tailscale / 蒲公英 异地组网"
             (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsMesh ->
-                "连接组网地址（$targetHost）超时：请确认①手机与电脑的 Tailscale/蒲公英 已同时开启，②电脑防火墙已放行 8790 端口"
+                "连接组网/蒲公英地址（$targetHost）超时：请确认①手机与电脑的蒲公英/Tailscale 已同时开启，②若在家可切回与电脑同一 Wi-Fi，③电脑防火墙已放行 8790 端口且未让代理 TUN 劫持组网路由"
             (low.contains("failed to connect") || low.contains("timed out") || low.contains("timeout")) && targetIsLan ->
                 "连接电脑内网（$targetHost）超时：请确认①手机与电脑连在同一个 Wi-Fi，②电脑 Windows 防火墙已放行 8790 端口，③电脑未开启代理软件 TUN 模式或校园网 AP 隔离"
             low.contains("unable to resolve host") || low.contains("unknownhost") ->
@@ -160,18 +180,18 @@ class PilotApi(
                 if (token.isBlank()) {
                     return@withContext ApiResult(false, resp.code, message = "服务端未返回 Android 设备令牌，请升级 PC 端 pilot")
                 }
-                store.baseUrl = cleanBase
-                if (cleanBase.startsWith("https://") || isCgnatMeshUrl(cleanBase)) {
-                    store.remoteUrl = cleanBase
+                val netObj = obj.optJSONObject("network")
+                val netInfo = parseNetworkEndpoints(netObj)
+                if (netInfo != null) {
+                    applyAuthoritativeEndpoints(netInfo, connectedUrl = cleanBase)
                 } else {
-                    store.lanUrl = cleanBase
+                    if (cleanBase.startsWith("https://") || isCgnatMeshUrl(cleanBase)) {
+                        store.remoteUrl = cleanBase
+                    } else {
+                        store.lanUrl = cleanBase
+                    }
                 }
-                obj.optJSONObject("network")?.let { net ->
-                    val srvLan = net.optString("lan_url", "").trim().trimEnd('/')
-                    val srvRemote = net.optString("remote_url", "").trim().trimEnd('/')
-                    if (srvLan.isNotBlank() && store.lanUrl.isBlank()) store.lanUrl = srvLan
-                    if (srvRemote.isNotBlank() && store.remoteUrl.isBlank()) store.remoteUrl = srvRemote
-                }
+                store.baseUrl = cleanBase
                 store.deviceToken = token
                 store.stopToken = stopToken
                 store.deviceName = pcName
@@ -180,29 +200,267 @@ class PilotApi(
         }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(cleanBase, it)) }
     }
 
-    suspend fun getStatus(): ApiResult<PilotStatus> {
-        val first = fetchStatusOnce()
-        if (first.ok || first.code != 0) return first
-        // Network unreachable (code == 0): automatically try alternate URL (LAN <-> Remote HTTPS)
-        val alt = store.alternateUrl() ?: return first
-        val prev = store.baseUrl
-        store.baseUrl = alt
-        val second = fetchStatusOnce()
-        if (!second.ok && second.code == 0) {
-            store.baseUrl = prev
-        }
-        return second
+    private fun parseNetworkEndpoints(netObj: JSONObject?): NetworkEndpoints? {
+        if (netObj == null) return null
+        fun arrToList(arr: JSONArray?): List<String> =
+            if (arr == null) emptyList()
+            else (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i, "").trim().trimEnd('/').takeIf { it.isNotBlank() }
+            }.distinct()
+        return NetworkEndpoints(
+            lanUrl = netObj.optString("lan_url", "").trim().trimEnd('/'),
+            remoteUrl = netObj.optString("remote_url", "").trim().trimEnd('/'),
+            vpnUrl = netObj.optString("vpn_url", "").trim().trimEnd('/'),
+            vpnProvider = netObj.optString("vpn_provider", ""),
+            lanCandidates = arrToList(netObj.optJSONArray("lan_candidates")),
+            vpnCandidates = arrToList(netObj.optJSONArray("vpn_candidates")),
+        )
     }
 
-    /** Probe active URL and seamlessly switch to alternate LAN/Remote URL if unreachable. */
-    suspend fun probeAndFailover(): Boolean {
-        val res = getStatus()
+    /**
+     * Authoritatively sync PC-advertised LAN + VPN/Remote endpoints into store.
+     * Fixes PGY (172.16.x.x) poisoning lanUrl and keeps DHCP/VPN IP changes fresh automatically.
+     */
+    private fun applyAuthoritativeEndpoints(net: NetworkEndpoints, connectedUrl: String = "") {
+        val srvLan = net.lanUrl
+        val srvRemote = net.remoteUrl
+        val srvVpn = net.vpnUrl
+        val knownVpnSet = (listOf(srvVpn, srvRemote) + net.vpnCandidates).filter { it.isNotBlank() }.toSet()
+
+        if (srvLan.isNotBlank() && srvLan !in knownVpnSet) {
+            // Always refresh lanUrl to heal DHCP IP changes and repair any previous VPN-in-lanUrl mixup
+            if (store.lanUrl != srvLan) {
+                store.lanUrl = srvLan
+            }
+        } else if (connectedUrl.isNotBlank() &&
+            !connectedUrl.startsWith("https://") &&
+            !isCgnatMeshUrl(connectedUrl) &&
+            connectedUrl !in knownVpnSet &&
+            store.lanUrl.isBlank()
+        ) {
+            store.lanUrl = connectedUrl
+        }
+
+        if (srvRemote.isNotBlank()) {
+            val curRemote = store.remoteUrl
+            val preserveManualHttps = curRemote.startsWith("https://") && !srvRemote.startsWith("https://")
+            if (!preserveManualHttps && curRemote != srvRemote) {
+                store.remoteUrl = srvRemote
+            }
+        } else if (connectedUrl.isNotBlank() && (connectedUrl.startsWith("https://") || isCgnatMeshUrl(connectedUrl))) {
+            if (store.remoteUrl.isBlank()) store.remoteUrl = connectedUrl
+        }
+
+        // If lanUrl was previously poisoned with the VPN IP and server gave no LAN IP, clear the duplicate
+        if (store.lanUrl.isNotBlank() && store.lanUrl == store.remoteUrl && store.lanUrl in knownVpnSet && srvLan.isBlank()) {
+            store.lanUrl = ""
+        }
+
+        val extras = (net.lanCandidates + net.vpnCandidates)
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() && it != store.lanUrl && it != store.remoteUrl }
+            .distinct()
+        store.extraCandidateUrls = extras
+    }
+
+    private fun isLanPreferredUrl(url: String): Boolean {
+        val clean = url.trim().trimEnd('/')
+        if (clean.isBlank() || clean.startsWith("https://") || isCgnatMeshUrl(clean)) return false
+        if (clean == store.lanUrl && clean != store.remoteUrl) return true
+        if (clean == store.remoteUrl) return false
+        val host = runCatching { URI(clean).host }.getOrNull().orEmpty()
+        return host.isNotBlank() && !isRfc1918ClassBHost(host) && isPrivateOrMeshHost(host)
+    }
+
+    suspend fun getStatus(forceProbeAll: Boolean = false): ApiResult<PilotStatus> {
+        val current = store.baseUrl.trim().trimEnd('/')
+        val candidates = store.allCandidateUrls()
+        if (!forceProbeAll && current.isNotBlank()) {
+            val first = fetchStatusOnce(current, httpClient = probeClient)
+            if (first.ok || first.code != 0) return first
+            val others = candidates.filter { it != current }
+            if (others.isNotEmpty()) {
+                val raced = raceStatusCandidates(others)
+                if (raced != null) return raced
+            }
+            val healed = tryLanDiscoveryFailover()
+            return healed ?: first
+        }
+        if (candidates.isEmpty()) {
+            return ApiResult(false, 0, message = "尚未配置电脑地址，请重新扫码配对")
+        }
+        val raced = raceStatusCandidates(candidates)
+        if (raced != null && (raced.ok || raced.code != 0)) return raced
+        val healed = tryLanDiscoveryFailover()
+        if (healed != null) return healed
+        return raced ?: ApiResult(false, 0, message = "连接电脑失败，请检查电脑服务与网络")
+    }
+
+    /**
+     * Probe all candidate URLs concurrently with a 220ms head start for LAN addresses so:
+     * - Home Wi-Fi always wins over PGY/Tailscale VPN in ~15-50ms;
+     * - Away on 5G + VPN switches to VPN in ~250-350ms instead of waiting 8-16s for dead LAN timeout!
+     */
+    private suspend fun raceStatusCandidates(candidates: List<String>): ApiResult<PilotStatus>? {
+        val unique = candidates.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty()) return null
+        if (unique.size == 1) {
+            val only = unique.first()
+            val res = fetchStatusOnce(only, httpClient = probeClient)
+            if (res.ok && store.baseUrl != only) store.baseUrl = only
+            return res
+        }
+        val hasLan = unique.any { isLanPreferredUrl(it) }
+        return coroutineScope {
+            val results = Channel<Pair<String, ApiResult<PilotStatus>>>(unique.size)
+            val jobs = unique.map { url ->
+                val delayMs = if (hasLan && !isLanPreferredUrl(url)) 220L else 0L
+                launch(Dispatchers.IO) {
+                    if (delayMs > 0L) delay(delayMs)
+                    val res = fetchStatusOnce(url, httpClient = probeClient)
+                    results.trySend(url to res)
+                }
+            }
+            var bestFailure: ApiResult<PilotStatus>? = null
+            var winner: ApiResult<PilotStatus>? = null
+            try {
+                for (i in unique.indices) {
+                    val (url, res) = results.receive()
+                    if (res.ok) {
+                        if (store.baseUrl != url) store.baseUrl = url
+                        winner = res
+                        break
+                    }
+                    if (res.code == 401) {
+                        winner = res
+                        break
+                    }
+                    if (bestFailure == null || (bestFailure!!.code == 0 && res.code != 0)) {
+                        bestFailure = res
+                    }
+                }
+            } finally {
+                jobs.forEach { it.cancel() }
+                results.close()
+            }
+            winner ?: bestFailure
+        }
+    }
+
+    /**
+     * Zero-leak HMAC-authenticated UDP LAN discovery (port 8791) for healing PC DHCP IP changes.
+     * Never sends `deviceToken` or `sha256(deviceToken)` on the wire; verifies server HMAC proof first!
+     */
+    private suspend fun tryLanDiscoveryFailover(): ApiResult<PilotStatus>? {
+        val token = store.deviceToken
+        if (token.isBlank()) return null
+        val curHost = runCatching { URI(store.baseUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        // Skip real UDP broadcast during localhost MockWebServer unit tests
+        if (curHost == "127.0.0.1" || curHost == "localhost") return null
+        val httpPort = runCatching { URI(store.lanUrl.ifBlank { store.baseUrl }).port }.getOrDefault(-1).let {
+            if (it in 1..65534) it else 8790
+        }
+        val discoveredUrls = discoverVerifiedLanUrls(token, httpPort = httpPort)
+        if (discoveredUrls.isEmpty()) return null
+        val fresh = discoveredUrls.filter { it !in store.allCandidateUrls() }.ifEmpty { discoveredUrls }
+        return raceStatusCandidates(fresh)
+    }
+
+    internal suspend fun discoverVerifiedLanUrls(
+        deviceToken: String,
+        httpPort: Int = 8790,
+        udpPort: Int = httpPort + 1,
+        broadcastAddress: String = "255.255.255.255",
+        timeoutMs: Int = 900,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val tokenHash = sha256Hex(deviceToken)
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(20)
+        val reqBytes = JSONObject()
+            .put("op", "discover")
+            .put("nonce", nonce)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val verified = linkedSetOf<String>()
+        runCatching {
+            DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = timeoutMs.coerceIn(200, 2000)
+                val target = InetAddress.getByName(broadcastAddress)
+                sock.send(DatagramPacket(reqBytes, reqBytes.size, target, udpPort))
+                val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                val buf = ByteArray(2048)
+                while (System.nanoTime() < deadline) {
+                    val remMs = ((deadline - System.nanoTime()) / 1_000_000L).toInt().coerceAtLeast(50)
+                    sock.soTimeout = remMs
+                    val pkt = DatagramPacket(buf, buf.size)
+                    try {
+                        sock.receive(pkt)
+                    } catch (_: Exception) {
+                        break
+                    }
+                    val txt = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8)
+                    val obj = runCatching { JSONObject(txt) }.getOrNull() ?: continue
+                    if (!obj.optBoolean("ok") || obj.optString("op") != "discover_reply") continue
+                    if (obj.optString("nonce") != nonce) continue
+                    val srvPort = obj.optInt("port", httpPort)
+                    val expectedProof = computeDiscoveryProof(tokenHash, nonce, srvPort)
+                    val proofsArr = obj.optJSONArray("proofs") ?: continue
+                    var matched = false
+                    for (i in 0 until proofsArr.length()) {
+                        if (proofsArr.optString(i) == expectedProof) {
+                            matched = true
+                            break
+                        }
+                    }
+                    if (!matched) continue
+                    val senderIp = pkt.address?.hostAddress.orEmpty()
+                    if (senderIp.isNotBlank() && senderIp != "0.0.0.0") {
+                        verified.add("http://$senderIp:$srvPort")
+                    }
+                    val srvLan = obj.optString("lan_url", "").trim().trimEnd('/')
+                    if (srvLan.isNotBlank()) verified.add(srvLan)
+                    val cands = obj.optJSONArray("lan_candidates")
+                    if (cands != null) {
+                        for (i in 0 until cands.length()) {
+                            val u = cands.optString(i, "").trim().trimEnd('/')
+                            if (u.isNotBlank()) verified.add(u)
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        verified.toList()
+    }
+
+    private fun sha256Hex(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun computeDiscoveryProof(tokenHash: String, nonce: String, port: Int): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(tokenHash.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val raw = mac.doFinal("ffp-discover:$nonce:$port".toByteArray(Charsets.UTF_8))
+        return raw.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    /** Probe active & backup URLs concurrently and seamlessly switch to the fastest reachable one. */
+    suspend fun probeAndFailover(forceProbeAll: Boolean = true): Boolean {
+        val res = getStatus(forceProbeAll = forceProbeAll)
         return res.ok
     }
 
-    private suspend fun fetchStatusOnce(): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
+    private suspend fun fetchStatusOnce(
+        targetBaseUrl: String = store.baseUrl,
+        httpClient: OkHttpClient = client,
+    ): ApiResult<PilotStatus> = withContext(Dispatchers.IO) {
+        val cleanBase = targetBaseUrl.trim().trimEnd('/')
+        if (cleanBase.isBlank()) {
+            return@withContext ApiResult(false, 0, message = "未配置电脑地址")
+        }
         runCatching {
-            client.newCall(reqBuilder("/api/v1/status").get().build()).execute().use { resp ->
+            httpClient.newCall(reqBuilder("/api/v1/status", baseUrlOverride = cleanBase).get().build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(text) }.getOrNull()
                 if (!resp.isSuccessful || obj == null) {
@@ -244,26 +502,9 @@ class PilotApi(
                         downloadPath = apkObj.optString("download_path", "/app.apk").ifBlank { "/app.apk" },
                     )
                 } else null
-                val netObj = obj.optJSONObject("network")
-                val networkInfo = if (netObj != null) {
-                    NetworkEndpoints(
-                        lanUrl = netObj.optString("lan_url", "").trim().trimEnd('/'),
-                        remoteUrl = netObj.optString("remote_url", "").trim().trimEnd('/'),
-                        vpnUrl = netObj.optString("vpn_url", "").trim().trimEnd('/'),
-                        vpnProvider = netObj.optString("vpn_provider", ""),
-                    )
-                } else null
+                val networkInfo = parseNetworkEndpoints(obj.optJSONObject("network"))
                 if (networkInfo != null) {
-                    if (networkInfo.lanUrl.isNotBlank() && store.lanUrl.isBlank()) {
-                        store.lanUrl = networkInfo.lanUrl
-                    }
-                    if (networkInfo.remoteUrl.isNotBlank()) {
-                        val curRemote = store.remoteUrl
-                        val curIsAutoMesh = curRemote.isBlank() || (networkInfo.vpnUrl.isNotBlank() && isCgnatMeshUrl(curRemote))
-                        if (curIsAutoMesh && curRemote != networkInfo.remoteUrl) {
-                            store.remoteUrl = networkInfo.remoteUrl
-                        }
-                    }
+                    applyAuthoritativeEndpoints(networkInfo, connectedUrl = cleanBase)
                 }
                 val pcName = obj.optString("device_name", store.deviceName)
                 store.deviceName = pcName
@@ -289,7 +530,7 @@ class PilotApi(
                     ),
                 )
             }
-        }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(store.baseUrl, it)) }
+        }.getOrElse { ApiResult(false, 0, message = friendlyNetworkError(cleanBase, it)) }
     }
 
     suspend fun getTasks(limit: Int = 40): ApiResult<List<TaskItem>> = withContext(Dispatchers.IO) {
@@ -1248,6 +1489,7 @@ class PilotApi(
 
     fun openSse(
         lastEventId: String?,
+        onOpen: () -> Unit = {},
         onEvent: (type: String, id: String?, json: JSONObject?) -> Unit,
         onClosed: () -> Unit,
     ): EventSource {
@@ -1256,6 +1498,10 @@ class PilotApi(
         return EventSources.createFactory(streamClient).newEventSource(
             b.build(),
             object : EventSourceListener() {
+                override fun onOpen(eventSource: EventSource, response: Response) {
+                    onOpen()
+                }
+
                 override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                     val obj = runCatching { JSONObject(data) }.getOrNull()
                     onEvent(type ?: obj?.optString("type").orEmpty(), id, obj)

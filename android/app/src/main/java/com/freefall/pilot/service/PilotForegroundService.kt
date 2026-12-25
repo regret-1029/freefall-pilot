@@ -23,8 +23,15 @@ object PilotEventRelay {
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    private val _reconnectRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val reconnectRequests: SharedFlow<Unit> = _reconnectRequests.asSharedFlow()
+
     fun emit(type: String) {
         _events.tryEmit(type)
+    }
+
+    fun requestSseReconnect() {
+        _reconnectRequests.tryEmit(Unit)
     }
 }
 
@@ -45,6 +52,14 @@ class PilotForegroundService : Service() {
         store = PilotStore(this)
         api = PilotApi(store)
         ensureChannels()
+        scope.launch {
+            PilotEventRelay.reconnectRequests.collect {
+                if (store.isPaired) {
+                    reconnectJob?.cancel()
+                    connectSse()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,6 +94,15 @@ class PilotForegroundService : Service() {
         if (!store.isPaired) return
         sse = api.openSse(
             lastEventId = lastEventId,
+            onOpen = {
+                updateLive(
+                    title = "已连接 · ${store.deviceName}",
+                    text = "正在监听 PC 智能体状态与审批通知",
+                    progress = -1,
+                    accentColor = COLOR_EMERALD,
+                )
+                PilotEventRelay.emit("sse.connected")
+            },
             onEvent = { type, id, obj ->
                 if (!id.isNullOrBlank()) lastEventId = id
                 PilotEventRelay.emit(type)
@@ -212,10 +236,10 @@ class PilotForegroundService : Service() {
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            delay(4000)
+            delay(2500)
             if (store.isPaired) {
-                // Probe & auto-failover between LAN and Remote HTTPS before reopening SSE
-                runCatching { api.probeAndFailover() }
+                // Probe & auto-failover between LAN, PGY/Tailscale VPN, and Remote HTTPS before reopening SSE
+                runCatching { api.probeAndFailover(forceProbeAll = true) }
                 connectSse()
             }
         }

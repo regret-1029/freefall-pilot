@@ -68,6 +68,8 @@ def create_app(
     async def lifespan(app: FastAPI):
         await state.brain.start()
         await state.start_status_cache()
+        if cfg.host == "0.0.0.0":
+            state.discovery.start()
         prewarm_task = None
         cloud_update_task = None
         if spawn_brain:
@@ -96,6 +98,7 @@ def create_app(
             if cloud_update_task is not None and not cloud_update_task.done():
                 cloud_update_task.cancel()
             await state.agents.shutdown()
+            state.discovery.stop()
             state.island.stop_overlay()
             await state.stop_status_cache()
             state.tunnel.stop()

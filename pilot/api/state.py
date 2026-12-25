@@ -19,6 +19,7 @@ from ..agents import AgentRouter
 from ..asr import OfflineSenseVoiceWorker
 from ..brain_client import BrainSupervisor, EventBus
 from ..config import PilotConfig, save_config
+from ..discovery import LanDiscoveryResponder
 from ..island import DesktopIslandController
 from ..launcher_bridge import LauncherBridge
 from ..ledger import Ledger
@@ -189,6 +190,13 @@ class PilotAppState:
         self.bus.add_listener(self.island.on_event)
         self.power = PowerKeepAwake(cfg.keep_awake_on_active, cfg.keep_awake_idle_release_s)
         self.tunnel = TunnelManager(cfg)
+        self.discovery = LanDiscoveryResponder(
+            http_port=cfg.port,
+            device_name=cfg.device_name,
+            token_hashes_provider=self.ledger.list_active_token_hashes,
+            endpoints_provider=self.tunnel.client_endpoints,
+            bind_host=cfg.host,
+        )
         self.updater = CloudUpdater(cfg, cfg.resolved_data_dir())
         self.launcher = LauncherBridge(cfg)
         self.asr = OfflineSenseVoiceWorker(Path(cfg.launcher_dir))

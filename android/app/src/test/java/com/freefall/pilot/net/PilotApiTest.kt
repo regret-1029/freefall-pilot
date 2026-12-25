@@ -34,6 +34,7 @@ private class FakePilotStore : PilotCredentialsStore {
         set(value) {
             field = value.trim().trimEnd('/')
         }
+    override var extraCandidateUrls: List<String> = emptyList()
     override var deviceToken: String = ""
     override var stopToken: String = ""
     override var deviceName: String = "Windows-PC"
@@ -644,5 +645,160 @@ class PilotApiTest {
         val loopRes = api.pair("http://127.0.0.1:8790", "inv-loop")
         assertFalse(loopRes.ok)
         assertTrue(loopRes.message.contains("127.0.0.1") && loopRes.message.contains("电脑浏览器"))
+    }
+
+    @Test
+    fun pairAndStatus_pgy172VpnDoesNotPoisonLanUrlAndRefreshesDhcpIp() = runTest {
+        // Simulates pairing over PGY VPN (172.16.x.x) where PC advertises BOTH real LAN and PGY VPN
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "token": "pgy-tok-001",
+                  "stop_token": "stop-001",
+                  "device_name": "HOME-PC",
+                  "network": {
+                    "lan_url": "http://192.168.10.22:8790",
+                    "vpn_url": "http://172.16.10.20:8790",
+                    "remote_url": "http://172.16.10.20:8790",
+                    "vpn_provider": "pgy",
+                    "lan_candidates": ["http://192.168.10.22:8790", "http://192.168.10.23:8790"],
+                    "vpn_candidates": ["http://172.16.10.20:8790"]
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        val url = server.url("").toString().trimEnd('/')
+        val pairRes = api.pair(url, "inv-pgy")
+        assertTrue(pairRes.ok)
+        assertEquals("http://192.168.10.22:8790", store.lanUrl)
+        assertEquals("http://172.16.10.20:8790", store.remoteUrl)
+        assertTrue(store.extraCandidateUrls.contains("http://192.168.10.23:8790"))
+
+        // Later, PC DHCP changes LAN IP to 192.168.10.55 -> status sync refreshes lanUrl automatically
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "ok": true,
+                  "device_name": "HOME-PC",
+                  "pin_configured": false,
+                  "public_tunnel_mode": false,
+                  "high_risk_blocked": false,
+                  "brain": {"connected": false, "mode": "dry-run", "drive_consent": false, "provider": "", "label": "", "frame_seq": 0},
+                  "agents": [],
+                  "wake_apps": [],
+                  "pending_confirms": [],
+                  "network": {
+                    "lan_url": "http://192.168.10.55:8790",
+                    "vpn_url": "http://172.16.10.21:8790",
+                    "remote_url": "http://172.16.10.21:8790",
+                    "vpn_provider": "pgy"
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        store.baseUrl = url
+        val st = api.getStatus()
+        assertTrue(st.ok)
+        assertEquals("http://192.168.10.55:8790", store.lanUrl)
+        assertEquals("http://172.16.10.21:8790", store.remoteUrl)
+    }
+
+    @Test
+    fun getStatus_forceProbeAllPrefersLiveLanOverLiveVpnAndExplainsPgyTimeout() = runTest {
+        val vpnServer = MockWebServer()
+        vpnServer.start()
+        try {
+            val lanUrl = server.url("").toString().trimEnd('/')
+            val vpnUrl = vpnServer.url("").toString().trimEnd('/')
+            store.lanUrl = lanUrl
+            store.remoteUrl = vpnUrl
+            store.baseUrl = vpnUrl // Currently stuck on VPN while back home on Wi-Fi!
+
+            val okBody = """
+                {
+                  "ok": true,
+                  "device_name": "HOME-PC",
+                  "pin_configured": false,
+                  "public_tunnel_mode": false,
+                  "high_risk_blocked": false,
+                  "brain": {"connected": true, "mode": "dry-run", "drive_consent": false, "provider": "", "label": "", "frame_seq": 1},
+                  "agents": [],
+                  "wake_apps": [],
+                  "pending_confirms": []
+                }
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okBody))
+            vpnServer.enqueue(MockResponse().setResponseCode(200).setBody(okBody))
+
+            val res = api.getStatus(forceProbeAll = true)
+            assertTrue(res.ok)
+            assertEquals("Home Wi-Fi LAN should beat VPN head-start", lanUrl, store.baseUrl)
+
+            // Verify PGY 172.16.x.x timeout produces actionable VPN hint
+            val pgyErr = api.friendlyNetworkError("http://172.16.10.20:8790", java.net.SocketTimeoutException("failed to connect to /172.16.10.20 (port 8790)"))
+            assertTrue("Expected PGY/VPN hint, got: $pgyErr", pgyErr.contains("蒲公英") || pgyErr.contains("组网"))
+        } finally {
+            vpnServer.shutdown()
+        }
+    }
+
+    @Test
+    fun discoverVerifiedLanUrls_verifiesHmacProofAndRejectsSpoofedReplies() = runTest {
+        val token = "my-secret-android-token-999"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+        val tokenHash = digest.joinToString("") { "%02x".format(it) }
+
+        val sock = java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1"))
+        val udpPort = sock.localPort
+        val responderThread = Thread {
+            try {
+                sock.soTimeout = 2000
+                val buf = ByteArray(1024)
+                val pkt = java.net.DatagramPacket(buf, buf.size)
+                sock.receive(pkt)
+                val req = JSONObject(String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8))
+                val nonce = req.getString("nonce")
+                // First send a spoofed reply with wrong proof (must be ignored)
+                val spoof = JSONObject()
+                    .put("ok", true)
+                    .put("op", "discover_reply")
+                    .put("nonce", nonce)
+                    .put("port", 8790)
+                    .put("lan_url", "http://192.168.99.99:8790")
+                    .put("proofs", org.json.JSONArray().put("00000000000000000000000000000000"))
+                    .toString().toByteArray(Charsets.UTF_8)
+                sock.send(java.net.DatagramPacket(spoof, spoof.size, pkt.address, pkt.port))
+                // Then send the genuine HMAC-signed reply
+                val realProof = api.computeDiscoveryProof(tokenHash, nonce, 8790)
+                val legit = JSONObject()
+                    .put("ok", true)
+                    .put("op", "discover_reply")
+                    .put("nonce", nonce)
+                    .put("port", 8790)
+                    .put("lan_url", "http://192.168.10.88:8790")
+                    .put("proofs", org.json.JSONArray().put(realProof))
+                    .toString().toByteArray(Charsets.UTF_8)
+                sock.send(java.net.DatagramPacket(legit, legit.size, pkt.address, pkt.port))
+            } catch (_: Exception) {
+            } finally {
+                sock.close()
+            }
+        }
+        responderThread.start()
+        val found = api.discoverVerifiedLanUrls(
+            deviceToken = token,
+            httpPort = 8790,
+            udpPort = udpPort,
+            broadcastAddress = "127.0.0.1",
+            timeoutMs = 1500,
+        )
+        responderThread.join(2000)
+        assertTrue("Expected verified LAN URL, got $found", found.contains("http://192.168.10.88:8790"))
+        assertFalse("Spoofed URL must be rejected", found.contains("http://192.168.99.99:8790"))
     }
 }

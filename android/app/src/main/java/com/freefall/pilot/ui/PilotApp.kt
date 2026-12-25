@@ -245,8 +245,14 @@ private fun Cockpit(vm: PilotViewModel, state: PilotUiState) {
                     expanded = true
                 })
             }
-            RemoteDisplay(vm, state, touchEnabled = !stop && state.touchControlEnabled,
-                modifier = Modifier.fillMaxWidth().weight(1f), onWindows = { open(Sheet.Windows) })
+            RemoteDisplay(
+                vm,
+                state,
+                touchEnabled = !stop && state.touchControlEnabled,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                onWindows = { open(Sheet.Windows) },
+                onSettings = { open(Sheet.Settings) },
+            )
         }
     }
     val controls: @Composable (Modifier) -> Unit = { modifier ->
@@ -485,21 +491,34 @@ private fun DeviceBar(vm: PilotViewModel, state: PilotUiState, onWindows: () -> 
             Icon(Icons.Rounded.ExpandMore, null, Modifier.size(17.dp))
         }
         val live = !paused && !state.streamInterrupted && state.screenBitmap != null
+        val offline = !live && !paused && state.connectionError != null && !state.reconnecting
         Row(Modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).clickable(
-            role = Role.Button, onClickLabel = "刷新画面") { vm.refreshSnapshot(); vm.refreshAll() }
+            role = Role.Button, onClickLabel = "刷新并切换链路") { vm.reconnectNow() }
             .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(7.dp).background(if (live) cs.tertiary else cs.outline, CircleShape))
+            Box(Modifier.size(7.dp).background(
+                when {
+                    live -> cs.tertiary
+                    offline -> cs.error
+                    else -> cs.outline
+                },
+                CircleShape,
+            ))
             Spacer(Modifier.width(6.dp))
             Text(
                 when {
                     paused -> "暂停"
                     live && state.usingRemoteLink -> "远程"
                     live -> "实时"
-                    state.streamInterrupted -> "重连中"
+                    state.reconnecting || state.streamInterrupted -> "重连中"
+                    offline -> "未连接"
                     else -> "等待"
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (live && state.usingRemoteLink) cs.secondary else cs.onSurfaceVariant,
+                color = when {
+                    live && state.usingRemoteLink -> cs.secondary
+                    offline -> cs.error
+                    else -> cs.onSurfaceVariant
+                },
             )
         }
         Surface(
