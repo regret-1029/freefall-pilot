@@ -30,7 +30,7 @@ def test_d1_d2_version_unity_and_no_personal_paths() -> None:
     repo = Path(__file__).resolve().parent.parent
     pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
     m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
-    assert m_py and m_py.group(1) == __version__ == "0.7.2"
+    assert m_py and m_py.group(1) == __version__ == "0.8.0"
     assert 'pilot = ["web/*"]' in pyproject
 
     gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")

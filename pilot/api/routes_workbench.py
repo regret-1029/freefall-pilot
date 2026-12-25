@@ -24,6 +24,8 @@ from .schemas import (
     WorkbenchCompareRequest,
     WorkbenchHandoffRequest,
     WorkbenchSendRequest,
+    WorkbenchVoiceConfigRequest,
+    WorkbenchVoiceSpeakRequest,
     WorkbenchVoiceStopRequest,
     WorktreeMergeRequest,
 )
@@ -59,10 +61,7 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
             "git": git_info,
             "tasks": tasks,
             "pending_confirms": state.ledger.list_pending_confirms(),
-            "voice": {
-                **state.mic.status(),
-                "asr": state.asr_capabilities_snapshot(),
-            },
+            "voice": state.voice_hub.status(),
         }
 
     @app.post("/api/v1/workbench/send")
@@ -267,115 +266,70 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
     async def workbench_voice_status(request: Request) -> dict[str, Any]:
         if not _is_loopback_request(request):
             raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
-        return {
-            "ok": True,
-            **state.mic.status(),
-            "asr": state.asr_capabilities_snapshot(),
-        }
+        return {"ok": True, **state.voice_hub.status()}
 
     @app.post("/api/v1/workbench/voice/start")
     async def workbench_voice_start(request: Request) -> dict[str, Any]:
         if not _is_loopback_request(request):
             raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
         try:
-            state.stop_gate.snapshot()
+            st = await state.voice_hub.start_manual_voice(source="desktop")
+            return {"ok": True, **st}
         except ControlLockedError as exc:
             raise HTTPException(status_code=423, detail=str(exc)) from exc
-        asr_snap = state.asr_capabilities_snapshot()
-        if not asr_snap.get("pc_asr_ready"):
-            raise HTTPException(status_code=503, detail="本机未就绪离线语音识别模型（SenseVoice）")
-        try:
-            st = await asyncio.to_thread(state.mic.start)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        state.bus.publish("voice.state", state="listening", actor="local-pc")
-        return {"ok": True, **st}
 
     @app.post("/api/v1/workbench/voice/stop")
     async def workbench_voice_stop(request: Request, req: WorkbenchVoiceStopRequest | None = None) -> dict[str, Any]:
         if not _is_loopback_request(request):
             raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
         opts = req or WorkbenchVoiceStopRequest()
-        if opts.cancel:
-            await asyncio.to_thread(state.mic.cancel)
-            state.bus.publish("voice.state", state="idle", actor="local-pc")
-            return {"ok": True, "cancelled": True, "text": ""}
-
-        t0 = time.perf_counter()
-        wav_bytes, duration_s = await asyncio.to_thread(state.mic.stop)
-        if not wav_bytes or duration_s < 0.15:
-            state.bus.publish("voice.state", state="idle", actor="local-pc")
-            return {"ok": False, "text": "", "duration_s": duration_s, "message": "说话时间太短，请多说一会再松手"}
-
-        state.bus.publish("voice.state", state="transcribing", actor="local-pc")
-        try:
-            res = await state.launcher.transcribe_wav(wav_bytes)
-            if not res.get("ok") and state.asr.available():
-                msg = str(res.get("message") or "")
-                if "不可达" in msg or "尚未升级" in msg or not res.get("text"):
-                    res = await state.asr.transcribe_wav(wav_bytes)
-            elif not res.get("ok") and not state.asr.available():
-                res = {"ok": False, "text": "", "message": "本机未找到离线语音识别模型"}
-        finally:
-            state.bus.publish("voice.state", state="idle", actor="local-pc")
-
-        transcript = str(res.get("text") or "").strip()
-        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
-        state.telemetry.record_ms("voice_asr_ms", float(elapsed_ms), error=not bool(res.get("ok")))
-        state.ledger.audit(
-            actor="local-pc",
-            action="pc_voice_transcribe",
-            target=f"{len(wav_bytes)}B/{duration_s}s/{elapsed_ms}ms",
-            outcome="ok" if res.get("ok") else "failed",
-            source_ip="127.0.0.1",
-            detail={"text": transcript[:120]},
+        return await state.voice_hub.stop_manual_voice(
+            cancel=opts.cancel,
+            resolve_intent=opts.resolve_intent,
+            auto_execute=opts.auto_execute,
+            smart_route=opts.smart_route,
+            current_agent=opts.current_agent,
+            source="desktop",
         )
-        if not res.get("ok") or not transcript:
-            return {
-                "ok": False,
-                "text": "",
-                "duration_s": duration_s,
-                "elapsed_ms": elapsed_ms,
-                "message": str(res.get("message") or "未听清，请靠近电脑麦克风再试一次"),
-            }
 
-        intent: dict[str, Any] = {"kind": "normal", "payload": transcript}
-        pc_cmd_result: dict[str, Any] | None = None
-        if opts.resolve_intent:
-            if not state._cached_wake_apps:
-                await state.refresh_caches_once()
-            tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
-            roles = state.orca.role_map(tools)
-            intent = resolve_voice_intent(transcript, tools, roles)
-            if intent.get("kind") == "pc_command":
-                cmd_text = str(intent.get("payload") or "").strip()
-                if cmd_text:
-                    risk = classify_command(cmd_text)
-                    if risk.level == "low":
-                        try:
-                            gen = state.stop_gate.snapshot()
-                            builtin = await asyncio.to_thread(
-                                execute_builtin_voice_command,
-                                cmd_text,
-                                injector=state.executor.injector,
-                                stop_gate=state.stop_gate,
-                                generation=gen,
-                                launcher_dir=Path(state.cfg.launcher_dir),
-                                allow_high_risk=False,
-                            )
-                            if builtin is not None:
-                                pc_cmd_result = builtin
-                        except ControlLockedError as exc:
-                            pc_cmd_result = {"ok": False, "message": str(exc)}
+    @app.post("/api/v1/workbench/voice/toggle")
+    async def workbench_voice_toggle(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机麦克风录音仅限电脑端本地访问")
+        try:
+            return await state.voice_hub.toggle_manual_voice(source="island")
+        except ControlLockedError as exc:
+            raise HTTPException(status_code=423, detail=str(exc)) from exc
 
-        return {
-            "ok": True,
-            "text": transcript,
-            "duration_s": duration_s,
-            "elapsed_ms": elapsed_ms,
-            "intent": intent,
-            "pc_command_result": pc_cmd_result,
-        }
+    @app.post("/api/v1/workbench/voice/config")
+    async def workbench_voice_config(req: WorkbenchVoiceConfigRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机语音设置仅限电脑端本地修改")
+        try:
+            st = state.voice_hub.configure(
+                tts_enabled=req.tts_enabled,
+                smart_route=req.smart_route,
+                wake_enabled=req.wake_enabled,
+                global_hotkey_enabled=req.global_hotkey_enabled,
+                followup_seconds=req.followup_seconds,
+            )
+            return {"ok": True, **st}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/workbench/voice/speak")
+    async def workbench_voice_speak(req: WorkbenchVoiceSpeakRequest, request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="本机语音播报仅限电脑端本地访问")
+        if req.stop:
+            state.voice_hub.tts.stop()
+            return {"ok": True, "speaking": False}
+        if not req.text.strip():
+            raise HTTPException(status_code=400, detail="播报文本不能为空")
+        ok = state.voice_hub.tts.speak(req.text)
+        return {"ok": ok, "speaking": state.voice_hub.tts.is_speaking}
 
     @app.get("/api/v1/workbench/events")
     async def workbench_events(request: Request) -> StreamingResponse:

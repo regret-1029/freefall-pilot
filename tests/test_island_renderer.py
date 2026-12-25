@@ -54,7 +54,7 @@ def test_island_renderer_compact_split_and_expanded_interactive_cards() -> None:
 
     # 3. Expanded interactive Live Activity cards return real clickable ButtonHitRects
     for phase, title, sub, expected_actions in (
-        ("idle", "掌舵", "", {"select_agent:codex", "select_agent:gemini", "open_desktop", "preview", "estop"}),
+        ("idle", "掌舵", "", {"select_agent:codex", "select_agent:gemini", "toggle_voice", "open_desktop", "estop"}),
         ("running", "Codex · 执行中 #18", "本次使用 gpt-5.4", {"open_desktop", "estop"}),
         ("confirm", "需要手机确认", "高风险操作待批准", {"approve_confirm", "reject_confirm", "open_desktop"}),
         ("estop", "急停锁定", "已阻止本机输入", {"resume", "open_desktop"}),

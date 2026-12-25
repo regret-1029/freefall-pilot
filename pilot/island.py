@@ -776,18 +776,44 @@ class DesktopIslandController:
                 vs = str(payload.get("state") or "")
                 if vs == "listening":
                     self._phase = "listening"
-                    self._title = "正在听写…"
-                    self._subtitle = self._tool_name or "语音接收中"
-                    self._expires_at = now + 20.0
+                    self._title = "正在听你说话…"
+                    self._subtitle = "说完按 Alt+Space 或点下方发送"
+                    self._expires_at = now + 60.0
                 elif vs == "transcribing":
                     self._phase = "listening"
-                    self._title = "正在识别语音…"
-                    self._subtitle = self._tool_name
-                    self._expires_at = now + 10.0
+                    self._title = "正在离线识别…"
+                    self._subtitle = "本机 SenseVoice 转写中"
+                    self._expires_at = now + 15.0
+                elif vs == "speaking":
+                    self._phase = "speaking"
+                    self._title = "正在语音播报"
+                    self._subtitle = "开口说话或点闭嘴可随时打断"
+                    self._expires_at = now + 45.0
+                elif vs == "wake_followup":
+                    self._phase = "listening"
+                    self._title = "连续对话中 · 请讲"
+                    self._subtitle = "无需叫「掌舵」，直接继续说"
+                    self._expires_at = now + 13.0
+                elif vs == "wake_armed":
+                    if self._phase not in ("estop", "confirm"):
+                        self._phase = "ready"
+                        self._title = "免按键唤醒已开启"
+                        self._subtitle = "随时说「掌舵…」即可直接对话"
+                        self._expires_at = now + 3.8
                 else:
-                    if self._phase == "listening":
+                    if self._phase in ("listening", "speaking"):
                         self._phase = "idle"
+                        self._title = "掌舵"
+                        self._subtitle = ""
                         self._expires_at = 0.0
+            elif event_type == "voice.result":
+                reason = sanitize_short_label(str(payload.get("reason") or payload.get("exec_message") or ""), 28)
+                tname = sanitize_short_label(str(payload.get("target_name") or ""), 16)
+                if reason and self._phase not in ("estop", "confirm", "speaking"):
+                    self._phase = "done" if payload.get("ok") else "failed"
+                    self._title = reason
+                    self._subtitle = f"已路由 · {tname}" if tname else "语音调度已完成"
+                    self._expires_at = now + 3.6
             elif event_type == "session.agent_selected":
                 sn = sanitize_short_label(str(payload.get("short_name") or payload.get("selected_agent") or ""))
                 mb = sanitize_short_label(str(payload.get("model_label") or ""), 32)
@@ -925,7 +951,7 @@ class DesktopIslandController:
             for btn in last_buttons_ref["btns"]:
                 if btn.contains(lx, ly):
                     _dispatch_action(btn.action)
-                    if btn.action in ("open_desktop", "preview", "resume", "approve_confirm", "reject_confirm"):
+                    if btn.action in ("open_desktop", "preview", "resume", "approve_confirm", "reject_confirm", "stop_voice", "cancel_voice", "stop_tts"):
                         expand_click_lock["until"] = 0.0
                         expand_click_lock["force_collapse_until"] = now + 1.2
                     return
@@ -1084,6 +1110,8 @@ class DesktopIslandController:
                     streaming_active=streaming,
                     quick_agents=quick_agents,
                     hovered_action=wnd.hovered_action,
+                    wake_active=bool(ctx.get("wake_active")),
+                    global_hotkey=str(ctx.get("global_hotkey") or "Alt+Space"),
                 )
                 last_buttons_ref["btns"] = res.buttons
 
@@ -1113,7 +1141,8 @@ class DesktopIslandController:
                 )
 
                 animating = (
-                    draw_phase in ("listening", "running", "confirm", "estop", "switching")
+                    draw_phase in ("listening", "speaking", "running", "confirm", "estop", "switching")
+                    or bool(ctx.get("wake_active"))
                     or wnd.hovered
                     or abs(w_spring.velocity) > 0.4
                     or abs(h_spring.velocity) > 0.4

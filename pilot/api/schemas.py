@@ -175,3 +175,19 @@ class WorktreeMergeRequest(BaseModel):
 class WorkbenchVoiceStopRequest(BaseModel):
     cancel: bool = False
     resolve_intent: bool = True
+    auto_execute: bool = False
+    smart_route: bool | None = None
+    current_agent: str = ""
+
+
+class WorkbenchVoiceConfigRequest(BaseModel):
+    tts_enabled: bool | None = None
+    smart_route: bool | None = None
+    wake_enabled: bool | None = None
+    global_hotkey_enabled: bool | None = None
+    followup_seconds: float | None = None
+
+
+class WorkbenchVoiceSpeakRequest(BaseModel):
+    text: str = ""
+    stop: bool = False

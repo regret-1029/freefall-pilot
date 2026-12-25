@@ -32,6 +32,7 @@ from ..stop_gate import StopGate
 from ..telemetry import PilotTelemetry
 from ..tunnel import TunnelManager
 from ..updater import CloudUpdater
+from ..voice_hub import DesktopVoiceHub
 from ..wake import WakeManager
 from ..win_input import CommandExecutor
 
@@ -235,6 +236,7 @@ class PilotAppState:
             stop_gate=self.stop_gate,
             orca=self.orca,
         )
+        self.voice_hub = DesktopVoiceHub(self)
         self._cached_launcher: dict[str, Any] = {"online": False, "url": cfg.launcher_url}
         self._cached_wake_apps: list[dict[str, Any]] = []
         self._cached_tunnel: dict[str, Any] = {}
@@ -386,6 +388,8 @@ class PilotAppState:
             "streaming_active": bool(self.brain.active_mjpeg_viewers > 0),
             "pending_confirms": len(pending),
             "quick_agents": quick,
+            "wake_active": bool(self.voice_hub.wake.is_running),
+            "global_hotkey": self.voice_hub.hotkey.active_hotkey or "Alt+Space",
         }
 
     def handle_island_action(self, action: str) -> None:
@@ -398,13 +402,23 @@ class PilotAppState:
         def _post(path: str, payload: dict[str, Any] | None = None) -> None:
             raw = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
             req = _ur.Request(f"{base}{path}", data=raw, headers={"Content-Type": "application/json"}, method="POST")
-            with _ur.urlopen(req, timeout=4.0) as _resp:
+            with _ur.urlopen(req, timeout=15.0) as _resp:
                 _resp.read()
 
         try:
             if act == "open_desktop":
                 if not self.request_show_desktop():
                     _post("/api/v1/desktop/show")
+            elif act == "toggle_voice":
+                _post("/api/v1/workbench/voice/toggle")
+            elif act == "stop_voice":
+                _post("/api/v1/workbench/voice/stop", {"cancel": False, "resolve_intent": True, "auto_execute": True})
+            elif act == "cancel_voice":
+                _post("/api/v1/workbench/voice/stop", {"cancel": True})
+            elif act == "stop_tts":
+                _post("/api/v1/workbench/voice/speak", {"stop": True})
+            elif act == "toggle_wake":
+                _post("/api/v1/workbench/voice/config", {"wake_enabled": not bool(self.cfg.voice_wake_enabled)})
             elif act == "estop":
                 _post("/api/v1/local-stop")
             elif act == "resume":

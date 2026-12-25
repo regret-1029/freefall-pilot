@@ -1,3 +1,3 @@
 """freefall-pilot: Mobile mission-control cockpit for the Freefall desktop agent on Windows."""
 
-__version__ = "0.7.2"
+__version__ = "0.8.0"

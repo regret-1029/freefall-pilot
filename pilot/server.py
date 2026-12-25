@@ -76,6 +76,7 @@ def create_app(
         if spawn_brain:
             import asyncio as _aio
 
+            state.voice_hub.bind_loop(_aio.get_running_loop())
             if state.asr.available():
                 prewarm_task = _aio.create_task(state.asr.prewarm(), name="asr-prewarm")
             if state.cfg.auto_check_updates:
@@ -102,6 +103,7 @@ def create_app(
             state.discovery.stop()
             state.island.stop_overlay()
             await state.stop_status_cache()
+            state.voice_hub.shutdown()
             state.mic.cancel()
             state.tunnel.stop()
             await state.asr.close()

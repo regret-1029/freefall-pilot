@@ -139,6 +139,13 @@ class PilotConfig(BaseModel):
     island_hide_when_captured: bool = True
     island_always_show_idle: bool = True
 
+    # Desktop Voice Cockpit (local PC mic, smart routing, offline TTS & opt-in wake word)
+    voice_tts_enabled: bool = True
+    voice_smart_route: bool = True
+    voice_wake_enabled: bool = False  # Strictly opt-in; never listens silently by default
+    voice_global_hotkey_enabled: bool = True
+    voice_followup_seconds: float = 12.0
+
     def resolved_data_dir(self) -> Path:
         p = Path(self.data_dir)
         p.mkdir(parents=True, exist_ok=True)

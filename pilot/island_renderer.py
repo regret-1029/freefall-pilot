@@ -40,6 +40,7 @@ TOOL_ACCENTS: dict[str, tuple[int, int, int]] = {
 
 PHASE_ACCENTS: dict[str, tuple[int, int, int]] = {
     "listening": (66, 136, 239),
+    "speaking": (20, 184, 144),
     "switching": (92, 158, 255),
     "running": (20, 184, 144),
     "confirm": (245, 158, 11),
@@ -98,7 +99,7 @@ def resolve_tool_kind(phase: str, tool_name: str = "") -> str:
         return "failed"
     if p == "confirm":
         return "confirm"
-    if p == "listening":
+    if p in ("listening", "speaking"):
         return "mic"
     if p == "done":
         return "check"
@@ -210,6 +211,7 @@ class IslandRenderer:
             has_mid_row = (phase in ("idle", "ready", "done", "switching") and quick_agents_count > 0) or phase in (
                 "running",
                 "listening",
+                "speaking",
                 "confirm",
                 "estop",
             )
@@ -237,6 +239,7 @@ class IslandRenderer:
         right_extra = round(
             {
                 "listening": 60,
+                "speaking": 60,
                 "confirm": 64,
                 "running": 54,
                 "estop": 34,
@@ -512,6 +515,8 @@ class IslandRenderer:
         streaming_active: bool = False,
         quick_agents: list[tuple[str, str, bool]] | None = None,  # [(id, short_name, is_selected)]
         hovered_action: str | None = None,
+        wake_active: bool = False,
+        global_hotkey: str = "Alt+Space",
     ) -> RenderResult:
         """Render one complete Apple Dynamic Island RGBA frame + interactive hit rects."""
         s = max(0.85, min(2.5, float(scale)))
@@ -558,7 +563,7 @@ class IslandRenderer:
                 d.ellipse((bcx - r_core, bcy - r_core, bcx + r_core, bcy + r_core), fill=(111, 222, 192, 255))
 
         # Breathing rim highlight on active urgent states
-        if phase in ("confirm", "estop", "listening"):
+        if phase in ("confirm", "estop", "listening", "speaking"):
             pulse = 0.5 + 0.5 * math.sin(t * (6.2 if phase == "estop" else 4.2))
             d.rounded_rectangle(
                 (pad, pad, pad + bw - 1, pad + bh - 1),
@@ -600,9 +605,15 @@ class IslandRenderer:
             elif phase == "confirm" and confirm_countdown_s > 0:
                 right_tag = f"{confirm_countdown_s}s"
                 right_col = (245, 158, 11)
+            elif phase == "speaking":
+                right_tag = "播报中"
+                right_col = (20, 184, 144)
             elif streaming_active:
                 right_tag = "看屏中"
                 right_col = (52, 211, 153)
+            elif wake_active and phase == "idle":
+                right_tag = "唤醒待命"
+                right_col = (66, 136, 239)
             elif phase == "idle":
                 right_tag = "在线"
                 right_col = (52, 211, 153)
@@ -623,7 +634,7 @@ class IslandRenderer:
             max_tw = max(40, rx - right_w - tx)
             hdr_title = title if phase != "idle" else f"掌舵 · {device_name}"
             hdr_sub = subtitle if subtitle else (
-                f"{available_ai_count} 个本机 AI 就绪 · 悬停切换或一键控屏" if phase == "idle" else "手机端实时同步中"
+                f"{available_ai_count} AI 就绪 · 按 {global_hotkey} 或点下方直接说话" if phase == "idle" else "手机与电脑实时同步"
             )
             t1 = self._fit_text(d, hdr_title, f_hdr, max_tw)
             t2 = self._fit_text(d, hdr_sub, f_sub, max_tw)
@@ -635,7 +646,7 @@ class IslandRenderer:
 
             # 2. Middle interactive/animated band
             mid_y = top_y + badge_r * 2 + round(11 * s)
-            if phase == "listening":
+            if phase in ("listening", "speaking"):
                 bar_w = max(3, round(3.4 * s))
                 gap = max(3, round(5.0 * s))
                 bars = 17
@@ -698,16 +709,28 @@ class IslandRenderer:
                     ("resume", "恢复控制", (16, 185, 129), (255, 255, 255), 1.2),
                     ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.0),
                 ]
-            elif phase in ("running", "listening"):
+            elif phase == "listening":
+                specs = [
+                    ("stop_voice", "说完发送", (16, 185, 129), (255, 255, 255), 1.25),
+                    ("cancel_voice", "取消", (58, 68, 86), (226, 232, 240), 0.78),
+                    ("estop", "■ 急停", (220, 48, 59), (255, 255, 255), 0.85),
+                ]
+            elif phase == "speaking":
+                specs = [
+                    ("toggle_voice", "打断说话", (36, 118, 236), (255, 255, 255), 1.15),
+                    ("stop_tts", "停止播报", (58, 68, 86), (241, 245, 249), 1.0),
+                    ("open_desktop", "控制台", (44, 54, 72), (226, 232, 240), 0.85),
+                ]
+            elif phase == "running":
                 specs = [
                     ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.15),
                     ("estop", "■ 立即急停", (220, 48, 59), (255, 255, 255), 1.0),
                 ]
             else:
                 specs = [
-                    ("open_desktop", "打开控制台", (58, 68, 86), (241, 245, 249), 1.15),
-                    ("preview", "演示动效", (42, 62, 96), (186, 218, 255), 0.95),
-                    ("estop", "■ 急停", (188, 48, 59), (255, 232, 234), 0.85),
+                    ("toggle_voice", "直接说话", (36, 118, 236), (255, 255, 255), 1.15),
+                    ("open_desktop", "控制台", (58, 68, 86), (241, 245, 249), 0.95),
+                    ("estop", "■ 急停", (188, 48, 59), (255, 232, 234), 0.82),
                 ]
 
             total_w_btns = rx - lx - gap_b * (len(specs) - 1)
@@ -752,7 +775,7 @@ class IslandRenderer:
                 dr = max(3, round(3.4 * s))
                 dx = pad + bw - round(15 * s)
                 dy = pad + bh // 2
-                dot_rgb = (111, 222, 192) if streaming_active else (52, 211, 153)
+                dot_rgb = (92, 178, 255) if wake_active else ((111, 222, 192) if streaming_active else (52, 211, 153))
                 d.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=(dot_rgb[0], dot_rgb[1], dot_rgb[2], int(comp_a * pulse)))
             else:
                 # Active compact pill
@@ -775,7 +798,7 @@ class IslandRenderer:
                     self._draw_emblem(base, cx=badge_cx, cy=badge_cy, radius=badge_r, kind=resolve_tool_kind(phase, tool_name), accent=accent, phase=phase, t=t)
 
                 right_reserved = round(14 * s)
-                if phase == "listening" and bw >= round(150 * s):
+                if phase in ("listening", "speaking") and bw >= round(150 * s):
                     bars = 7
                     bar_w = max(2, round(2.6 * s))
                     gap = max(2, round(3.0 * s))
