@@ -60,7 +60,7 @@ internal fun PairingScreen(vm: PilotViewModel, state: PilotUiState) {
             Text("连接你的电脑", fontSize = if (small) 27.sp else 30.sp, lineHeight = 40.sp,
                 letterSpacing = 1.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
-            Text("在电脑上启动掌舵，打开下方地址\n用手机扫描配对二维码", color = cs.onSurfaceVariant,
+            Text("在电脑浏览器打开下方地址（127.0.0.1 仅限本机电脑打开）\n然后用手机扫描网页上的配对二维码", color = cs.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
             Spacer(Modifier.height(16.dp))
             Surface(color = cs.surfaceVariant, shape = CircleShape) {
@@ -101,7 +101,7 @@ internal fun PairingScreen(vm: PilotViewModel, state: PilotUiState) {
             Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("手动配对", style = MaterialTheme.typography.headlineSmall)
-                Text("填写电脑配对页显示的手机访问地址和一次性配对码。", color = cs.onSurfaceVariant)
+                Text("请填写电脑配对页显示的局域网/组网地址（不要填 127.0.0.1）和一次性配对码。", color = cs.onSurfaceVariant)
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("电脑地址") },
                     placeholder = { Text("http://192.168.1.10:8790") }, shape = RoundedCornerShape(16.dp),
                     singleLine = true, modifier = Modifier.fillMaxWidth(),

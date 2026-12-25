@@ -497,3 +497,70 @@ def test_p1_5_and_p2_1_telemetry_privacy_and_desktop_island(tmp_path: Path) -> N
         follow_lume=True,
     )
     assert mode_s == "standalone_top" and y_s == 14 and x_s == (2560 - 220) // 2
+
+    # Real EventBus event names from router.emergency_stop_all (`stop.result`) & routes_tasks.resume (`control.resumed`)
+    isl.on_event("stop.result", {"stop_status": "partial"})
+    s_part = isl.snapshot()
+    assert s_part["phase"] == "estop" and "核查" in s_part["subtitle"]
+    isl.on_event("control.resumed", {"ok": True})
+    assert isl.snapshot()["phase"] == "idle"
+
+
+def test_v051_audit_task_uses_session_selection_and_zero_ai_409(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST /api/v1/tasks without explicit `agent` MUST follow server-confirmed session_selection (and 409 on zero-AI PC)."""
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+
+    cfg, cfg_path = load_or_create_config(tmp_path / "config.json")
+    cfg.data_dir = str(tmp_path)
+    cfg.agent_workdir = str(tmp_path)
+    cfg.freefall_dir = str(tmp_path / "no-ff")
+    cfg.brain_port = 19968
+    cfg.keep_awake_on_active = False
+
+    app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_real_frame_fn)
+    pilot = app.state.pilot
+    pilot.wake.list_apps = lambda: [  # type: ignore[method-assign]
+        {"app_id": "dsh", "name": "DeepSeek", "short_label": "DeepSeek", "installed": True, "running": True},
+        {"app_id": "doubao", "name": "豆包", "short_label": "豆包", "installed": True, "running": True},
+    ]
+    pilot.wake.relay_instruction = lambda app_id, text, auto_send=True, generation=0: {  # type: ignore[method-assign]
+        "ok": True,
+        "pasted": True,
+        "pasted_and_sent": True,
+        "clipboard_copied": True,
+        "message": f"sent to {app_id}",
+    }
+
+    with TestClient(app) as client:
+        tok = _pair_device(client, "AuditPhone")
+        hdrs = {"X-Pilot-Token": tok}
+
+        # Confirm session selection = doubao -> omitting `agent` in /api/v1/tasks MUST route to doubao (NOT cfg.default_agent codex!)
+        r_sel = client.post("/api/v1/session/select-agent", json={"agent": "doubao"}, headers=hdrs)
+        assert r_sel.status_code == 200
+        r_task = client.post("/api/v1/tasks", json={"text": "帮我改短这段话"}, headers=hdrs)
+        assert r_task.status_code == 200
+        assert r_task.json()["task"]["agent"] == "doubao"
+
+        # When zero AI tools are installed/available, omitting `agent` returns clean HTTP 409 instead of crashing into codex
+        pilot.wake.list_apps = lambda: [  # type: ignore[method-assign]
+            {"app_id": aid, "name": aid, "short_label": aid, "installed": False, "running": False}
+            for aid in ("antigravity", "chatgpt", "dsh", "workbuddy", "doubao")
+        ]
+        with (
+            patch("pilot.agents.discover_codex_bin", return_value=None),
+            patch("pilot.agents.discover_agy_bin", return_value=None),
+        ):
+            tok2 = _pair_device(client, "ZeroAiPhone")
+            client.post("/api/v1/tools/probe", headers={"X-Pilot-Token": tok2})
+            r_zero = client.post("/api/v1/tasks", json={"text": "你好"}, headers={"X-Pilot-Token": tok2})
+            assert r_zero.status_code == 409
+            assert "未接入可用 AI" in r_zero.json()["detail"]
+
+            # Live E-Stop + Resume must drive Desktop Island state directly through EventBus!
+            pilot.configure_island(enabled=True)
+            client.post("/api/v1/stop", headers={"X-Pilot-Token": tok2})
+            assert pilot.island_snapshot()["phase"] == "estop"
+            client.post("/api/v1/resume", headers={"X-Pilot-Token": tok2})
+            assert pilot.island_snapshot()["phase"] == "idle"

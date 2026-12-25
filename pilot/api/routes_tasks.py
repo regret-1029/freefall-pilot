@@ -245,7 +245,20 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
         if not req.text.strip():
             raise HTTPException(status_code=400, detail="任务内容不能为空")
 
-        agent = req.agent or ("" if req.role else ("freefall" if actor == "local-launcher" else state.cfg.default_agent))
+        if req.agent:
+            agent = req.agent
+        elif req.role:
+            agent = ""
+        elif actor == "local-launcher":
+            agent = "freefall"
+        else:
+            tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
+            sel = state.orca.get_selection(actor, tools, default_agent=state.cfg.default_agent)
+            agent = str(sel.get("selected_agent") or "")
+            if not agent:
+                raise HTTPException(status_code=409, detail="当前电脑未接入可用 AI 助手，请先在工具中心配置或切至手动控屏")
+            if not req.requested_model and sel.get("requested_model"):
+                req.requested_model = str(sel["requested_model"])
         attachment_jpeg: bytes | None = None
         if req.attach_screenshot:
             attachment_jpeg = state.peek_staged_frame(req.attachment_frame_token, req.attachment_frame_seq, actor)

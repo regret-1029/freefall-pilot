@@ -3,6 +3,8 @@
   const state = {
     tab: "task", // "task" | "cmd"
     agent: localStorage.getItem("pilot_agent") || "codex",
+    selectionVersion: 0,
+    switchingAgent: false,
     stagedAttachment: null, // B2: explicit per-message previewed frame {token, seq, scope_label, preview_url}
     autoSendRelay: true,
     replyTargetId: null,
@@ -177,14 +179,51 @@
     return list.find((a) => a.id === state.agent) || null;
   }
 
+  function renderAgentSelector() {
+    const selEl = $("agentSelect");
+    const list = state.status?.agents || [];
+    const srvSel = state.status?.session_selection;
+    if (srvSel && srvSel.confirmed && (srvSel.selection_version || 0) > state.selectionVersion && srvSel.selected_agent) {
+      state.agent = srvSel.selected_agent;
+      state.selectionVersion = srvSel.selection_version || 0;
+      localStorage.setItem("pilot_agent", state.agent);
+    } else if (list.length && !list.some((a) => a.id === state.agent) && srvSel?.selected_agent) {
+      state.agent = srvSel.selected_agent;
+    }
+    const statusTag = {
+      ready: "",
+      window_relay_ready: " · 窗口投递",
+      installed_needs_setup: "（待配置工作目录）",
+      installed_launch_only: "（仅打开）",
+      offline: "（离线）",
+      disabled: "（已停用）",
+      not_installed: "（未安装）",
+    };
+    if (list.length) {
+      selEl.innerHTML = list.map((a) => {
+        const tag = statusTag[a.status] ?? (a.available ? "" : "（不可用）");
+        const model = a.available && a.model_label ? ` · ${a.model_label}` : "";
+        return `<option value="${esc(a.id)}" ${!a.available ? "disabled" : ""}>${esc(a.short_name || a.name)}${esc(tag)}${esc(model)}</option>`;
+      }).join("");
+      if (list.some((a) => a.id === state.agent)) {
+        selEl.value = state.agent;
+      }
+    }
+  }
+
   function renderStatus() {
     const s = state.status;
     if (!s) return;
+    renderAgentSelector();
     const b = s.brain || {};
     const ag = currentAgentInfo();
-    $("agentSelect").value = state.agent;
     $("agentDot").className = "dot " + (ag?.available ? "ok" : "warn");
     $("connDot").className = "dot " + (b.connected ? "ok" : "err");
+    const sendBtn = $("sendBtn");
+    if (sendBtn) {
+      const blocked = state.switchingAgent || (state.tab === "task" && !state.replyTargetId && ag && !ag.available);
+      sendBtn.disabled = Boolean(blocked);
+    }
     const suffix = s.high_risk_blocked ? " · 公网受限" : "";
     $("deviceTitle").textContent = `${s.device_name}${suffix}`;
     const modelHint = ag?.model_label ? ` · ${ag.model_label}` : "";
@@ -565,6 +604,7 @@
       "task.stopped", "task.stale", "task.acknowledged", "task.external", "task.say",
       "confirm.required", "confirm.resolved", "stop.result", "control.resumed", "wake.result",
       "window.ready", "viewport.updated",
+      "session.agent_selected", "tools.updated", "roles.updated", "task.model_reported",
       "freefall.up", "freefall.down", "brain.mode", "brain.label", "command.result",
     ].forEach((ev) => es.addEventListener(ev, onEvt));
     es.onerror = () => {
@@ -616,14 +656,64 @@
       return;
     }
 
+    let targetAgent = state.agent;
+    let effectiveText = text;
+    let requestedModel = null;
+
+    // Conservative deterministic intent routing (aligned with Android & Orca)
+    const vr = await api("/api/v1/voice/resolve", {
+      method: "POST",
+      body: JSON.stringify({ text, apply_switch: true }),
+    });
+    if (vr.ok && vr.data?.intent) {
+      const intent = vr.data.intent;
+      if (intent.kind === "stop_takeover") {
+        box.value = "";
+        state.pendingRequestId = null;
+        $("estopBtn").click();
+        return;
+      }
+      if (intent.kind === "pc_command" && intent.payload) {
+        await sendSystemCommand(intent.payload, box);
+        return;
+      }
+      if (intent.kind === "switch_agent") {
+        const sel = vr.data.selection;
+        if (sel) {
+          state.agent = sel.selected_agent;
+          state.selectionVersion = sel.selection_version || state.selectionVersion;
+          localStorage.setItem("pilot_agent", state.agent);
+          box.value = "";
+          state.pendingRequestId = null;
+          toast(`已切换至 ${sel.short_name} · ${sel.model_label || "模型未回传"}`);
+        } else {
+          toast(intent.switch_error || "切换失败，保留原选择");
+        }
+        await refreshAll();
+        return;
+      }
+      if (intent.kind === "ambiguous") {
+        toast("目标助手有多个匹配，请在顶部下拉框手动选择");
+        return;
+      }
+      if (intent.kind === "oneshot_delegate" && intent.target_agent && intent.payload) {
+        targetAgent = intent.target_agent;
+        effectiveText = intent.payload;
+      } else if (intent.kind === "model_request" && intent.requested_model && intent.payload) {
+        requestedModel = intent.requested_model;
+        effectiveText = intent.payload;
+      }
+    }
+
     const r = await api("/api/v1/tasks", {
       method: "POST",
       body: JSON.stringify({
-        agent: state.agent,
-        text,
-        attach_screenshot: state.agent === "codex" && Boolean(att),
-        attachment_frame_token: state.agent === "codex" ? (att?.token || null) : null,
-        attachment_frame_seq: state.agent === "codex" ? (att?.seq || null) : null,
+        agent: targetAgent,
+        text: effectiveText,
+        requested_model: requestedModel,
+        attach_screenshot: targetAgent === "codex" && Boolean(att),
+        attachment_frame_token: targetAgent === "codex" ? (att?.token || null) : null,
+        attachment_frame_seq: targetAgent === "codex" ? (att?.seq || null) : null,
         auto_send: state.autoSendRelay,
         request_id: reqId,
       }),
@@ -778,10 +868,34 @@
       }
       await refreshAll();
     };
-    $("agentSelect").onchange = (e) => {
-      state.agent = e.target.value;
-      state.replyTargetId = null;
-      localStorage.setItem("pilot_agent", state.agent);
+    $("agentSelect").onchange = async (e) => {
+      const next = e.target.value;
+      const prev = state.agent;
+      state.switchingAgent = true;
+      renderStatus();
+      toast("正在向电脑确认切换助手…", 1500);
+      const r = await api("/api/v1/session/select-agent", {
+        method: "POST",
+        body: JSON.stringify({ agent: next }),
+      });
+      state.switchingAgent = false;
+      if (r.ok && r.data?.selection) {
+        const sel = r.data.selection;
+        state.agent = sel.selected_agent;
+        state.selectionVersion = sel.selection_version || state.selectionVersion;
+        state.replyTargetId = null;
+        localStorage.setItem("pilot_agent", state.agent);
+        toast(`已切换至 ${sel.short_name} · ${sel.model_label || "模型未回传"}`);
+      } else if (r.status === 404) {
+        state.agent = next;
+        state.replyTargetId = null;
+        localStorage.setItem("pilot_agent", state.agent);
+        toast("旧版电脑端未确认切换");
+      } else {
+        state.agent = prev;
+        $("agentSelect").value = prev;
+        toast(r.data?.detail || "切换失败，已保留原助手");
+      }
       renderStatus();
       renderAgentOpts();
     };

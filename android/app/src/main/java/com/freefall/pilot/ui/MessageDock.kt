@@ -58,6 +58,7 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
     val staged = state.stagedAttachment
     val editing = typing || state.inputText.isNotEmpty()
     val busy = state.submitting || state.isTranscribing || state.isRecording || state.stagingFrame || state.agentSwitchingTo != null
+    val canTypeWhileSwitching = !(state.submitting || state.isTranscribing || state.isRecording || state.stagingFrame)
     val selectable = !busy && reply == null
     val focus = remember { FocusRequester() }
     LaunchedEffect(typing) { if (typing) focus.requestFocus() }
@@ -253,7 +254,7 @@ internal fun MessageDock(vm: PilotViewModel, state: PilotUiState, typing: Boolea
         } else {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(onClick = { onTyping(true) }, enabled = !busy, shape = CircleShape, color = cs.surface,
+                Surface(onClick = { onTyping(true) }, enabled = canTypeWhileSwitching, shape = CircleShape, color = cs.surface,
                     border = BorderStroke(1.dp, cs.outlineVariant), modifier = Modifier.size(56.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.Keyboard, if (pcDirect) "输入电脑指令" else "打字给 $name", Modifier.size(25.dp))

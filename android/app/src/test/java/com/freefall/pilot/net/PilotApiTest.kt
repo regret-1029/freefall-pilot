@@ -639,5 +639,10 @@ class PilotApiTest {
         assertEquals(1, diag.data?.streamReconnects)
         assertEquals(2, diag.data?.availableAiCount)
         assertEquals("本机离线识别", diag.data?.asrLabel)
+
+        // 5. Typing 127.0.0.1:8790 into phone pairing immediately explains PC-only loopback rule
+        val loopRes = api.pair("http://127.0.0.1:8790", "inv-loop")
+        assertFalse(loopRes.ok)
+        assertTrue(loopRes.message.contains("127.0.0.1") && loopRes.message.contains("电脑浏览器"))
     }
 }

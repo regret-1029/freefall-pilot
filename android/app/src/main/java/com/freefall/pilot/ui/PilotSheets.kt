@@ -3,7 +3,9 @@ package com.freefall.pilot.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -353,14 +355,16 @@ internal fun AgentPickerSheet(vm: PilotViewModel, state: PilotUiState, onDismiss
                                 )
                                 if (expanding) {
                                     Row(
-                                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                                        Modifier.fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         val choices = agents.filter { it.enabled && (it.available || it.installed) }
                                         if (choices.isEmpty()) {
                                             Hint("当前电脑暂无可分配的已安装助手")
                                         } else {
-                                            choices.take(4).forEach { cand ->
+                                            choices.forEach { cand ->
                                                 FilterChip(
                                                     selected = role.agentId == cand.id,
                                                     onClick = {
@@ -368,6 +372,16 @@ internal fun AgentPickerSheet(vm: PilotViewModel, state: PilotUiState, onDismiss
                                                         editingRoleId = null
                                                     },
                                                     label = { Text(cand.shortName, maxLines = 1) },
+                                                )
+                                            }
+                                            if (role.explicit) {
+                                                FilterChip(
+                                                    selected = false,
+                                                    onClick = {
+                                                        vm.updateRoleMapping(role.id, "")
+                                                        editingRoleId = null
+                                                    },
+                                                    label = { Text("恢复自动", maxLines = 1) },
                                                 )
                                             }
                                         }

@@ -124,6 +124,16 @@ class PilotApi(
 
     suspend fun pair(baseUrl: String, invite: String): ApiResult<String> = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
+        val hostLower = runCatching { URI(cleanBase).host?.lowercase().orEmpty() }.getOrDefault("")
+        // Allow localhost only when running unit tests against non-8790 MockWebServer; guide real users off 127.0.0.1:8790
+        val portNum = runCatching { URI(cleanBase).port }.getOrDefault(-1)
+        if ((hostLower == "127.0.0.1" || hostLower == "localhost") && portNum == 8790) {
+            return@withContext ApiResult(
+                false,
+                0,
+                message = "127.0.0.1:8790 仅供电脑浏览器打开配对页，手机无法连接；请扫描二维码或填写电脑的局域网/组网地址（如 http://192.168.x.x:8790）",
+            )
+        }
         val deviceLabel = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
             .joinToString(" ")
             .trim()

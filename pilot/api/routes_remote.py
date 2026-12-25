@@ -617,8 +617,30 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                     continue
 
                 send_tier = "hd" if want_settle else effective_tier
+                snap_gen = quality_gen
+                # Avoid sending a downscaled cached frame when viewer requests a higher tier without raw match
+                frame = state.brain.latest_frame
+                if frame is not None and (quality_changed or last_seq < 0):
+                    tier_rank = TIER_CODES.get(send_tier, 2)
+                    frame_rank = TIER_CODES.get(frame.quality_tier, 2)
+                    raw_matches = (
+                        getattr(state.brain, "_latest_raw", None) is not None
+                        and state.brain._latest_raw[0] == frame.seq
+                        and state.brain._latest_raw[1] == state.brain.viewport_version
+                    )
+                    if tier_rank > frame_rank and not raw_matches:
+                        fresh = await state.brain.push_single_frame()
+                        if fresh is not None:
+                            frame = fresh
+                if frame is None:
+                    continue
+
                 # Encode/fetch strictly at this viewer's requested tier (never send stale wrong-tier bytes!)
                 tiered = await asyncio.to_thread(state.brain.get_frame_for_tier, frame, send_tier)
+                # Torn-header race guard: if a newer quality change landed during encode, drop and re-encode!
+                if snap_gen != quality_gen:
+                    state.telemetry.inc("stale_quality_dropped")
+                    continue
                 last_seq = tiered.seq
                 last_sent_tier = send_tier
                 if want_settle:
@@ -632,7 +654,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                         "!4sIHBBHH",
                         b"FFP2",
                         tiered.seq & 0xFFFFFFFF,
-                        quality_gen & 0xFFFF,
+                        snap_gen & 0xFFFF,
                         t_code,
                         flags,
                         min(65535, int(round(tiered.encode_ms))),

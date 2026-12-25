@@ -178,12 +178,13 @@ class DesktopIslandController:
         """Translate EventBus events into privacy-sanitized desktop pill states (zero prompt/path leakage!)."""
         now = time.monotonic()
         with self._lock:
-            if event_type in ("estop.tripped", "estop.partial"):
+            if event_type in ("stop.result", "estop.tripped", "estop.partial"):
+                is_partial = event_type == "estop.partial" or str(payload.get("stop_status") or "") == "partial"
                 self._phase = "estop"
                 self._title = "急停锁定"
-                self._subtitle = "已阻止本机输入" if event_type == "estop.tripped" else "已阻输入 · 外部任务待核查"
+                self._subtitle = "已阻输入 · 外部任务待核查" if is_partial else "已阻止本机输入"
                 self._expires_at = 0.0
-            elif event_type == "estop.resumed":
+            elif event_type in ("control.resumed", "estop.resumed"):
                 self._phase = "idle"
                 self._title = "掌舵已恢复"
                 self._subtitle = ""
@@ -310,6 +311,9 @@ class DesktopIslandController:
 
     def stop_overlay(self) -> None:
         self._stop_overlay.set()
+        t = self._overlay_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.0)
 
     def _run_overlay_loop(self) -> None:
         try:
@@ -344,13 +348,19 @@ class DesktopIslandController:
             )
 
             root.update_idletasks()
-            hwnd = int(root.winfo_id())
+            raw_hwnd = int(root.winfo_id())
             user32 = ctypes.windll.user32
+            user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user32.GetAncestor.restype = wintypes.HWND
+            user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+            user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+            # Tkinter's winfo_id() may return a child HWND; resolve top-level GA_ROOT (2) for Win32 styles & capture affinity!
+            hwnd = int(user32.GetAncestor(wintypes.HWND(raw_hwnd), 2) or raw_hwnd)
             # Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST so overlay NEVER steals focus
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
+            ex = user32.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
+            user32.SetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
             # Exclude floating island from mss / Win32 screen capture to prevent phone mirror loops
-            excl_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+            excl_ok = bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_EXCLUDEFROMCAPTURE))
             with self._lock:
                 self._capture_excluded = excl_ok
 
@@ -370,7 +380,7 @@ class DesktopIslandController:
             def _tick() -> None:
                 nonlocal last_lume_check, lume_rect
                 if self._stop_overlay.is_set():
-                    root.destroy()
+                    root.quit()
                     return
                 now = time.monotonic()
                 if now - last_lume_check >= 2.0:
@@ -415,5 +425,13 @@ class DesktopIslandController:
 
             root.after(120, _tick)
             root.mainloop()
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            del title_lbl, sub_lbl, frame, root
+            import gc as _gc
+
+            _gc.collect()
         except Exception as exc:
             logger.debug("Desktop island loop exited cleanly: %s", exc)

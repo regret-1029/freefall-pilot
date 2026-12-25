@@ -2,6 +2,18 @@
 
 All notable changes to **Freefall Pilot** are documented in this file.
 
+## [0.5.1] - 2026-12-25 (Self-Audit Hardening: 9 P0/P1/P2 Fixes & Web PWA Orca Parity)
+
+- **Backend & Screen WS Hardening**:
+  - `POST /api/v1/tasks` now resolves server-confirmed `session_selection` (and returns clear HTTP 409 on zero-AI hosts) when `agent` is omitted.
+  - Eliminated torn `quality_gen` header race in `WS /api/v1/screen/ws` (snapshots `(quality_gen, tier)` before off-thread encode and discards stale frames) and forces a fresh full-res capture when upgrading tiers without matching raw frame.
+  - Wired `DesktopIslandController` to real `stop.result` (confirmed & partial) and `control.resumed` EventBus events.
+- **Android Hardening**:
+  - `PilotViewModel.submitInput()` now runs deterministic `resolveVoiceIntent` on reviewed voice drafts (`voiceAutoSend=false`) and typed commands so one-shot delegations (`让豆包…`), model requests (`用模型 X…`), switches, and stop commands work consistently without losing target metadata.
+  - Reloads per-host `selectedAgent` & `streamQuality` immediately upon pairing a new PC; unlocks keyboard typing while waiting for agent switch confirmation (keeping Send blocked); makes Orca role chips horizontally scrollable with full tool list + auto-reset; adds explicit `127.0.0.1:8790` loopback guidance in pairing.
+- **Web PWA Parity**:
+  - `pilot/web/app.js` dynamically renders truthful Orca tool states/models in `<select>`, confirms switches via `POST /api/v1/session/select-agent`, blocks Send when selected tool is unavailable, and routes typed commands through `/api/v1/voice/resolve`.
+
 ## [0.5.0] - 2026-12-25 (Personal AI Control Center: P0 Streaming & Zero-Misroute Voice + Orca AI Tool Center + Independent Desktop Island)
 
 - **P0 Adaptive Streaming & Strict Backpressure (`pilot/win32_screen.py`, `pilot/brain/viewport.py`, `pilot/api/routes_remote.py`, `PilotViewModel.kt`, `RemoteDisplay.kt`)**:

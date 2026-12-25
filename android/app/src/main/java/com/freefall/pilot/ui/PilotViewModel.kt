@@ -608,6 +608,12 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                         lanUrl = store.lanUrl,
                         remoteUrl = store.remoteUrl,
                         deviceName = store.deviceName,
+                        selectedAgent = store.selectedAgent,
+                        streamQuality = store.streamQuality,
+                        selectionVersion = 0,
+                        selectionConfirmed = false,
+                        selectionLegacyUnconfirmed = false,
+                        requestedModel = null,
                         pairingBusy = false,
                         pairingError = null,
                     )
@@ -853,12 +859,6 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         if (cur.submitting) return
         val text = (overrideText ?: cur.inputText).trim()
         if (text.isBlank()) return
-        val targetAgent = (overrideAgent ?: cur.selectedAgent).trim().lowercase()
-        val targetInfo = cur.status?.agents?.find { it.id == targetAgent }
-        if (cur.selectedTab == 0 && cur.replyTargetTask == null && targetInfo != null && !targetInfo.available) {
-            showToast("助手「${targetInfo.shortName}」当前不可用（${targetInfo.detail.ifBlank { "未就绪" }}），请先切换可用助手")
-            return
-        }
         val reqId = if (overrideText == null) {
             cur.draftRequestId ?: UUID.randomUUID().toString()
         } else {
@@ -920,16 +920,97 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                     refreshAll()
                     return@launch
                 }
-                val att = if (targetAgent == "codex") cur.stagedAttachment else null
+
+                // Deterministic intent check for BOTH reviewed voice drafts (voiceAutoSend=false) and typed commands
+                var effectiveAgent = (overrideAgent ?: cur.selectedAgent).trim().lowercase()
+                var effectiveText = text
+                var effectiveModel = overrideRequestedModel ?: cur.requestedModel
+                if (overrideAgent == null && overrideRequestedModel == null) {
+                    val resolved = api.resolveVoiceIntent(text, applySwitch = true)
+                    if (resolved.ok && resolved.data != null) {
+                        val (intent, confirmedSel) = resolved.data
+                        when (intent.kind) {
+                            "stop_takeover" -> {
+                                if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
+                                emergencyStop()
+                                return@launch
+                            }
+                            "pc_command" -> {
+                                val cmdRes = api.submitCommand(intent.payload)
+                                if (cmdRes.ok || cmdRes.confirmRequired) {
+                                    if (overrideText == null) _ui.update { it.copy(inputText = "", draftRequestId = null) }
+                                }
+                                showToast(
+                                    if (cmdRes.confirmRequired) "请在确认卡片中核对电脑操作"
+                                    else (cmdRes.data ?: cmdRes.message.ifBlank { "已执行" }),
+                                )
+                                refreshAll()
+                                return@launch
+                            }
+                            "switch_agent" -> {
+                                if (confirmedSel != null) {
+                                    store.selectedAgent = confirmedSel.selectedAgent
+                                    _ui.update {
+                                        it.copy(
+                                            inputText = if (overrideText == null) "" else it.inputText,
+                                            draftRequestId = null,
+                                            selectedAgent = confirmedSel.selectedAgent,
+                                            selectionVersion = confirmedSel.selectionVersion,
+                                            selectionConfirmed = true,
+                                            selectionLegacyUnconfirmed = false,
+                                            agentSwitchingTo = null,
+                                            requestedModel = confirmedSel.requestedModel,
+                                        )
+                                    }
+                                    showToast("已切换至 ${confirmedSel.shortName} · ${confirmedSel.modelLabel.ifBlank { "模型未回传" }}")
+                                } else {
+                                    showToast(intent.switchError ?: "切换助手失败，已保留原选择")
+                                }
+                                return@launch
+                            }
+                            "ambiguous" -> {
+                                _ui.update {
+                                    it.copy(
+                                        ambiguousVoiceCandidates = intent.candidates,
+                                        pendingVoiceDraftPayload = intent.payload,
+                                    )
+                                }
+                                showToast("目标助手存在多个匹配，请点选候选助手")
+                                return@launch
+                            }
+                            "oneshot_delegate" -> {
+                                if (!intent.targetAgent.isNullOrBlank() && intent.payload.isNotBlank()) {
+                                    effectiveAgent = intent.targetAgent
+                                    effectiveText = intent.payload
+                                    _ui.update { it.copy(oneShotTargetAgent = effectiveAgent) }
+                                }
+                            }
+                            "model_request" -> {
+                                if (!intent.requestedModel.isNullOrBlank() && intent.payload.isNotBlank()) {
+                                    effectiveModel = intent.requestedModel
+                                    effectiveText = intent.payload
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val targetInfo = cur.status?.agents?.find { it.id == effectiveAgent }
+                if (targetInfo != null && !targetInfo.available) {
+                    showToast("助手「${targetInfo.shortName}」当前不可用（${targetInfo.detail.ifBlank { "未就绪" }}），请先切换可用助手")
+                    return@launch
+                }
+
+                val att = if (effectiveAgent == "codex") cur.stagedAttachment else null
                 val r = api.submitTask(
-                    agent = targetAgent,
-                    text = text,
+                    agent = effectiveAgent,
+                    text = effectiveText,
                     stagedAttachment = att,
                     autoSend = cur.autoSendRelay,
                     requestId = reqId,
-                    requestedModel = overrideRequestedModel ?: cur.requestedModel,
+                    requestedModel = effectiveModel,
                 )
-                val label = cur.status?.agents?.find { it.id == targetAgent }?.shortName ?: targetAgent
+                val label = cur.status?.agents?.find { it.id == effectiveAgent }?.shortName ?: effectiveAgent
                 if (r.ok && r.data != null) {
                     _ui.update {
                         it.copy(
