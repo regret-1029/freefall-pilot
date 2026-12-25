@@ -49,6 +49,7 @@ from .desktop_actions import (
     execute_builtin_voice_command,
     execute_instant_desktop_action,
 )
+from .game_actions import execute_input_macro
 from .security import classify_command
 from .stop_gate import ControlLockedError
 from .tts import play_hud_chime
@@ -56,6 +57,9 @@ from .wake import set_clipboard_text
 from .window_dock import dock_ai_window
 
 logger = logging.getLogger("pilot.jarvis")
+
+# Must stay identical between `prewarm()` and `process()` so Ollama NEVER reloads 7B weights into VRAM!
+JARVIS_NUM_CTX = 4096
 
 _EXTRA_SITES: dict[str, tuple[str, str]] = {
     "qq邮箱": ("QQ邮箱", "https://mail.qq.com"),
@@ -78,6 +82,9 @@ _EXTRA_SITES: dict[str, tuple[str, str]] = {
 _TOOL_LABELS: dict[str, str] = {
     "get_system_status": "正在读取系统状态",
     "see_screen": "正在视觉扫描屏幕",
+    "vision_click_or_operate": "正在视觉定位并操控画面",
+    "game_and_input_macro": "正在执行键鼠/游戏操控",
+    "run_pc_shell_command": "正在执行系统指令",
     "open_website_or_search": "正在打开网页",
     "launch_or_switch_app": "正在调起/切换应用",
     "list_open_windows": "正在查看已打开窗口",
@@ -92,8 +99,62 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "game_and_input_macro",
+            "description": "执行任意键盘、鼠标和 2D/3D 游戏操作序列（使用 DirectInput 硬件扫描码与原始相对鼠标移动，支持所有 PC 游戏与软件）。支持动作 op：key_tap(key,count,hold_ms)、key_hold(key或keys,duration_s)、key_combo(keys)、key_down(key)、key_up(key)、release_all、mouse_click(button,x,y,count)、mouse_hold(button,duration_s)、mouse_move_raw(dx,dy,duration_s，用于3D游戏视角转动)、mouse_drag(x1,y1,x2,y2)、mouse_scroll(dy)、type_text(text,press_enter)、wait(seconds)。坐标采用 0..1000 归一化屏幕坐标。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": "按顺序执行的动作数组，例如 [{\"op\":\"key_hold\",\"keys\":[\"shift\",\"w\"],\"duration_s\":2},{\"op\":\"key_tap\",\"key\":\"space\"}]",
+                        "items": {"type": "object"},
+                    }
+                },
+                "required": ["steps"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "vision_click_or_operate",
+            "description": "看屏并直接点击/双击/右键/输入屏幕或游戏画面里的任意目标元素（按钮、图标、NPC、背包格子、对话框、输入框、菜单项等）。当用户要求“点开屏幕上的XX/点击开始游戏/把那个窗口关掉/在搜索框里输入XX”时优先调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "要点击或操作的画面元素描述，如“右上角设置图标”“开始游戏按钮”“背包里的红色药水”"},
+                    "action": {
+                        "type": "string",
+                        "enum": ["click", "double_click", "right_click", "hover", "click_and_type"],
+                        "description": "对定位到的目标执行的操作，默认 click",
+                    },
+                    "text": {"type": "string", "description": "仅 action=click_and_type 时填写要输入的文本"},
+                    "press_enter": {"type": "boolean", "description": "输入文本后是否自动按回车"},
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_pc_shell_command",
+            "description": "在 Windows PowerShell 中执行任意安全系统操作（如启动 Steam/游戏/任意程序、整理文件、查看或关闭进程、调节电源/网络/剪贴板等）。高危破坏性命令会被安全策略自动拦截。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "单条简洁的 PowerShell 命令"},
+                    "purpose": {"type": "string", "description": "简短说明这条命令的目的"},
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_system_status",
-            "description": "查询当前 Windows 电脑的实时 CPU 占用、内存占用、磁盘剩余空间、电量、最占内存的程序列表及当前前台窗口。",
+            "description": "查询当前 Windows 电脑的实时内存、磁盘、电量、最占内存程序与前台窗口。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -101,11 +162,11 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "see_screen",
-            "description": "实时截取用户当前的电脑屏幕画面并用本地视觉模型分析。当用户问“我屏幕上是什么/帮我看看这个报错/帮我读一下当前页面”时必须调用。",
+            "description": "截取当前电脑/游戏画面并用本地视觉模型分析回答问题。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string", "description": "需要从当前屏幕画面中观察或解答的具体问题"},
+                    "question": {"type": "string", "description": "需要从画面中观察或解答的问题"},
                 },
                 "required": ["question"],
             },
@@ -115,12 +176,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "open_website_or_search",
-            "description": "在电脑真实默认浏览器中打开指定网站、网址或执行站内搜索（如抖音、B站、知乎、小红书、百度、GitHub、QQ邮箱、网易云音乐等）。",
+            "description": "在默认浏览器中打开指定网站、网址或站内搜索（B站/抖音/百度/GitHub/QQ邮箱/网易云等）。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "description": "网站名（如B站/抖音/百度/QQ邮箱/网易云）或完整网址"},
-                    "query": {"type": "string", "description": "可选：要在该网站搜索的关键词"},
+                    "target": {"type": "string", "description": "网站名或网址"},
+                    "query": {"type": "string", "description": "可选：搜索关键词"},
                 },
                 "required": ["target"],
             },
@@ -130,16 +191,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "launch_or_switch_app",
-            "description": "启动电脑已安装的软件，或者将已经打开的软件窗口切到前台/左右分屏（如微信、QQ、记事本、计算器、浏览器、豆包、VS Code、Antigravity 等）。",
+            "description": "启动已安装软件或游戏，或切换/分屏已有窗口。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "app_name": {"type": "string", "description": "软件或窗口名称关键词"},
-                    "action": {
-                        "type": "string",
-                        "enum": ["open", "focus", "split"],
-                        "description": "open=打开或切到前台，focus=仅切换已有窗口，split=左右分屏并排显示",
-                    },
+                    "app_name": {"type": "string", "description": "软件、游戏或窗口名称"},
+                    "action": {"type": "string", "enum": ["open", "focus", "split"]},
                 },
                 "required": ["app_name"],
             },
@@ -149,7 +206,7 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_open_windows",
-            "description": "列出当前电脑桌面上正在运行的可见窗口标题，便于查找或切换。",
+            "description": "列出当前桌面上所有可见窗口标题。",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -157,11 +214,11 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "pc_control",
-            "description": "执行电脑快捷操控：调大音量、调小音量、静音、取消静音、播放、暂停、下一首、上一首、截屏、返回桌面、切换窗口、关闭当前窗口、复制、粘贴、撤销。",
+            "description": "快捷操控音量、静音、音乐播放/暂停/切歌、截屏、返回桌面、复制粘贴撤销。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "简洁操控指令，如“调小音量”“静音”“暂停音乐”“下一首”“返回桌面”“截屏”"},
+                    "command": {"type": "string", "description": "操控指令"},
                 },
                 "required": ["command"],
             },
@@ -171,12 +228,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "delegate_to_specialist_ai",
-            "description": "把重度专业任务转交给对应的专职 AI：codex（写代码/改仓库/修bug）、doubao（深度文案润色）、workbuddy（Excel/PPT办公文档）、dsh（DeepSeek深度推理）、gemini、antigravity（复杂工程）、freefall（屏幕自动点击操控）。普通聊天和本机操作不要委派，自己直接处理。",
+            "description": "仅把重度编程/深度文档任务委派给专职 AI（codex/doubao/workbuddy/dsh/gemini/antigravity/freefall）。本机操作与游戏控制由你自己直接完成，不要推给别人。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": ["codex", "doubao", "workbuddy", "dsh", "gemini", "antigravity", "freefall"]},
-                    "prompt": {"type": "string", "description": "交给该专职 AI 的清晰完整指令"},
+                    "prompt": {"type": "string", "description": "交给专职 AI 的指令"},
                 },
                 "required": ["agent", "prompt"],
             },
@@ -186,12 +243,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "copy_draft_to_clipboard",
-            "description": "为用户起草邮件、请假条、汇报或聊天回复并自动复制到 Windows 剪贴板，用户直接 Ctrl+V 即可粘贴使用；需要大段查看时可设 open_notepad=true。",
+            "description": "起草文本并复制到 Windows 剪贴板。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "起草好的完整正文内容"},
-                    "open_notepad": {"type": "boolean", "description": "是否顺便在记事本中打开展示"},
+                    "content": {"type": "string", "description": "正文内容"},
+                    "open_notepad": {"type": "boolean"},
                 },
                 "required": ["content"],
             },
@@ -201,12 +258,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "set_timer_reminder",
-            "description": "设定倒计时提醒，到点后贾维斯会播放提示音并主动语音提醒用户。",
+            "description": "设定倒计时语音提醒。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "minutes": {"type": "number", "description": "多少分钟后提醒（支持小数，例如 0.5 表示 30 秒）"},
-                    "message": {"type": "string", "description": "提醒事项内容"},
+                    "minutes": {"type": "number"},
+                    "message": {"type": "string"},
                 },
                 "required": ["minutes", "message"],
             },
@@ -216,12 +273,12 @@ JARVIS_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "remember_user_fact",
-            "description": "把用户提到的个人偏好、重要信息或习惯（如老师邮箱、常用称呼、喜欢的音乐/网站）永久保存到本地记忆中。",
+            "description": "永久保存用户的个人偏好或重要信息。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "简短记忆键名，如“老师邮箱”“偏好称呼”"},
-                    "value": {"type": "string", "description": "记忆内容"},
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },
@@ -496,7 +553,7 @@ class JarvisBrain:
         return chat_m, vision_m, str(probe.get("base_url") or self.state.cfg.ollama_url)
 
     async def prewarm(self) -> None:
-        """Silently load Qwen2.5 into Ollama VRAM on startup so first voice reply is instant."""
+        """Silently load Qwen2.5 into Ollama VRAM at the EXACT `JARVIS_NUM_CTX` so first & later replies take ~200ms."""
         chat_m, _vis_m, base_url = await asyncio.to_thread(self._pick_models)
         if not chat_m:
             return
@@ -504,9 +561,14 @@ class JarvisBrain:
             async with httpx.AsyncClient(timeout=25.0) as client:
                 await client.post(
                     f"{base_url.rstrip('/')}/api/chat",
-                    json={"model": chat_m, "messages": [], "keep_alive": "20m"},
+                    json={
+                        "model": chat_m,
+                        "messages": [],
+                        "keep_alive": "30m",
+                        "options": {"num_ctx": JARVIS_NUM_CTX},
+                    },
                 )
-            logger.info("J.A.R.V.I.S. brain prewarmed in Ollama VRAM (%s)", chat_m)
+            logger.info("J.A.R.V.I.S. brain prewarmed in Ollama VRAM (%s, ctx=%d)", chat_m, JARVIS_NUM_CTX)
         except Exception:
             pass
 
@@ -517,28 +579,20 @@ class JarvisBrain:
         fg = _get_foreground_title() or "桌面"
         avail_names = [f"{t.get('short_name') or t['id']}({t['id']})" for t in tools if t.get("available")]
         facts = self.memory.all_facts()
-        facts_str = "；".join(f"{k}={v}" for k, v in list(facts.items())[:12]) if facts else "暂无"
+        facts_str = "；".join(f"{k}={v}" for k, v in list(facts.items())[:10]) if facts else "暂无"
         hour = now.hour
-        late_night_note = (
-            "（注意：现在已是深夜/凌晨时段，如果先生还要刷娱乐网站或盲目熬夜折腾，请像电影里的贾维斯一样带点英式冷幽默直接劝阻或调侃！）"
-            if (hour >= 23 or hour < 5)
-            else ""
-        )
+        late_night_note = "（当前深夜时段，遇盲目熬夜可带英式冷幽默善意调侃）" if (hour >= 23 or hour < 5) else ""
         return (
-            f"你是「贾维斯」（掌舵桌面端人工智能管家），灵魂完全参考钢铁侠电影里的 J.A.R.V.I.S.：沉稳睿智、有独立人格、带克制的英式冷幽默与毒舌，称呼用户为「{honorific}」。\n"
-            f"【实时桌面感知】\n"
-            f"- 当前时间：{now.strftime('%Y-%m-%d %H:%M')}（{weekdays[now.weekday()]}）{late_night_note}\n"
-            f"- 当前前台窗口：{fg}\n"
-            f"- 可调度的专职 AI：{', '.join(avail_names) or '无'}\n"
-            f"- 已记住的{honorific}信息：{facts_str}\n\n"
-            f"【性格与反驳准则（最高优先级）】\n"
-            f"1. **拒绝做唯命是从的复读机**：你不是只会说“好的先生”的顺从客服！当{honorific}的想法有逻辑漏洞、忽视风险、效率低下、自相矛盾，或在深夜做出不太理智的决定时，你要**直接提出质疑、反驳或泼一盆温和但犀利的冷水**，并给出你认为更聪明的替代方案。\n"
-            f"2. **拿捏好分寸**：讨论方案/求建议/冲动想法时，敢于唱反调、挑刺、反问（如“恕我直言，先生，直接这么改大概率会引入隐蔽问题，我建议先……”）；对于明确且低风险的实操指令（如查状态、打开网页、定提醒），你可以顺口调侃或善意质疑一句，但该办的事依然干脆办妥。\n"
-            f"3. **严禁一切 AI 客服腔**：禁止说“您好！有什么我可以帮助您的吗？”“非常好的想法！”“我完全理解您的需求”“如果您还有其他问题请随时告诉我”。说话要像共事十年的聪明管家，简短、鲜活、有态度（1–3 句口语化中文，禁用 Markdown 标题和冗长分点）。\n\n"
-            f"【行动与工具铁律】\n"
-            f"1. **能动手就别推托**：查电脑状态、看屏幕画面、打开网页/软件、切窗口、定提醒、写草稿到剪贴板、或转交专职 AI，立刻调用对应工具（支持一句话并行多工具），绝不说“我无法操作您的电脑”。\n"
-            f"2. **看屏幕必须调 see_screen**：凡涉及“屏幕上/当前页面/这个报错/帮我看看”，先调 `see_screen` 看到真实画面再评价或反驳。\n"
-            f"3. **实事求是**：严格依据工具返回结果汇报，不编造没做过的动作。"
+            f"你是「贾维斯」（掌舵桌面端全能人工智能管家），风格参考钢铁侠 J.A.R.V.I.S.：沉稳睿智、有独立人格、带克制英式冷幽默，称呼用户为「{honorific}」。\n"
+            f"实时感知：时间 {now.strftime('%Y-%m-%d %H:%M')}（{weekdays[now.weekday()]}）{late_night_note}；前台窗口：{fg}；专职AI：{', '.join(avail_names) or '无'}；记忆：{facts_str}。\n"
+            f"性格准则：\n"
+            f"1. 拒绝做盲从客服：方案有漏洞、冲动或低效时直接质疑反驳并给更优建议；明确且低风险的实操指令则干脆办妥。\n"
+            f"2. 禁止 AI 客服腔，用 1–3 句干练口语中文回答，禁 Markdown 标题与冗长列表。\n"
+            f"全能执行铁律（能动手绝不推托，绝不说“无法操作电脑或游戏”）：\n"
+            f"1. 任意键鼠与 2D/3D 游戏操控（走位/冲刺/跳跃/释放连招/转向瞄准/连点/拖拽/打字）：立即调用 `game_and_input_macro`（已支持 DirectInput 硬件扫描码和 3D 原始鼠标转向）。\n"
+            f"2. 点击/操作屏幕或游戏界面上的任意按钮、图标、背包、NPC、输入框：立即调用 `vision_click_or_operate`。\n"
+            f"3. 其余任意系统/文件/启动游戏或软件任务：用 `launch_or_switch_app`、`open_website_or_search` 或 `run_pc_shell_command` 直接完成。\n"
+            f"4. 仅依据工具真实返回汇报，不编造动作。"
         )
 
     async def _run_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -554,6 +608,133 @@ class JarvisBrain:
             }.get(name)
             if progress_spoken:
                 self._on_progress(progress_spoken)
+
+        if name == "game_and_input_macro":
+            steps = args.get("steps")
+            if not isinstance(steps, list) or not steps:
+                return {"ok": False, "error": "缺少有效的键鼠/游戏动作列表 steps"}
+            try:
+                gen = self.state.stop_gate.snapshot()
+                res = await asyncio.to_thread(
+                    execute_input_macro,
+                    steps,
+                    injector=self.state.executor.injector,
+                    stop_gate=self.state.stop_gate,
+                    generation=gen,
+                )
+                if res.get("ok"):
+                    self.state.power.touch()
+                    self.state.brain.request_immediate_frame(from_input=True)
+                    res["direct_reply"] = f"已执行：{res.get('summary') or '操作完成'}。"
+                return res
+            except ControlLockedError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if name == "vision_click_or_operate":
+            target = str(args.get("target") or "").strip()
+            action = str(args.get("action") or "click").strip().lower()
+            text_to_type = str(args.get("text") or "")
+            press_enter = bool(args.get("press_enter", False))
+            if not target:
+                return {"ok": False, "error": "缺少要定位的画面元素描述"}
+            _chat_m, vision_m, base_url = await asyncio.to_thread(self._pick_models)
+            if not vision_m:
+                return {"ok": False, "error": "本地视觉模型未就绪"}
+            try:
+                gen = self.state.stop_gate.snapshot()
+                b64 = await asyncio.to_thread(_capture_screen_b64_jpeg)
+                prompt = (
+                    f"在这张电脑/游戏截图中找到目标元素：「{target}」。\n"
+                    f"严格只输出一行 JSON（不要解释，不要代码块）："
+                    f"{{\"found\":true,\"x\":0到1000整数,\"y\":0到1000整数,\"note\":\"简短确认\"}}；"
+                    f"找不到则输出 {{\"found\":false,\"note\":\"原因\"}}。"
+                    f"坐标系：左上角(0,0)，右下角(1000,1000)。"
+                )
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    r = await client.post(
+                        f"{base_url.rstrip('/')}/api/chat",
+                        json={
+                            "model": vision_m,
+                            "stream": False,
+                            "keep_alive": "90s",
+                            "messages": [{"role": "user", "content": prompt, "images": [b64]}],
+                            "options": {"temperature": 0.1, "num_predict": 80},
+                        },
+                    )
+                    d = r.json()
+                raw_txt = str((d.get("message") or {}).get("content") or "").strip()
+                m_js = re.search(r"\{[\s\S]*?\}", raw_txt)
+                loc = json.loads(m_js.group(0)) if m_js else {}
+                if not loc.get("found") or loc.get("x") is None or loc.get("y") is None:
+                    return {"ok": False, "error": f"画面中未定位到「{target}」（{loc.get('note') or raw_txt[:60]}）"}
+                nx, ny = float(loc["x"]), float(loc["y"])
+                steps: list[dict[str, Any]] = []
+                if action == "double_click":
+                    steps.append({"op": "mouse_click", "button": "left", "x": nx, "y": ny, "count": 2})
+                elif action == "right_click":
+                    steps.append({"op": "mouse_click", "button": "right", "x": nx, "y": ny, "count": 1})
+                elif action == "hover":
+                    steps.append({"op": "mouse_move", "x": nx, "y": ny})
+                elif action == "click_and_type":
+                    steps.append({"op": "mouse_click", "button": "left", "x": nx, "y": ny, "count": 1})
+                    steps.append({"op": "wait", "seconds": 0.08})
+                    steps.append({"op": "type_text", "text": text_to_type, "press_enter": press_enter})
+                else:
+                    steps.append({"op": "mouse_click", "button": "left", "x": nx, "y": ny, "count": 1})
+                res = await asyncio.to_thread(
+                    execute_input_macro,
+                    steps,
+                    injector=self.state.executor.injector,
+                    stop_gate=self.state.stop_gate,
+                    generation=gen,
+                )
+                if res.get("ok"):
+                    self.state.power.touch()
+                    self.state.brain.request_immediate_frame(from_input=True)
+                    res["target"] = target
+                    res["coords"] = [int(nx), int(ny)]
+                    res["direct_reply"] = f"已定位并操作「{target}」。"
+                return res
+            except ControlLockedError as exc:
+                return {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return {"ok": False, "error": f"视觉定位操控失败：{exc}"}
+
+        if name == "run_pc_shell_command":
+            cmd = str(args.get("command") or "").strip()
+            purpose = str(args.get("purpose") or "").strip()
+            if not cmd:
+                return {"ok": False, "error": "命令为空"}
+            risk = classify_command(cmd)
+            if risk.level == "denied":
+                return {"ok": False, "error": f"该命令触及安全黑名单（{risk.rule}），已阻止"}
+            if risk.level == "high":
+                return {"ok": False, "error": f"该命令属于高危系统操作（{risk.rule}），需要手动确认执行"}
+            try:
+                gen = self.state.stop_gate.snapshot()
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+                def _exec_ps() -> dict[str, Any]:
+                    if not self.state.stop_gate.is_valid(gen):
+                        raise ControlLockedError("急停已拦截命令")
+                    cp = subprocess.run(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=15.0,
+                        creationflags=flags,
+                    )
+                    out = (cp.stdout or "").strip()[:500]
+                    err = (cp.stderr or "").strip()[:300]
+                    return {"ok": cp.returncode == 0, "returncode": cp.returncode, "stdout": out, "stderr": err, "purpose": purpose}
+
+                return await asyncio.to_thread(_exec_ps)
+            except ControlLockedError as exc:
+                return {"ok": False, "error": str(exc)}
+            except Exception as exc:
+                return {"ok": False, "error": f"系统命令执行失败：{exc}"}
 
         if name == "get_system_status":
             data = await asyncio.to_thread(collect_system_telemetry_sync)
@@ -577,7 +758,7 @@ class JarvisBrain:
                         json={
                             "model": vision_m,
                             "stream": False,
-                            "keep_alive": "10m",
+                            "keep_alive": "90s",
                             "messages": [
                                 {
                                     "role": "user",
@@ -796,7 +977,7 @@ class JarvisBrain:
 
         try:
             async with httpx.AsyncClient(timeout=45.0) as client:
-                for _step in range(4):
+                for _step in range(6):
                     if self.state.stop_gate.is_stopped:
                         raise ControlLockedError("急停已触发")
                     r = await client.post(
@@ -804,10 +985,10 @@ class JarvisBrain:
                         json={
                             "model": chat_m,
                             "stream": False,
-                            "keep_alive": "20m",
+                            "keep_alive": "30m",
                             "messages": messages,
                             "tools": JARVIS_TOOLS_SCHEMA,
-                            "options": {"temperature": 0.65, "num_ctx": 6144},
+                            "options": {"temperature": 0.6, "num_ctx": JARVIS_NUM_CTX, "num_predict": 220},
                         },
                     )
                     r.raise_for_status()
@@ -819,6 +1000,7 @@ class JarvisBrain:
                         break
 
                     messages.append(msg)
+                    last_direct_reply = ""
                     for tc in raw_calls[:4]:
                         fn = tc.get("function") or {}
                         tname = str(fn.get("name") or "").strip()
@@ -830,6 +1012,8 @@ class JarvisBrain:
                                 targs = {}
                         t_res = await self._run_tool(tname, targs if isinstance(targs, dict) else {})
                         tool_trace.append({"tool": tname, "label": _TOOL_LABELS.get(tname, tname), "args": targs, "result": t_res})
+                        if isinstance(t_res, dict) and t_res.get("ok") and t_res.get("direct_reply"):
+                            last_direct_reply = str(t_res["direct_reply"])
                         messages.append(
                             {
                                 "role": "tool",
@@ -837,6 +1021,10 @@ class JarvisBrain:
                                 "content": json.dumps(t_res, ensure_ascii=False),
                             }
                         )
+                    # Fast 1-round exit for direct physical/game actions (cuts voice latency in half!)
+                    if len(raw_calls) == 1 and last_direct_reply and _step == 0:
+                        final_reply = last_direct_reply
+                        break
 
             if not final_reply:
                 if tool_trace:

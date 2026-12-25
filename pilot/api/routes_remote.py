@@ -16,7 +16,8 @@ from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSoc
 from fastapi.responses import StreamingResponse
 
 from ..brain.viewport import TIER_CODES, TIER_PRESETS, normalize_quality
-from ..desktop_actions import execute_builtin_voice_command
+from ..desktop_actions import detect_instant_desktop_action, execute_builtin_voice_command, execute_instant_desktop_action
+from ..game_actions import execute_input_macro, parse_fast_reflex_action
 from ..security import classify_command
 from ..stop_gate import ControlLockedError
 from ..wake import set_clipboard_text as _default_set_clipboard_text
@@ -188,6 +189,8 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
             await _commit(inj.move, x, y)
         elif act == "move_rel":
             await _commit(inj.move_rel, int(req.dx), int(req.dy))
+        elif act == "move_rel_raw":
+            await _commit(inj.move_rel_raw, int(req.dx), int(req.dy))
         elif act == "click_here":
             cur = await asyncio.to_thread(get_cursor_pos)
             await _check_uipi(cur)
@@ -318,6 +321,11 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                     dy = int(msg.get("dy") or 0)
                     if dx or dy:
                         ok_run, _ = state.stop_gate.run_if_valid(gen, inj.move_rel, dx, dy)
+                elif act == "move_rel_raw":
+                    dx = int(msg.get("dx") or 0)
+                    dy = int(msg.get("dy") or 0)
+                    if dx or dy:
+                        ok_run, _ = state.stop_gate.run_if_valid(gen, inj.move_rel_raw, dx, dy)
                 elif act == "click_here":
                     btn = str(msg.get("button") or "left")
                     btn = btn if btn in ("left", "right", "middle") else "left"
@@ -427,8 +435,33 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                             "exec_message": "请在确认卡片中核对电脑操作",
                         }
                 else:
-                    cmd_res = await state.launcher.execute_command(transcript, confirm=False)
-                    if not cmd_res.get("ok") and "不可达" in str(cmd_res.get("message") or ""):
+                    cmd_res: dict[str, Any] | None = None
+                    # 1) Sub-10ms game & PC input reflex layer (zero LLM lag!)
+                    reflex = parse_fast_reflex_action(transcript)
+                    if reflex is not None:
+                        m_res = await asyncio.to_thread(
+                            execute_input_macro,
+                            reflex["steps"],
+                            injector=state.executor.injector,
+                            stop_gate=state.stop_gate,
+                            generation=gen,
+                        )
+                        cmd_res = {
+                            "ok": bool(m_res.get("ok")),
+                            "message": str(m_res.get("summary") or reflex["label"]),
+                        }
+                    # 2) Sub-20ms instant desktop website/app open or built-in Windows control
+                    if cmd_res is None:
+                        d_plan = detect_instant_desktop_action(transcript, launcher_dir=Path(state.cfg.launcher_dir))
+                        if d_plan is not None:
+                            ok_open = await asyncio.to_thread(
+                                execute_instant_desktop_action,
+                                d_plan,
+                                stop_gate=state.stop_gate,
+                                generation=gen,
+                            )
+                            cmd_res = {"ok": ok_open, "message": str(d_plan.get("reply") or f"已打开 {d_plan.get('title', '')}")}
+                    if cmd_res is None:
                         builtin = await asyncio.to_thread(
                             execute_builtin_voice_command,
                             transcript,
@@ -441,13 +474,24 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                         )
                         if builtin is not None:
                             cmd_res = builtin
-                        else:
-                            cmd_res = {
-                                "ok": False,
-                                "message": f"已听清「{transcript[:30]}」（非内置直控命令，可切到 AI 助手执行）",
-                            }
+                    # 3) Local launcher command fallback
+                    if cmd_res is None:
+                        lr = await state.launcher.execute_command(transcript, confirm=False)
+                        if lr.get("ok"):
+                            cmd_res = lr
+                    # 4) Full J.A.R.V.I.S. autonomous PC/game/vision brain for ANY complex operation!
+                    if cmd_res is None and not (state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel):
+                        tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
+                        jres = await state.voice_hub.jarvis.process(transcript, tools=tools)
+                        if jres.get("ok"):
+                            cmd_res = {"ok": True, "message": str(jres.get("reply") or "已执行")[:120]}
+                    if cmd_res is None:
+                        cmd_res = {
+                            "ok": False,
+                            "message": f"已听清「{transcript[:30]}」，请重试或切到工作台执行",
+                        }
                     state.power.touch()
-                    state.brain.request_immediate_frame()
+                    state.brain.request_immediate_frame(from_input=True)
                     state.bus.publish("command.result", text=transcript, risk="low", result=cmd_res)
                     executed_payload = {
                         "executed": True,
@@ -597,30 +641,36 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                     quality_event.clear()
 
                 idle_s = state.brain.seconds_since_last_input()
+                in_fast_motion = (
+                    idle_s < 0.35
+                    and user_quality in ("auto", "smooth", "hd")
+                )
                 want_settle = (
-                    user_quality == "auto"
+                    not in_fast_motion
+                    and user_quality in ("auto", "hd")
                     and not is_remote
-                    and effective_tier in ("smooth", "turbo")
-                    and idle_s >= 0.35
+                    and effective_tier in ("smooth", "turbo", "hd")
+                    and idle_s >= 0.38
                     and last_seq > 0
                     and sent_settle_for_seq != last_seq
                 )
+                desired_tier = "turbo" if in_fast_motion else ("hd" if want_settle else effective_tier)
 
                 frame = state.brain.latest_frame
-                if frame is None or (not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == effective_tier):
+                if frame is None or (not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == desired_tier):
                     frame = await state.brain.wait_next_frame(last_seq, timeout=0.25)
                     if frame is None and (want_settle or quality_event.is_set()):
                         frame = state.brain.latest_frame
                 if frame is None:
                     continue
-                if not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == effective_tier:
+                if not quality_changed and frame.seq == last_seq and not want_settle and last_sent_tier == desired_tier:
                     continue
 
-                send_tier = "hd" if want_settle else effective_tier
+                send_tier = desired_tier
                 snap_gen = quality_gen
                 # Avoid sending a downscaled cached frame when viewer requests a higher tier without raw match
                 frame = state.brain.latest_frame
-                if frame is not None and (quality_changed or last_seq < 0):
+                if frame is not None and (quality_changed or want_settle or last_seq < 0):
                     tier_rank = TIER_CODES.get(send_tier, 2)
                     frame_rank = TIER_CODES.get(frame.quality_tier, 2)
                     raw_matches = (
@@ -629,7 +679,7 @@ def register_remote_routes(app: FastAPI, state: PilotAppState, auth: AuthContext
                         and state.brain._latest_raw[1] == state.brain.viewport_version
                     )
                     if tier_rank > frame_rank and not raw_matches:
-                        fresh = await state.brain.push_single_frame()
+                        fresh = await state.brain.push_single_frame(prefer_raw=True)
                         if fresh is not None:
                             frame = fresh
                 if frame is None:

@@ -75,6 +75,7 @@ data class PilotUiState(
     val activePanel: String = "none", // none | trackpad | keyboard | remote
     val trackpadSubMode: String = "pad", // pad | wasd
     val trackpadSensitivity: Int = 1, // 0 = 精细, 1 = 标准, 2 = 快速
+    val trackpadGameRawMode: Boolean = false, // true = raw relative MOUSEEVENTF_MOVE for 3D games
     val wasdMode: String = "mouse", // mouse | wasd | arrows
     val wasdStepLevel: Int = 1, // 0 = 2px, 1 = 8px, 2 = 24px
     val inputWsConnected: Boolean = false,
@@ -157,6 +158,7 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingRelX = AtomicInteger(0)
     private val pendingRelY = AtomicInteger(0)
     private var relFlushJob: Job? = null
+    private var inputWsReconnectJob: Job? = null
     private var inputWs: WebSocket? = null
     private var screenWs: WebSocket? = null
     private var inputWsBaseUrl: String = ""
@@ -1331,11 +1333,20 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 inputWs = null
                 inputWsBaseUrl = ""
                 _ui.update { it.copy(inputWsConnected = false) }
+                if (inForeground && store.isPaired && (_ui.value.activePanel == "trackpad" || _ui.value.activePanel == "keyboard" || _ui.value.fullscreen)) {
+                    inputWsReconnectJob?.cancel()
+                    inputWsReconnectJob = viewModelScope.launch {
+                        delay(600)
+                        if (inForeground && store.isPaired) ensureInputSocket()
+                    }
+                }
             },
         )
     }
 
     private fun closeInputSocket() {
+        inputWsReconnectJob?.cancel()
+        inputWsReconnectJob = null
         val ws = inputWs
         inputWs = null
         inputWsOpen = false
@@ -1379,6 +1390,13 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
         val clamped = level.coerceIn(0, 2)
         trackpadAcc.reset()
         _ui.update { it.copy(trackpadSensitivity = clamped) }
+    }
+
+    fun toggleTrackpadGameRawMode() {
+        val next = !_ui.value.trackpadGameRawMode
+        trackpadAcc.reset()
+        _ui.update { it.copy(trackpadGameRawMode = next) }
+        showToast(if (next) "已开启 3D 游戏视角模式（原始相对鼠标）" else "已切回普通桌面光标模式")
     }
 
     fun setWasdMode(mode: String) {
@@ -1465,8 +1483,9 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sendRelativeDeltaImmediate(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
-        if (sendWsInput("""{"a":"move_rel","dx":$dx,"dy":$dy}""")) return
-        viewModelScope.launch { api.sendTouchInput("move_rel", dx = dx, dy = dy) }
+        val act = if (_ui.value.trackpadGameRawMode) "move_rel_raw" else "move_rel"
+        if (sendWsInput("""{"a":"$act","dx":$dx,"dy":$dy}""")) return
+        viewModelScope.launch { api.sendTouchInput(act, dx = dx, dy = dy) }
     }
 
     fun updateImeText(text: String) {
@@ -1522,12 +1541,17 @@ class PilotViewModel(app: Application) : AndroidViewModel(app) {
                 val rx = pendingRelX.getAndSet(0)
                 val ry = pendingRelY.getAndSet(0)
                 if ((_ui.value.activePanel != "trackpad" && !_ui.value.fullscreen) || _ui.value.status?.estopLocked == true) break
+                val act = if (_ui.value.trackpadGameRawMode) "move_rel_raw" else "move_rel"
                 if (rx != 0 || ry != 0) {
-                    if (!sendWsInput("""{"a":"move_rel","dx":$rx,"dy":$ry}""")) {
-                        api.sendTouchInput("move_rel", dx = rx, dy = ry)
+                    if (sendWsInput("""{"a":"$act","dx":$rx,"dy":$ry}""")) {
+                        delay(10) // 100Hz ultra-low-latency WebSocket streaming
+                    } else {
+                        api.sendTouchInput(act, dx = rx, dy = ry)
+                        delay(24)
                     }
+                } else {
+                    delay(10)
                 }
-                delay(16) // 60Hz coalescing (<20ms LAN response!)
             }
         }
     }

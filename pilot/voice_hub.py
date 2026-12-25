@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .desktop_actions import detect_instant_desktop_action, execute_builtin_voice_command, execute_instant_desktop_action
+from .game_actions import execute_input_macro, parse_fast_reflex_action
 from .jarvis import JarvisBrain
 from .mic_recorder import (
     BITS_PER_SAMPLE,
@@ -548,12 +549,12 @@ class WakeWordVadListener:
                         chunk = raw_bufs[idx].raw[:n]
                         lvl = compute_pcm16_level(chunk)
                         self._level = lvl
-                        thresh = max(0.11, min(0.42, noise_floor * 2.5 + 0.06))
+                        thresh = max(0.16, min(0.45, noise_floor * 3.0 + 0.08))
                         if not in_speech:
                             pre_roll.append(chunk)
                             if lvl > thresh:
                                 hot_frames += 1
-                                if hot_frames >= 2:
+                                if hot_frames >= 3:
                                     in_speech = True
                                     self._in_speech = True
                                     silent_frames = 0
@@ -570,7 +571,7 @@ class WakeWordVadListener:
                             else:
                                 silent_frames += 1
                             dur_s = (len(seg_chunks) * _CHUNK_BYTES) / float(BYTES_PER_SEC)
-                            if silent_frames >= 15 or dur_s >= 14.0:  # 750ms silence or 14s cap
+                            if silent_frames >= 10 or dur_s >= 14.0:  # 500ms silence or 14s cap
                                 pcm = b"".join(seg_chunks)
                                 seg_chunks = []
                                 in_speech = False
@@ -1019,8 +1020,8 @@ class DesktopVoiceHub:
         if use_vad_stop and self._loop is not None:
             st = await asyncio.to_thread(
                 self.state.mic.start,
-                auto_stop_silence_s=0.95,
-                no_speech_timeout_s=9.0,
+                auto_stop_silence_s=0.55,
+                no_speech_timeout_s=8.0,
                 on_auto_stop=self._on_mic_auto_stop,
             )
         else:
@@ -1166,67 +1167,97 @@ class DesktopVoiceHub:
                 if tts_on:
                     self.tts.speak(f"已为您切换到{tname}，{self._honorific()}。", clean=False)
         elif smart_route and auto_execute:
-            # Primary J.A.R.V.I.S. autonomous LLM tool-calling brain (Qwen2.5 + Qwen3-VL vision + 10 tools!)
             _woke, clean_for_jarvis = strip_wake_prefix(transcript)
             jarvis_input = clean_for_jarvis if _woke and clean_for_jarvis else transcript
-            jres = await self.jarvis.process(jarvis_input, tools=tools)
-            if jres.get("ok"):
-                executed = True
-                reply_txt = str(jres.get("reply") or "").strip()
-                trace = jres.get("tool_trace") or []
-                rkind = "jarvis"
-                route["kind"] = "jarvis"
-                route["target_agent"] = "ollama"
-                route["target_name"] = "贾维斯"
-                route["reason"] = (
-                    " · ".join(str(x.get("label") or "").replace("正在", "已") for x in trace[:2])
-                    if trace
-                    else "贾维斯已回复"
-                )
-                exec_message = reply_txt[:80] or route["reason"]
-                if tts_on and reply_txt:
-                    self.tts.speak(reply_txt)
-                elif trace:
-                    play_hud_chime("done")
-            else:
-                # Graceful fallback to deterministic fast-path if Ollama is temporarily offline
-                if rkind == "instant_desktop" and route.get("desktop_plan"):
+
+            # 0-LLM Sub-10ms Reflex Layer: real-time game controls, keys, mouse & instant desktop/media!
+            reflex = parse_fast_reflex_action(jarvis_input)
+            if reflex is not None:
+                try:
+                    gen = self.state.stop_gate.snapshot()
+                    m_res = await asyncio.to_thread(
+                        execute_input_macro,
+                        reflex["steps"],
+                        injector=self.state.executor.injector,
+                        stop_gate=self.state.stop_gate,
+                        generation=gen,
+                    )
+                    executed = bool(m_res.get("ok"))
+                    rkind = "game_reflex"
+                    route["kind"] = "game_reflex"
+                    route["reason"] = f"极速直控 → {reflex['label']}"
+                    exec_message = str(m_res.get("summary") or reflex["label"])
+                    if executed:
+                        self.state.power.touch()
+                        self.state.brain.request_immediate_frame(from_input=True)
+                        play_hud_chime(str(reflex.get("chime") or "done"))
+                except ControlLockedError as exc:
+                    exec_message = str(exc)
+            elif rkind == "instant_desktop" and route.get("desktop_plan"):
+                try:
+                    gen = self.state.stop_gate.snapshot()
+                    committed = await asyncio.to_thread(
+                        execute_instant_desktop_action,
+                        route["desktop_plan"],
+                        stop_gate=self.state.stop_gate,
+                        generation=gen,
+                    )
+                    executed = committed
+                    exec_message = str(route["desktop_plan"].get("reply") or route.get("reason") or "已执行")
+                    if committed:
+                        self.state.power.touch()
+                        self.state.brain.request_immediate_frame(from_input=True)
+                        if tts_on and route.get("spoken_ack"):
+                            self.tts.speak(str(route["spoken_ack"]), clean=False)
+                        else:
+                            play_hud_chime("done")
+                except ControlLockedError as exc:
+                    exec_message = str(exc)
+            elif rkind == "builtin_pc_cmd":
+                cmd_text = str(route.get("payload") or "").strip()
+                if cmd_text and classify_command(cmd_text).level == "low":
                     try:
                         gen = self.state.stop_gate.snapshot()
-                        committed = await asyncio.to_thread(
-                            execute_instant_desktop_action,
-                            route["desktop_plan"],
+                        builtin = await asyncio.to_thread(
+                            execute_builtin_voice_command,
+                            cmd_text,
+                            injector=self.state.executor.injector,
                             stop_gate=self.state.stop_gate,
                             generation=gen,
+                            launcher_dir=Path(self.state.cfg.launcher_dir),
+                            allow_high_risk=False,
                         )
-                        executed = committed
-                        exec_message = str(route["desktop_plan"].get("reply") or route.get("reason") or "已执行")
-                        if committed and tts_on and route.get("spoken_ack"):
-                            self.tts.speak(str(route["spoken_ack"]), clean=False)
+                        if builtin is not None:
+                            pc_cmd_result = builtin
+                            executed = bool(builtin.get("ok"))
+                            exec_message = str(builtin.get("message") or "已执行")
+                            if executed:
+                                self.state.power.touch()
+                                self.state.brain.request_immediate_frame(from_input=True)
+                                play_hud_chime("done")
                     except ControlLockedError as exc:
                         exec_message = str(exc)
-                elif rkind == "builtin_pc_cmd":
-                    cmd_text = str(route.get("payload") or "").strip()
-                    if cmd_text and classify_command(cmd_text).level == "low":
-                        try:
-                            gen = self.state.stop_gate.snapshot()
-                            builtin = await asyncio.to_thread(
-                                execute_builtin_voice_command,
-                                cmd_text,
-                                injector=self.state.executor.injector,
-                                stop_gate=self.state.stop_gate,
-                                generation=gen,
-                                launcher_dir=Path(self.state.cfg.launcher_dir),
-                                allow_high_risk=False,
-                            )
-                            if builtin is not None:
-                                pc_cmd_result = builtin
-                                executed = bool(builtin.get("ok"))
-                                exec_message = str(builtin.get("message") or "已执行")
-                                if executed and tts_on:
-                                    self.tts.speak(exec_message, clean=False)
-                        except ControlLockedError as exc:
-                            exec_message = str(exc)
+            else:
+                # Primary J.A.R.V.I.S. autonomous LLM brain (~200-450ms warm on RTX 4060!)
+                jres = await self.jarvis.process(jarvis_input, tools=tools)
+                if jres.get("ok"):
+                    executed = True
+                    reply_txt = str(jres.get("reply") or "").strip()
+                    trace = jres.get("tool_trace") or []
+                    rkind = "jarvis"
+                    route["kind"] = "jarvis"
+                    route["target_agent"] = "ollama"
+                    route["target_name"] = "贾维斯"
+                    route["reason"] = (
+                        " · ".join(str(x.get("label") or "").replace("正在", "已") for x in trace[:2])
+                        if trace
+                        else "贾维斯已回复"
+                    )
+                    exec_message = reply_txt[:80] or route["reason"]
+                    if tts_on and reply_txt:
+                        self.tts.speak(reply_txt)
+                    elif trace:
+                        play_hud_chime("done")
                 else:
                     exec_message = str(jres.get("error") or "贾维斯大脑暂不可用")
         elif rkind == "instant_desktop" and route.get("desktop_plan") and auto_execute:

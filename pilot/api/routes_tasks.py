@@ -13,7 +13,8 @@ from fastapi.responses import JSONResponse
 
 from .. import __version__
 from ..agents.router import ModelUnsupportedError
-from ..desktop_actions import execute_builtin_voice_command
+from ..desktop_actions import detect_instant_desktop_action, execute_builtin_voice_command, execute_instant_desktop_action
+from ..game_actions import execute_input_macro, parse_fast_reflex_action
 from ..security import classify_command
 from ..stop_gate import ControlLockedError
 from ..wake import set_clipboard_text
@@ -581,8 +582,28 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
                 },
             )
 
-        result = await state.launcher.execute_command(text, confirm=False)
-        if not result.get("ok") and "不可达" in str(result.get("message") or ""):
+        result: dict[str, Any] | None = None
+        reflex = parse_fast_reflex_action(text)
+        if reflex is not None:
+            m_res = await asyncio.to_thread(
+                execute_input_macro,
+                reflex["steps"],
+                injector=state.executor.injector,
+                stop_gate=state.stop_gate,
+                generation=gen,
+            )
+            result = {"ok": bool(m_res.get("ok")), "message": str(m_res.get("summary") or reflex["label"])}
+        if result is None:
+            d_plan = detect_instant_desktop_action(text, launcher_dir=Path(state.cfg.launcher_dir))
+            if d_plan is not None:
+                ok_open = await asyncio.to_thread(
+                    execute_instant_desktop_action,
+                    d_plan,
+                    stop_gate=state.stop_gate,
+                    generation=gen,
+                )
+                result = {"ok": ok_open, "message": str(d_plan.get("reply") or f"已打开 {d_plan.get('title', '')}")}
+        if result is None:
             builtin = await asyncio.to_thread(
                 execute_builtin_voice_command,
                 text,
@@ -595,8 +616,19 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
             )
             if builtin is not None:
                 result = builtin
-            else:
-                result = {"ok": False, "message": f"暂不支持该直控命令：「{text[:30]}」（可切换到 AI 助手执行复杂任务）"}
+        if result is None:
+            lr = await state.launcher.execute_command(text, confirm=False)
+            if lr.get("ok"):
+                result = lr
+        if result is None and not (state.is_public_tunnel(request) and state.cfg.disable_high_risk_on_public_tunnel):
+            tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
+            jres = await state.voice_hub.jarvis.process(text, tools=tools)
+            if jres.get("ok"):
+                result = {"ok": True, "message": str(jres.get("reply") or "已执行")[:120]}
+        if result is None:
+            result = {"ok": False, "message": f"暂不支持该直控命令：「{text[:30]}」（可切换到 AI 助手执行复杂任务）"}
+        state.power.touch()
+        state.brain.request_immediate_frame(from_input=True)
         state.ledger.audit(
             actor=actor,
             action="command_exec",

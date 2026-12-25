@@ -72,6 +72,7 @@ class PilotApi(
     private val streamClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     /** Fast endpoint probe client so dead LAN/VPN IPs fail in ~2.5s instead of blocking 8-16s. */
@@ -1334,7 +1335,10 @@ class PilotApi(
         try {
             coroutineScope {
                 val decoderJob = launch(Dispatchers.Default) {
-                    val opts = BitmapFactory.Options().apply {
+                    val fastOpts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    val crispOpts = BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
                     for (raw in latestFrames) {
@@ -1344,8 +1348,14 @@ class PilotApi(
                         if (!VoiceAndScreenLogic.shouldAcceptFrame(parsed, expGen)) {
                             continue
                         }
+                        val useFast = parsed.tier == "turbo" && !parsed.isSettleCrisp
                         val t0 = System.nanoTime()
-                        val bmp = BitmapFactory.decodeByteArray(parsed.jpegBytes, 0, parsed.jpegBytes.size, opts)
+                        val bmp = BitmapFactory.decodeByteArray(
+                            parsed.jpegBytes,
+                            0,
+                            parsed.jpegBytes.size,
+                            if (useFast) fastOpts else crispOpts,
+                        )
                         val decodeMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(0)
                         if (bmp != null) {
                             onFramePacket(

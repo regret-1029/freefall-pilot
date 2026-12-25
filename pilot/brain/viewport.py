@@ -16,6 +16,7 @@ from PIL import Image
 from ..win_input import (
     CapturedFrame,
     capture_raw_screen,
+    capture_scaled_screen_jpeg,
     capture_screen_jpeg,
     encode_frame_jpeg,
     focus_window_by_hwnd as _default_focus_hwnd,
@@ -25,9 +26,9 @@ from ..win_input import (
 logger = logging.getLogger("pilot.brain")
 
 TIER_PRESETS: dict[str, tuple[int, int, int]] = {
-    "turbo": (1024, 56, 2),
-    "smooth": (1280, 68, 2),
-    "hd": (1920, 86, 0),
+    "turbo": (960, 54, 2),
+    "smooth": (1280, 64, 2),
+    "hd": (1920, 84, 0),
     "native": (3840, 94, 0),
 }
 TIER_CODES: dict[str, int] = {
@@ -256,14 +257,40 @@ class ViewportCaptureMixin:
         frame = self._latest_frame
         return frame if (frame is not None and frame.seq != last_seq) else None
 
-    def _invoke_capture(self, seq: int, target_hwnd: int | None) -> tuple[CapturedFrame | None, Any]:
-        """Return (primary_frame, optional_raw_capture) so multi-tier viewers share a single OS grab."""
+    def _invoke_capture(self, seq: int, target_hwnd: int | None, *, prefer_raw: bool = False) -> tuple[CapturedFrame | None, Any]:
+        """Return (primary_frame, optional_raw_capture).
+
+        During active mobile streaming & trackpad interaction, uses the single-pass Win32 GDI
+        StretchBlt fast path (~32ms total vs ~95ms full mss + PIL downscale) so cursor latency
+        stays crisp and responsive. Falls back to full raw capture for multi-viewer or HD/native frames.
+        """
         if getattr(self, "_uses_default_capture", False) and self._capture_fn == self._default_capture:
+            streaming = self.active_mjpeg_viewers > 0
+            recent_input = self.seconds_since_last_input() < 0.42
+            with self._viewport_lock:
+                viewer_count = len(self._stream_viewers)
+            tier = self._primary_capture_tier() if streaming else "smooth"
+            if streaming and recent_input and not prefer_raw and tier != "native":
+                tier = "turbo"
+            if prefer_raw and tier in ("turbo", "smooth"):
+                tier = "hd"
+            max_edge, jq, sub = TIER_PRESETS.get(tier, TIER_PRESETS["smooth"])
+
+            if not prefer_raw and streaming and viewer_count <= 1 and tier in ("turbo", "smooth"):
+                frame = capture_scaled_screen_jpeg(
+                    seq,
+                    max_edge=max_edge,
+                    jpeg_quality=jq,
+                    subsampling=sub,
+                    target_hwnd=target_hwnd,
+                    draw_cursor=True,
+                    quality_tier=tier,
+                )
+                return frame, None
+
             raw = capture_raw_screen(target_hwnd=target_hwnd, draw_cursor=True)
             if raw is None:
                 return None, None
-            tier = self._primary_capture_tier() if self.active_mjpeg_viewers > 0 else "hd"
-            max_edge, jq, sub = TIER_PRESETS.get(tier, TIER_PRESETS["smooth"])
             frame = encode_frame_jpeg(
                 raw,
                 seq,
@@ -271,7 +298,7 @@ class ViewportCaptureMixin:
                 jpeg_quality=jq,
                 subsampling=sub,
                 draw_cursor=True,
-                fast_scale=self.active_mjpeg_viewers > 0,
+                fast_scale=streaming,
                 quality_tier=tier,
             )
             return frame, raw
@@ -399,13 +426,13 @@ class ViewportCaptureMixin:
     def latest_frame(self) -> CapturedFrame | None:
         return self._latest_frame
 
-    async def push_single_frame(self, *, force_brain: bool = False) -> CapturedFrame | None:
+    async def push_single_frame(self, *, force_brain: bool = False, prefer_raw: bool = False) -> CapturedFrame | None:
         with self._viewport_lock:
             self._frame_seq += 1
             seq = self._frame_seq
             snap_version = self.viewport_version
             snap_hwnd = self.viewport_hwnd
-        frame, raw = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd)
+        frame, raw = await asyncio.to_thread(self._invoke_capture, seq, snap_hwnd, prefer_raw=prefer_raw)
         became_paused = False
         paused_payload: dict[str, Any] = {}
         with self._viewport_lock:
@@ -488,9 +515,13 @@ class ViewportCaptureMixin:
                 logger.debug("Frame capture error: %s", exc)
             elapsed = time.monotonic() - t0
             if self.active_mjpeg_viewers > 0:
-                q_cur = self._primary_capture_tier()
-                target_period = 0.045 if q_cur == "turbo" else (0.050 if q_cur == "smooth" else (0.055 if q_cur == "hd" else 0.058))
-                delay_s = max(0.004, target_period - elapsed)
+                if self.seconds_since_last_input() < 0.42:
+                    # Active trackpad / WASD motion: run immediately with minimal inter-frame sleep (~30-40fps!)
+                    delay_s = max(0.002, 0.025 - elapsed)
+                else:
+                    q_cur = self._primary_capture_tier()
+                    target_period = 0.033 if q_cur == "turbo" else (0.042 if q_cur == "smooth" else (0.052 if q_cur == "hd" else 0.056))
+                    delay_s = max(0.003, target_period - elapsed)
             elif self.watch_active:
                 delay_s = max(0.05, 0.8 - elapsed)
             else:

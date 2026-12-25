@@ -61,13 +61,29 @@ internal fun ControlDeck(vm: PilotViewModel, state: PilotUiState, modifier: Modi
                             DeckChip("WASD", state.trackpadSubMode == "wasd") { vm.setTrackpadSubMode("wasd") }
                         }
                         if (state.trackpadSubMode == "pad") {
-                            Row(
-                                Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                DeckChip("精细", state.trackpadSensitivity == 0) { vm.setTrackpadSensitivity(0) }
-                                DeckChip("标准", state.trackpadSensitivity == 1) { vm.setTrackpadSensitivity(1) }
-                                DeckChip("快速", state.trackpadSensitivity == 2) { vm.setTrackpadSensitivity(2) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    onClick = { vm.toggleTrackpadGameRawMode() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (state.trackpadGameRawMode) cs.primary else cs.surfaceVariant,
+                                ) {
+                                    Text(
+                                        "3D视角",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (state.trackpadGameRawMode) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (state.trackpadGameRawMode) cs.onPrimary else cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(12.dp)).background(cs.surfaceVariant).padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    DeckChip("精细", state.trackpadSensitivity == 0) { vm.setTrackpadSensitivity(0) }
+                                    DeckChip("标准", state.trackpadSensitivity == 1) { vm.setTrackpadSensitivity(1) }
+                                    DeckChip("快速", state.trackpadSensitivity == 2) { vm.setTrackpadSensitivity(2) }
+                                }
                             }
                         } else {
                             Row(
@@ -183,7 +199,7 @@ private fun PrecisionTrackpadBody(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        "$sensHint · ${if (state.inputWsConnected) "极速直连" else "标准通道"}",
+                        "${if (state.trackpadGameRawMode) "3D游戏原始鼠标" else sensHint} · ${if (state.inputWsConnected) "极速直连" else "重连中"}",
                         color = cs.onSurfaceVariant.copy(alpha = 0.72f),
                         fontSize = 11.sp,
                     )

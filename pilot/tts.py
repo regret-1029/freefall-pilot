@@ -197,8 +197,12 @@ def _detect_system_http_proxy() -> str | None:
     return None
 
 
+_LAST_GOOD_PROXY: str | None = "__unset__"
+
+
 def _synth_edge_mp3(text: str, voice: str, rate: str, pitch: str) -> bytes:
-    """Synthesize natural neural Chinese MP3 via edge-tts, auto-trying direct and system proxy."""
+    """Synthesize natural neural Chinese MP3 via edge-tts, remembering the fastest working proxy path."""
+    global _LAST_GOOD_PROXY
     import edge_tts  # type: ignore[import-untyped]
 
     async def _attempt(proxy: str | None) -> bytes:
@@ -210,14 +214,19 @@ def _synth_edge_mp3(text: str, voice: str, rate: str, pitch: str) -> bytes:
         return bytes(out)
 
     proxy = _detect_system_http_proxy()
-    candidates: list[str | None] = [None] if not proxy else [None, proxy]
+    if _LAST_GOOD_PROXY != "__unset__":
+        other = proxy if _LAST_GOOD_PROXY is None else None
+        candidates: list[str | None] = [_LAST_GOOD_PROXY] + ([other] if other != _LAST_GOOD_PROXY else [])
+    else:
+        candidates = [None] if not proxy else [None, proxy]
     last_exc: Exception | None = None
     loop = asyncio.new_event_loop()
     try:
         for prx in candidates:
             try:
-                data = loop.run_until_complete(asyncio.wait_for(_attempt(prx), timeout=8.0))
+                data = loop.run_until_complete(asyncio.wait_for(_attempt(prx), timeout=6.0))
                 if data:
+                    _LAST_GOOD_PROXY = prx
                     return data
             except Exception as exc:
                 last_exc = exc
@@ -478,7 +487,7 @@ class LocalTtsEngine:
             preset = self.voice_preset
             edge_voice, _lbl, rate, pitch = VOICE_PRESETS.get(preset, VOICE_PRESETS["jarvis"])
             if edge_voice:
-                for phrase in ("我在，先生，请讲。", "好的，先生。", "好的，有需要随时叫我，先生。"):
+                for phrase in ("我在，先生，请讲。", "好的，先生。", "已执行，先生。", "好的，有需要随时叫我，先生。"):
                     if self._closed:
                         return
                     key = (preset, phrase)
@@ -553,7 +562,7 @@ class LocalTtsEngine:
                         if mp3:
                             with self._lock:
                                 self._mp3_cache[cache_key] = mp3
-                                while len(self._mp3_cache) > 40:
+                                while len(self._mp3_cache) > 80:
                                     self._mp3_cache.popitem(last=False)
                     except Exception as exc:
                         logger.warning("Neural edge-tts failed (%s); falling back to offline SAPI", exc)

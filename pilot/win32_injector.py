@@ -33,6 +33,25 @@ MOUSEEVENTF_ABSOLUTE = 0x8000
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
+MAPVK_VK_TO_VSC = 0
+
+_SCAN_CACHE: dict[int, int] = {}
+
+
+def _vk_to_scancode(vk: int) -> int:
+    """Translate Win32 virtual key to hardware DirectInput scan code (cached)."""
+    if sys.platform != "win32" or not vk:
+        return 0
+    hit = _SCAN_CACHE.get(vk)
+    if hit is not None:
+        return hit
+    try:
+        sc = int(ctypes.windll.user32.MapVirtualKeyW(int(vk), MAPVK_VK_TO_VSC) or 0) & 0xFFFF
+    except Exception:
+        sc = 0
+    _SCAN_CACHE[vk] = sc
+    return sc
 
 WHEEL_DELTA = 120
 SM_XVIRTUALSCREEN = 76
@@ -133,8 +152,15 @@ VK_MAP: dict[str, int] = {
     "semicolon": 0xBA,
     "quote": 0xDE,
     "grave": 0xC0,
+    "tilde": 0xC0,
+    "backtick": 0xC0,
     "lbracket": 0xDB,
     "rbracket": 0xDD,
+    "printscreen": 0x2C,
+    "pause": 0x13,
+    "apps": 0x5D,
+    "menu": 0x5D,
+    **{f"num{i}": 0x60 + i for i in range(10)},
     "volume_mute": 0xAD,
     "volume_down": 0xAE,
     "volume_up": 0xAF,
@@ -268,6 +294,100 @@ class WinInputInjector:
         with self._lock:
             self._send([self._mouse(MOUSEEVENTF_MOVE, int(dx), int(dy))])
 
+    def move_rel_raw(
+        self,
+        dx: int,
+        dy: int,
+        *,
+        steps: int = 1,
+        duration_s: float = 0.0,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        """Genuine raw relative MOUSEEVENTF_MOVE delta (NO ABSOLUTE flag) for 3D/FPS game camera turning."""
+        tdx, tdy = int(dx), int(dy)
+        if tdx == 0 and tdy == 0:
+            return
+        n = max(1, int(steps))
+        if duration_s > 0.015 and n == 1:
+            n = max(2, min(60, int(round(duration_s * 90))))
+        if n <= 1:
+            with self._lock:
+                self._send([self._mouse(MOUSEEVENTF_MOVE, tdx, tdy)])
+            return
+        step_sleep = max(0.004, duration_s / float(n)) if duration_s > 0 else 0.008
+        sent_x = 0
+        sent_y = 0
+        for i in range(1, n + 1):
+            if stop_gate is not None and generation is not None and not stop_gate.is_valid(generation):
+                break
+            target_x = int(round(tdx * i / n))
+            target_y = int(round(tdy * i / n))
+            sx = target_x - sent_x
+            sy = target_y - sent_y
+            sent_x = target_x
+            sent_y = target_y
+            if sx or sy:
+                with self._lock:
+                    self._send([self._mouse(MOUSEEVENTF_MOVE, sx, sy)])
+            if i < n:
+                time.sleep(step_sleep)
+
+    def mouse_hold(
+        self,
+        button: str = "left",
+        duration_s: float = 0.5,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        """Hold a mouse button for `duration_s` (mining/shooting/charging/aiming), releasing safely on E-Stop."""
+        btn = button if button in ("left", "right", "middle") else "left"
+        dur = max(0.03, min(15.0, float(duration_s)))
+        if x is not None and y is not None:
+            self.mouse_down(x, y, btn)
+        else:
+            self.mouse_down_here(btn)
+        try:
+            deadline = time.monotonic() + dur
+            while time.monotonic() < deadline:
+                if stop_gate is not None and generation is not None and not stop_gate.is_valid(generation):
+                    break
+                time.sleep(min(0.02, max(0.002, deadline - time.monotonic())))
+        finally:
+            self.mouse_up_here(btn)
+
+    def mouse_drag(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        *,
+        button: str = "left",
+        duration_s: float = 0.25,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        """Smoothly drag from (x1, y1) to (x2, y2) in physical screen pixels."""
+        btn = button if button in ("left", "right", "middle") else "left"
+        steps = max(4, min(40, int(round(max(0.08, float(duration_s)) * 60))))
+        step_sleep = max(0.006, float(duration_s) / float(steps))
+        self.mouse_down(x1, y1, btn)
+        try:
+            time.sleep(0.025)
+            for i in range(1, steps + 1):
+                if stop_gate is not None and generation is not None and not stop_gate.is_valid(generation):
+                    break
+                frac = i / float(steps)
+                self.move(x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac)
+                time.sleep(step_sleep)
+            time.sleep(0.02)
+        finally:
+            self.mouse_up_here(btn)
+
     def click_here(self, button: str = "left", count: int = 1) -> None:
         down = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "middle": MOUSEEVENTF_MIDDLEDOWN}[button]
         up = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}[button]
@@ -338,32 +458,108 @@ class WinInputInjector:
         with self._lock:
             self._send(events)
 
-    def key_down(self, key_name: str) -> None:
-        vk = VK_MAP.get(key_name.lower())
+    def key_down(self, key_name: str, *, game_scancode: bool = False) -> None:
+        k = key_name.lower()
+        vk = VK_MAP.get(k)
         if vk is None:
             raise ValueError(f"unknown key: {key_name}")
+        scan = _vk_to_scancode(vk)
         flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+        if game_scancode and scan:
+            ev = self._key(vk=0, scan=scan, flags=flags | KEYEVENTF_SCANCODE)
+        else:
+            # Always include hardware scan code alongside wVk so BOTH desktop apps & DirectInput games work!
+            ev = self._key(vk=vk, scan=scan, flags=flags)
         with self._lock:
-            self._send([self._key(vk=vk, flags=flags)])
-            if key_name.lower() not in self.held.keys:
-                self.held.keys.append(key_name.lower())
+            self._send([ev])
+            if k not in self.held.keys:
+                self.held.keys.append(k)
 
-    def key_up(self, key_name: str) -> None:
-        vk = VK_MAP.get(key_name.lower())
+    def key_up(self, key_name: str, *, game_scancode: bool = False) -> None:
+        k = key_name.lower()
+        vk = VK_MAP.get(k)
         if vk is None:
             return
+        scan = _vk_to_scancode(vk)
         flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        if game_scancode and scan:
+            ev = self._key(vk=0, scan=scan, flags=flags | KEYEVENTF_SCANCODE)
+        else:
+            ev = self._key(vk=vk, scan=scan, flags=flags)
         with self._lock:
-            self._send([self._key(vk=vk, flags=flags)])
-            if key_name.lower() in self.held.keys:
-                self.held.keys.remove(key_name.lower())
+            self._send([ev])
+            if k in self.held.keys:
+                self.held.keys.remove(k)
 
-    def press_combo(self, keys: list[str]) -> None:
+    def press_combo(self, keys: list[str], *, hold_ms: int = 35, game_scancode: bool = False) -> None:
         for k in keys:
-            self.key_down(k)
-        time.sleep(0.02)
+            self.key_down(k, game_scancode=game_scancode)
+        time.sleep(max(0.015, min(0.5, hold_ms / 1000.0)))
         for k in reversed(keys):
-            self.key_up(k)
+            self.key_up(k, game_scancode=game_scancode)
+
+    def key_tap(
+        self,
+        key_name: str,
+        *,
+        count: int = 1,
+        hold_ms: int = 60,
+        interval_ms: int = 65,
+        game_scancode: bool = True,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        """Game-reliable key tap (default 60ms hold + hardware scan code so 60fps engines never drop presses)."""
+        n = max(1, min(30, int(count)))
+        hold_s = max(0.025, min(0.5, hold_ms / 1000.0))
+        gap_s = max(0.02, min(1.0, interval_ms / 1000.0))
+        for i in range(n):
+            if stop_gate is not None and generation is not None and not stop_gate.is_valid(generation):
+                break
+            self.key_down(key_name, game_scancode=game_scancode)
+            try:
+                time.sleep(hold_s)
+            finally:
+                self.key_up(key_name, game_scancode=game_scancode)
+            if i + 1 < n:
+                time.sleep(gap_s)
+
+    def combo_hold(
+        self,
+        keys: list[str],
+        duration_s: float = 1.0,
+        *,
+        game_scancode: bool = True,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        """Hold one or more keys (e.g. ['w'] or ['shift', 'w'] to sprint) for `duration_s`, StopGate-fenced."""
+        clean = [str(k).strip().lower() for k in keys if str(k).strip()]
+        if not clean:
+            return
+        dur = max(0.04, min(20.0, float(duration_s)))
+        for k in clean:
+            self.key_down(k, game_scancode=game_scancode)
+        try:
+            deadline = time.monotonic() + dur
+            while time.monotonic() < deadline:
+                if stop_gate is not None and generation is not None and not stop_gate.is_valid(generation):
+                    break
+                time.sleep(min(0.02, max(0.002, deadline - time.monotonic())))
+        finally:
+            for k in reversed(clean):
+                self.key_up(k, game_scancode=game_scancode)
+
+    def key_hold(
+        self,
+        key_name: str,
+        duration_s: float = 1.0,
+        *,
+        game_scancode: bool = True,
+        stop_gate: Any = None,
+        generation: int | None = None,
+    ) -> None:
+        self.combo_hold([key_name], duration_s, game_scancode=game_scancode, stop_gate=stop_gate, generation=generation)
 
     def type_unicode_char(self, ch: str) -> None:
         if ch == "\n":
@@ -398,8 +594,12 @@ class WinInputInjector:
         for k in keys:
             vk = VK_MAP.get(k)
             if vk is not None:
+                scan = _vk_to_scancode(vk)
                 flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+                evs = [self._key(vk=vk, scan=scan, flags=flags)]
+                if scan:
+                    evs.append(self._key(vk=0, scan=scan, flags=flags | KEYEVENTF_SCANCODE))
                 with self._lock:
-                    self._send([self._key(vk=vk, flags=flags)])
+                    self._send(evs)
                 released.append(k)
         return released
