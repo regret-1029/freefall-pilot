@@ -446,14 +446,38 @@
       text-overflow: ellipsis;
     }
     .crew-dot {
-      width: 6px;
-      height: 6px;
+      width: 6.5px;
+      height: 6.5px;
       border-radius: 50%;
       flex-shrink: 0;
     }
     .crew-dot.on { background: var(--tertiary); }
+    .crew-dot.idle { background: #64748b; opacity: 0.65; }
     .crew-dot.warn { background: var(--warn); }
+    .crew-dot.err { background: var(--error); }
     .crew-dot.off { background: var(--outline); }
+    .crew-dot.busy {
+      background: var(--secondary);
+      box-shadow: 0 0 0 0 rgba(34, 92, 196, 0.55);
+      animation: crewPulse 1.5s ease-out infinite;
+    }
+    @keyframes crewPulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 92, 196, 0.55); }
+      70% { box-shadow: 0 0 0 6px rgba(34, 92, 196, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 92, 196, 0); }
+    }
+    .crew-live-tag {
+      margin-left: auto;
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5.5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      line-height: 1.4;
+    }
+    .crew-live-tag.busy { background: var(--secondary-container); color: var(--secondary); }
+    .crew-live-tag.ok { background: var(--tertiary-container); color: var(--tertiary); }
+    .crew-live-tag.danger { background: var(--error-container); color: var(--error); }
     .crew-sub {
       font-size: 10.5px;
       color: var(--muted);
@@ -770,6 +794,226 @@
       gap: 7px;
     }
     .wb-compare-col .wb-actions { opacity: 1; margin-top: 4px; padding-top: 7px; border-top: 1px solid var(--line); }
+
+    /* Per-AI Real-Time Client Monitor View (v0.9.2) */
+    .client-banner-slot {
+      flex-shrink: 0;
+      padding: 10px 16px 0;
+      display: none;
+    }
+    .client-banner-slot.show { display: block; }
+    .client-live-wrap {
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .client-live-card {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--glass-strong);
+      border: 1px solid var(--line-strong);
+      border-radius: 15px;
+      padding: 9px 12px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .client-live-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .client-live-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .client-live-title .pill {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .client-live-source {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .client-live-time {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .client-live-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .client-mini-btn {
+      border: 1px solid var(--line);
+      background: var(--glass-subtle);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 3.5px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .client-mini-btn:hover { background: var(--surface-variant); border-color: var(--line-strong); }
+    .client-mini-btn.accent {
+      background: var(--secondary-container);
+      border-color: transparent;
+      color: var(--secondary);
+    }
+    .client-mini-btn.primary {
+      background: var(--primary);
+      border-color: transparent;
+      color: var(--on-primary);
+    }
+    .client-mirror-box {
+      position: relative;
+      border-radius: 11px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      background: #0b1120;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 120px;
+    }
+    .client-mirror-box img {
+      width: 100%;
+      height: auto;
+      display: block;
+      object-fit: contain;
+      max-height: 178px;
+      background: #0b1120;
+    }
+    .client-mirror-box.tall img { max-height: 360px; }
+    .client-mirror-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: rgba(11, 17, 32, 0.78);
+      backdrop-filter: blur(8px);
+      color: #f8fafc;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      pointer-events: none;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .client-mirror-badge .live-pip {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+    .client-mirror-badge.paused .live-pip { background: #f59e0b; }
+    .client-mirror-placeholder {
+      padding: 20px 14px;
+      font-size: 12px;
+      color: #94a3b8;
+      text-align: center;
+    }
+    .client-notice-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 11px;
+      border-radius: 11px;
+      background: var(--glass-subtle);
+      border: 1px dashed var(--line-strong);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .client-stream-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 0 2px;
+    }
+    .client-msg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+    .client-turn-user {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 3px;
+    }
+    .client-turn-ts {
+      font-size: 10.5px;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .client-status-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      align-self: flex-start;
+      max-width: 100%;
+      padding: 5.5px 11px;
+      border-radius: 12px;
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .client-status-ts {
+      opacity: 0.72;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .client-status-row.active {
+      background: var(--secondary-container);
+      border-color: transparent;
+      color: var(--secondary);
+      font-weight: 600;
+    }
+    .client-status-row.error {
+      background: var(--error-container);
+      border-color: transparent;
+      color: var(--error);
+      font-weight: 600;
+    }
+    .client-empty-note {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 18px 12px;
+      border-radius: 12px;
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
+    }
 
     /* Floating Capsule Composer */
     .wb-composer-wrap {
@@ -1645,7 +1889,7 @@
         <div class="brand-meta">
           <div class="brand-title-row">
             <span class="wordmark-text">掌舵</span>
-            <span class="ver-tag" id="sbVer">v0.9.1</span>
+            <span class="ver-tag" id="sbVer">v0.9.2</span>
           </div>
           <div class="live-sub" id="sbLiveBadge">
             <span class="live-dot"></span>
@@ -1726,11 +1970,14 @@
                   <span id="wbWorktreeLabel">Worktree 隔离</span>
                 </label>
                 <div class="seg" id="wbModeSeg">
-                  <button data-mode="single" class="active">单聊</button>
-                  <button data-mode="compare">对比</button>
+                  <button data-mode="client" class="active" title="实时查看当前选中 AI 客户端的对话消息与窗口画面">实况</button>
+                  <button data-mode="single" title="查看通过掌舵派发给全部 AI 的汇总时间线">总览</button>
+                  <button data-mode="compare" title="一句提问同时发给多个 AI 分栏对比">对比</button>
                 </div>
               </div>
             </div>
+
+            <div class="client-banner-slot" id="wbClientBanner"></div>
 
             <div class="wb-feed" id="wbFeed">
               <div class="wb-empty">
@@ -2305,6 +2552,11 @@
       return !!(window.pywebview && window.pywebview.api);
     }
 
+    function isWorkbenchVisible() {
+      const p = $("page-workbench");
+      return !!(p && p.classList.contains("active") && !document.hidden);
+    }
+
     // Navigation
     function switchPage(page) {
       document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
@@ -2314,7 +2566,12 @@
         mainEl.classList.toggle("wb-active", page === "workbench");
         if (page !== "workbench") mainEl.scrollTop = 0;
       }
-      if (page === "workbench") loadWorkbench();
+      if (page === "workbench") {
+        loadWorkbench();
+        syncClientLiveLoops();
+      } else {
+        stopClientLiveLoops();
+      }
       if (page === "orca") loadTools();
       if (page === "tasks") loadTasksAndDiag();
       if (page === "settings") syncNativeAutostart();
@@ -2327,7 +2584,7 @@
     $("inspOpenKanbanBtn").addEventListener("click", () => switchPage("tasks"));
     $("inspPreviewIslandBtn").addEventListener("click", () => $("previewIslandBtn").click());
     $("inspToggleCompareBtn").addEventListener("click", () => {
-      const next = wbMode === "compare" ? "single" : "compare";
+      const next = wbMode === "compare" ? "client" : "compare";
       const btn = document.querySelector(`#wbModeSeg button[data-mode="${next}"]`);
       if (btn) btn.click();
     });
@@ -2754,13 +3011,24 @@
     });
 
     // =========================================================================
-    // Multi-AI Collaborative Workbench (Scheme B Bento Glass) + 3-Column Kanban
+    // Multi-AI Collaborative Workbench (Scheme B Bento Glass) + Real-Time Client Monitor
     // =========================================================================
-    let wbMode = "single"; // "single" | "compare"
+    let wbMode = "client"; // "client" | "single" | "compare"
     let wbTools = [];
     let wbWakeApps = [];
     let wbTasks = [];
     let wbGit = { is_git: false };
+    let wbClientsLive = {};
+    let wbClientDetail = null;
+    let wbClientDetailAgent = "";
+    let wbClientMessagesCache = [];
+    let wbClientMsgSig = "";
+    let wbClientMirrorCollapsed = false;
+    let wbClientMirrorPaused = false;
+    let wbMirrorInFlight = false;
+    let wbClientPollTimer = null;
+    let wbMirrorPollTimer = null;
+    let wbCrewLivePollTimer = null;
     let wbSelectedAgent = "";
     let wbCompareAgents = [];
     let wbReplyTarget = null; // { local_id, agent }
@@ -2777,7 +3045,18 @@
     function shortNameOf(id) {
       const t = wbTools.find((x) => x.id === id);
       if (t) return t.short_name || t.name || id;
-      const fallback = { codex: "Codex", antigravity: "Antigravity", ollama: "Ollama", gemini: "Gemini", dsh: "DeepSeek", doubao: "豆包", workbuddy: "WorkBuddy", freefall: "Freefall" };
+      const fallback = {
+        codex: "Codex",
+        antigravity: "Antigravity",
+        ollama: "Ollama",
+        gemini: "Gemini",
+        dsh: "DeepSeek",
+        doubao: "豆包",
+        workbuddy: "WorkBuddy",
+        freefall: "Freefall",
+        chatgpt: "ChatGPT",
+        ccswitch: "云端代理",
+      };
       return fallback[String(id || "").toLowerCase()] || id;
     }
 
@@ -2878,7 +3157,7 @@
 
       if (cmpToggleBtn) {
         cmpToggleBtn.innerHTML = wbMode === "compare"
-          ? `<span>↩ 返回单助手对话</span><span style="color:var(--muted);">→</span>`
+          ? `<span>↩ 返回客户端实况</span><span style="color:var(--muted);">→</span>`
           : `<span>⚡ 切换同屏群发对比</span><span style="color:var(--muted);">→</span>`;
       }
 
@@ -2896,17 +3175,31 @@
         sendBtn.textContent = `并行群发 (${wbCompareAgents.length})`;
       } else {
         const tool = wbTools.find((t) => t.id === wbSelectedAgent);
+        const live = wbClientsLive[wbSelectedAgent] || {};
         sendBtn.textContent = wbReplyTarget ? `续聊 #${wbReplyTarget.local_id}` : "发送 ↑";
-        if (tool) {
+        if (wbMode === "single") {
+          const b = tool ? brandOf(tool.id) : { color: "#225CC4", glyph: "☰" };
+          activeBadge.style.background = b.color;
+          activeBadge.textContent = b.glyph;
+          activeTitle.textContent = tool ? `全部消息总览 · 默认发给 ${tool.short_name || tool.name}` : "全部 AI 消息总览";
+          hint.textContent = tool ? `当前发送目标：${tool.short_name || tool.name}（切到「实况」看单客户端实时动态）` : "请在左侧选择可用 AI 助手";
+        } else if (tool) {
           const b = brandOf(tool.id);
           activeBadge.style.background = b.color;
           activeBadge.textContent = b.glyph;
+          const badgeTxt = live.live_badge || (tool.transport === "window_relay" ? "桌面实况" : "本地直连");
+          activeTitle.textContent = `${tool.short_name || tool.name} · ${badgeTxt}`;
           const isRelay = tool.transport === "window_relay";
-          activeTitle.textContent = `${tool.short_name || tool.name} · ${isRelay ? "窗口投递" : "直连回传"}`;
           const cleanModel = (tool.model_label && !/未回传/.test(tool.model_label)) ? tool.model_label : "";
           hint.textContent = isRelay
-            ? `投递至 ${tool.short_name} 窗口，悬停左侧可一键分屏`
-            : cleanModel;
+            ? `自动同步 ${tool.short_name} 客户端实况，下方可直接投递指令`
+            : (cleanModel || `实时同步 ${tool.short_name} 本地会话流`);
+        } else if (wbSelectedAgent) {
+          const b = brandOf(wbSelectedAgent);
+          activeBadge.style.background = b.color;
+          activeBadge.textContent = b.glyph;
+          activeTitle.textContent = `${shortNameOf(wbSelectedAgent)} · ${live.live_badge || "桌面窗口实况"}`;
+          hint.textContent = "桌面停靠客户端：上方可实时监控窗口画面，支持切到前台或左右分屏";
         } else {
           activeTitle.textContent = "多 AI 协同工作台";
           hint.textContent = "请在左侧选择可用 AI 助手";
@@ -2935,12 +3228,43 @@
         }
       }
 
-      if (wbReplyTarget && wbMode === "single") {
+      if (wbReplyTarget && wbMode !== "compare") {
         $("wbReplyBar").style.display = "flex";
         $("wbReplyText").textContent = `↳ 续聊 #${wbReplyTarget.local_id} (${shortNameOf(wbReplyTarget.agent)})`;
       } else {
         $("wbReplyBar").style.display = "none";
       }
+    }
+
+    function liveDotClassFor(live, available, status) {
+      const st = String(live?.live_state || "");
+      if (st === "busy") return "busy";
+      if (st === "error") return "err";
+      if (st === "active" || st === "window_open") return "on";
+      if (available) return "idle";
+      if (status === "installed_needs_setup") return "warn";
+      return "off";
+    }
+
+    function liveTagHtmlFor(live) {
+      const st = String(live?.live_state || "");
+      if (st === "busy") return `<span class="crew-live-tag busy">运行中</span>`;
+      if (st === "error") return `<span class="crew-live-tag danger">异常</span>`;
+      return "";
+    }
+
+    function liveSubTextFor(t, live) {
+      if (live && live.preview) {
+        const prefix = live.live_badge ? `${live.live_badge} · ` : "";
+        return `${prefix}${live.preview}`;
+      }
+      if (live && live.live_badge) return live.live_badge;
+      if (t) {
+        return t.available
+          ? (t.id === "ollama" && t.model_name ? t.model_name : (t.capabilities?.can_read_reply ? "本地直连回传" : "桌面窗口投递"))
+          : (t.status === "installed_needs_setup" ? "待配工作目录" : "未就绪");
+      }
+      return "桌面窗口切换";
     }
 
     function renderWorkbenchAgents() {
@@ -2953,8 +3277,16 @@
         $("sbLiveText").textContent = `本机在线 · :${lastLocalInfo.port}${wbAvailCount > 0 ? ` · ${wbAvailCount} AI 就绪` : ""}`;
       }
 
-      if (!wbSelectedAgent || !usable.some((t) => t.id === wbSelectedAgent && t.available)) {
-        const pref = usable.find((t) => t.available && t.capabilities?.can_read_reply) || usable.find((t) => t.available);
+      const dockableMap = Object.fromEntries(wbWakeApps.filter((w) => w.installed || w.running).map((w) => [w.app_id, w]));
+      const renderedIds = new Set(usable.map((t) => t.id));
+      const extraDocks = wbWakeApps.filter((w) => (w.installed || w.running) && !renderedIds.has(w.app_id));
+      const validSelection = usable.some((t) => t.id === wbSelectedAgent && t.available)
+        || (wbMode === "client" && extraDocks.some((w) => w.app_id === wbSelectedAgent));
+
+      if (!wbSelectedAgent || !validSelection) {
+        // Prefer an AI that is currently active/open (e.g., Antigravity / Codex) so live view is immediately rich
+        const livePref = usable.find((t) => t.available && ["busy", "active", "window_open"].includes(wbClientsLive[t.id]?.live_state));
+        const pref = livePref || usable.find((t) => t.available && t.capabilities?.can_read_reply) || usable.find((t) => t.available);
         if (pref) wbSelectedAgent = pref.id;
       }
       if (!wbCompareAgents.length) {
@@ -2962,25 +3294,23 @@
         wbCompareAgents = replyReady.length >= 2 ? replyReady.slice(0, 3) : usable.filter((t) => t.available && t.id !== "freefall").slice(0, 2).map((t) => t.id);
       }
 
-      const dockableMap = Object.fromEntries(wbWakeApps.filter((w) => w.installed || w.running).map((w) => [w.app_id, w]));
-      const renderedIds = new Set(usable.map((t) => t.id));
-
       let html = usable.map((t) => {
         const b = brandOf(t.id);
-        const sel = wbMode === "single" ? (wbSelectedAgent === t.id) : wbCompareAgents.includes(t.id);
-        const dotCls = t.available ? "on" : (t.status === "installed_needs_setup" ? "warn" : "off");
-        const subText = t.available
-          ? (t.id === "ollama" && t.model_name ? t.model_name : (t.capabilities?.can_read_reply ? "本地直连回传" : "桌面窗口投递"))
-          : (t.status === "installed_needs_setup" ? "待配工作目录" : "未就绪");
+        const live = wbClientsLive[t.id] || {};
+        const sel = wbMode === "compare" ? wbCompareAgents.includes(t.id) : (wbSelectedAgent === t.id);
+        const dotCls = liveDotClassFor(live, t.available, t.status);
+        const subText = liveSubTextFor(t, live);
+        const tip = [live.live_badge, live.preview, t.detail || t.role_desc].filter(Boolean).join(" · ");
         const canSplit = !!dockableMap[t.id];
         return `
-          <div class="crew-row ${sel ? "selected" : ""} ${t.available ? "" : "unavailable"}" data-aid="${esc(t.id)}" title="${esc(t.detail || t.role_desc || "")}">
+          <div class="crew-row ${sel ? "selected" : ""} ${t.available ? "" : "unavailable"}" data-aid="${esc(t.id)}" title="${esc(tip)}">
             <div class="crew-left">
               <span class="crew-badge" style="background:${b.color};">${b.glyph}</span>
               <div class="crew-info">
                 <div class="crew-name-row">
                   <span class="crew-name">${esc(t.short_name || t.name)}</span>
                   <span class="crew-dot ${dotCls}"></span>
+                  ${liveTagHtmlFor(live)}
                 </div>
                 <div class="crew-sub">${esc(subText)}</div>
               </div>
@@ -2993,19 +3323,25 @@
         `;
       }).join("");
 
-      // Include any extra installed desktop dock apps not already in wbTools (e.g. ChatGPT)
-      const extraDocks = wbWakeApps.filter((w) => (w.installed || w.running) && !renderedIds.has(w.app_id));
       if (extraDocks.length) {
         html += `<div class="crew-divider">窗口快捷停靠</div>` + extraDocks.map((w) => {
           const b = brandOf(w.app_id);
           const label = DOCK_LABELS[w.app_id] || w.short_label || w.name;
+          const live = wbClientsLive[w.app_id] || {};
+          const sel = wbMode === "client" && wbSelectedAgent === w.app_id;
+          const dotCls = liveDotClassFor(live, !!live.window_open, "");
+          const subText = liveSubTextFor(null, live);
           return `
-            <div class="crew-row" data-dock-focus="${esc(w.app_id)}" title="${esc(w.name)}：点击切到窗口，点右侧图标左右分屏">
+            <div class="crew-row ${sel ? "selected" : ""}" data-dock-focus="${esc(w.app_id)}" title="${esc(w.name)}：点击查看客户端窗口实况，点右侧图标左右分屏">
               <div class="crew-left">
                 <span class="crew-badge" style="background:${b.color};">${b.glyph}</span>
                 <div class="crew-info">
-                  <div class="crew-name-row"><span class="crew-name">${esc(label)}</span></div>
-                  <div class="crew-sub">桌面窗口切换</div>
+                  <div class="crew-name-row">
+                    <span class="crew-name">${esc(label)}</span>
+                    <span class="crew-dot ${dotCls}"></span>
+                    ${liveTagHtmlFor(live)}
+                  </div>
+                  <div class="crew-sub">${esc(subText)}</div>
                 </div>
               </div>
               <div class="crew-right">
@@ -3026,7 +3362,18 @@
       });
 
       box.querySelectorAll(".crew-row[data-dock-focus]").forEach((el) => {
-        el.addEventListener("click", () => window.dockApp(el.dataset.dockFocus, "focus"));
+        el.addEventListener("click", () => {
+          const did = el.dataset.dockFocus;
+          if (wbMode === "client") {
+            wbSelectedAgent = did;
+            wbReplyTarget = null;
+            renderWorkbenchAgents();
+            syncWorkbenchControls();
+            loadClientLiveDetail(did, { forceScroll: true });
+          } else {
+            window.dockApp(did, "focus");
+          }
+        });
       });
 
       box.querySelectorAll(".crew-row[data-aid]").forEach((el) => {
@@ -3042,7 +3389,7 @@
             toast(`${tool ? tool.short_name : aid} 当前不可用：${tool?.detail || "请先在 AI 中心配置"}`);
             return;
           }
-          if (wbMode === "single") {
+          if (wbMode !== "compare") {
             wbSelectedAgent = aid;
             if (wbReplyTarget && wbReplyTarget.agent !== aid) wbReplyTarget = null;
           } else {
@@ -3056,10 +3403,330 @@
           }
           renderWorkbenchAgents();
           syncWorkbenchControls();
+          if (wbMode === "client") {
+            loadClientLiveDetail(wbSelectedAgent, { forceScroll: true });
+          }
         });
       });
       syncWorkbenchControls();
     }
+
+    window.copyClientMsg = async (idx) => {
+      const item = wbClientMessagesCache[idx];
+      if (!item || !item.text) return;
+      try { await navigator.clipboard.writeText(item.text); toast("已复制消息内容"); }
+      catch { toast("复制失败，请手动选中文本"); }
+    };
+
+    window.toggleClientMirrorCollapse = () => {
+      wbClientMirrorCollapsed = !wbClientMirrorCollapsed;
+      if (wbClientDetail) renderClientLiveView(wbClientDetail, { forceScroll: false });
+      syncClientLiveLoops();
+    };
+
+    window.toggleClientMirrorPause = () => {
+      wbClientMirrorPaused = !wbClientMirrorPaused;
+      if (wbClientDetail) renderClientLiveView(wbClientDetail, { forceScroll: false });
+      syncClientLiveLoops();
+    };
+
+    function refreshClientMirrorFrame(agentId) {
+      if (wbMode !== "client" || wbClientMirrorPaused || wbClientMirrorCollapsed || !isWorkbenchVisible()) return;
+      if (!agentId || agentId !== wbSelectedAgent) return;
+      if (!wbClientDetail || !wbClientDetail.window || !wbClientDetail.window.can_mirror) return;
+      if (wbMirrorInFlight) return;
+      const img = $("wbClientMirrorImg");
+      if (!img) return;
+      wbMirrorInFlight = true;
+      const url = `/api/v1/workbench/clients/${encodeURIComponent(agentId)}/preview.jpg?t=${Date.now()}`;
+      const probe = new Image();
+      probe.onload = () => {
+        wbMirrorInFlight = false;
+        if (wbSelectedAgent !== agentId || wbMode !== "client") return;
+        const target = $("wbClientMirrorImg");
+        if (target) {
+          target.src = url;
+          target.style.display = "block";
+        }
+        const ph = $("wbClientMirrorPh");
+        if (ph) ph.style.display = "none";
+      };
+      probe.onerror = () => {
+        wbMirrorInFlight = false;
+        if (wbSelectedAgent === agentId && wbMode === "client") {
+          loadClientLiveDetail(agentId, { forceScroll: false }).catch(() => {});
+        }
+      };
+      probe.src = url;
+    }
+
+    function renderClientLiveView(detail, { forceScroll = false } = {}) {
+      if (wbMode !== "client" || !detail) return;
+      const banner = $("wbClientBanner");
+      const feed = $("wbFeed");
+      renderInspectorWorktrees();
+
+      const aid = String(detail.agent_id || wbSelectedAgent || "");
+      const win = detail.window || {};
+      const msgs = Array.isArray(detail.messages) ? detail.messages : [];
+      const b = brandOf(aid);
+      const isGui = !!detail.is_gui_client;
+      const showMirrorBox = !!(win.can_mirror && !wbClientMirrorCollapsed);
+      const tallMirror = isGui && !detail.has_transcript;
+      const dotCls = liveDotClassFor(detail, true, "");
+      const relUpdated = detail.updated_ts ? formatRelativeTime(detail.updated_ts) : "";
+      const pillCls = detail.live_state === "busy" ? "accent" : (detail.live_state === "error" ? "danger" : (detail.live_state === "active" || detail.live_state === "window_open" ? "ok" : ""));
+
+      if (banner) {
+        banner.classList.add("show");
+        const existingCard = banner.querySelector(`.client-live-card[data-client-card="${aid}"]`);
+        if (!existingCard) {
+          banner.innerHTML = `
+            <div class="client-live-card" data-client-card="${esc(aid)}">
+              <div class="client-live-head">
+                <div class="client-live-title">
+                  <span class="crew-dot ${dotCls}" id="wbClientDot"></span>
+                  <span class="client-live-source" id="wbClientSource">${esc(detail.source_label || shortNameOf(aid))}</span>
+                  <span class="pill ${pillCls}" id="wbClientBadge">${esc(detail.live_badge || "在线")}</span>
+                  <span class="client-live-time" id="wbClientTime">${esc(relUpdated)}</span>
+                </div>
+                <div class="client-live-actions" id="wbClientActions"></div>
+              </div>
+              <div id="wbClientMirrorSlot"></div>
+            </div>`;
+        } else {
+          const dotEl = $("wbClientDot");
+          if (dotEl) dotEl.className = `crew-dot ${dotCls}`;
+          const srcEl = $("wbClientSource");
+          if (srcEl) srcEl.textContent = detail.source_label || shortNameOf(aid);
+          const badEl = $("wbClientBadge");
+          if (badEl) {
+            badEl.className = `pill ${pillCls}`;
+            badEl.textContent = detail.live_badge || "在线";
+          }
+          const timeEl = $("wbClientTime");
+          if (timeEl) timeEl.textContent = relUpdated;
+        }
+      }
+
+      const existingWrap = feed.querySelector(`.client-live-wrap[data-client-view="${aid}"]`);
+      const wasNearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 96;
+      if (!existingWrap) {
+        wbClientMsgSig = "";
+        feed.innerHTML = `
+          <div class="client-live-wrap" data-client-view="${esc(aid)}">
+            <div class="client-stream-head" id="wbClientStreamHead"></div>
+            <div class="client-msg-list" id="wbClientMsgList"></div>
+          </div>`;
+      }
+
+      // Action buttons
+      const actEl = $("wbClientActions");
+      if (actEl) {
+        const btns = [];
+        if (win.open) {
+          btns.push(`<button type="button" class="client-mini-btn accent" onclick="dockApp('${esc(aid)}','focus')">切到前台</button>`);
+          btns.push(`<button type="button" class="client-mini-btn" onclick="dockApp('${esc(aid)}','split')">左右分屏</button>`);
+          if (win.can_mirror) {
+            btns.push(`<button type="button" class="client-mini-btn" onclick="toggleClientMirrorCollapse()">${wbClientMirrorCollapsed ? "展开画面" : "收起画面"}</button>`);
+            if (!wbClientMirrorCollapsed) {
+              btns.push(`<button type="button" class="client-mini-btn" onclick="toggleClientMirrorPause()">${wbClientMirrorPaused ? "继续刷新" : "暂停画面"}</button>`);
+            }
+          }
+        } else if (isGui) {
+          btns.push(`<button type="button" class="client-mini-btn primary" onclick="dockApp('${esc(aid)}','split')">启动并分屏</button>`);
+          btns.push(`<button type="button" class="client-mini-btn" onclick="dockApp('${esc(aid)}','focus')">打开窗口</button>`);
+        }
+        btns.push(`<button type="button" class="client-mini-btn" title="立即刷新实况" onclick="loadClientLiveDetail('${esc(aid)}',{forceScroll:false})">↻</button>`);
+        actEl.innerHTML = btns.join("");
+      }
+
+      // Mirror / window notice slot (preserve existing <img> node when already visible to avoid flicker!)
+      const mSlot = $("wbClientMirrorSlot");
+      if (mSlot) {
+        const hasLiveImg = !!mSlot.querySelector("#wbClientMirrorImg");
+        if (showMirrorBox) {
+          if (!hasLiveImg) {
+            mSlot.innerHTML = `
+              <div class="client-mirror-box ${tallMirror ? "tall" : ""}" id="wbClientMirrorBox" title="单击将窗口切到前台，双击一键左右分屏">
+                <div class="client-mirror-placeholder" id="wbClientMirrorPh">正在同步 ${esc(shortNameOf(aid))} 客户端实时窗口画面…</div>
+                <img id="wbClientMirrorImg" alt="${esc(shortNameOf(aid))} 实时窗口画面" style="display:none;" />
+                <span class="client-mirror-badge ${wbClientMirrorPaused ? "paused" : ""}" id="wbClientMirrorBadge">
+                  <span class="live-pip"></span>
+                  <span>${wbClientMirrorPaused ? "画面已暂停" : "实时窗口 · 1.8s"}</span>
+                </span>
+              </div>`;
+            const mBox = $("wbClientMirrorBox");
+            if (mBox) {
+              mBox.addEventListener("click", () => window.dockApp(aid, "focus"));
+              mBox.addEventListener("dblclick", (ev) => { ev.stopPropagation(); window.dockApp(aid, "split"); });
+            }
+            refreshClientMirrorFrame(aid);
+          } else {
+            const mBox = $("wbClientMirrorBox");
+            if (mBox) mBox.classList.toggle("tall", tallMirror);
+            const mBadge = $("wbClientMirrorBadge");
+            if (mBadge) {
+              mBadge.classList.toggle("paused", wbClientMirrorPaused);
+              mBadge.innerHTML = `<span class="live-pip"></span><span>${wbClientMirrorPaused ? "画面已暂停" : "实时窗口 · 1.8s"}</span>`;
+            }
+          }
+        } else if (win.open && win.minimized) {
+          mSlot.innerHTML = `
+            <div class="client-notice-box">
+              <span>窗口当前已最小化，Windows 无法后台截取最小化窗口画面。</span>
+              <button type="button" class="client-mini-btn accent" onclick="dockApp('${esc(aid)}','focus')">恢复并看画面</button>
+            </div>`;
+        } else if (win.open && wbClientMirrorCollapsed) {
+          mSlot.innerHTML = "";
+        } else if (!win.open && isGui) {
+          mSlot.innerHTML = `
+            <div class="client-notice-box">
+              <span>${esc(shortNameOf(aid))} 桌面客户端尚未打开；启动后此处会自动同步客户端实时画面。</span>
+              <button type="button" class="client-mini-btn primary" onclick="dockApp('${esc(aid)}','split')">一键启动并分屏</button>
+            </div>`;
+        } else {
+          mSlot.innerHTML = "";
+        }
+      }
+
+      // Stream header
+      const sh = $("wbClientStreamHead");
+      if (sh) {
+        if (detail.has_transcript) {
+          sh.innerHTML = `<span>客户端实时消息流（每 2.5 秒自动同步）</span><span>${msgs.length} 条动态</span>`;
+        } else {
+          sh.innerHTML = `<span>掌舵投递记录（桌面回复请看上方实时画面）</span><span>${msgs.length ? `${Math.ceil(msgs.length / 2)} 轮` : "暂无投递"}</span>`;
+        }
+      }
+
+      // Diff-checked message stream so text selection & scroll stay intact
+      const sig = JSON.stringify(msgs.map((m) => [m.role, m.status, m.ts, m.text]));
+      if (sig !== wbClientMsgSig) {
+        wbClientMsgSig = sig;
+        wbClientMessagesCache = msgs;
+        const listEl = $("wbClientMsgList");
+        if (listEl) {
+          if (!msgs.length) {
+            listEl.innerHTML = `<div class="client-empty-note">${
+              isGui
+                ? (win.open ? "桌面客户端已打开，实时回复内容直接显示在上方实时画面中；也可以在下方输入框给它发新消息。" : "打开该桌面客户端或在下方直接输入指令即可开始协同。")
+                : `当前 ${esc(shortNameOf(aid))} 暂无近期会话消息，在下方输入指令即可立即对话。`
+            }</div>`;
+          } else {
+            listEl.innerHTML = msgs.map((m, idx) => {
+              const relT = formatRelativeTime(m.ts);
+              if (m.role === "user") {
+                return `
+                  <div class="client-turn-user">
+                    <div class="msg-user-bubble selectable">${esc(m.text)}</div>
+                    ${relT ? `<div class="client-turn-ts">${esc(m.meta ? `${m.meta} · ${relT}` : relT)}</div>` : ""}
+                  </div>`;
+              }
+              if (m.role === "status") {
+                const stCls = m.status === "active" ? "active" : (m.status === "error" ? "error" : "");
+                const dotC = m.status === "active" ? "busy" : (m.status === "error" ? "err" : "idle");
+                return `
+                  <div class="client-status-row ${stCls}">
+                    <span class="crew-dot ${dotC}"></span>
+                    <span>${esc(m.text)}</span>
+                    ${relT ? `<span class="client-status-ts">· ${esc(relT)}</span>` : ""}
+                  </div>`;
+              }
+              const isJarvis = String(m.meta || "").includes("贾维斯");
+              const avatarBg = isJarvis ? "linear-gradient(135deg,#0ea5e9,#2563eb)" : b.color;
+              const avatarGlyph = isJarvis ? "◎" : b.glyph;
+              const displayName = isJarvis ? "贾维斯" : shortNameOf(aid);
+              const metaStr = [m.meta, relT].filter(Boolean).join(" · ");
+              const hasLocalId = Number.isInteger(m.local_id);
+              const canResume = hasLocalId && ["codex", "ollama", "freefall"].includes(aid);
+              return `
+                <div class="wb-msg" style="padding-bottom:10px;">
+                  <div class="msg-ai-row">
+                    <div class="msg-ai-avatar" style="background:${avatarBg};">${avatarGlyph}</div>
+                    <div class="msg-ai-body">
+                      <div class="msg-meta" title="${esc(m.ts || "")}">
+                        <span class="msg-agent-name">${esc(displayName)}</span>
+                        ${m.status === "active" ? `<span class="msg-status-tag accent">生成中…</span>` : ""}
+                        ${metaStr ? `<span>${esc(metaStr)}</span>` : ""}
+                      </div>
+                      <div class="wb-reply selectable">${formatReplyHtml(m.text)}</div>
+                      <div class="wb-actions ${m.worktree_path ? "always-visible" : ""}">
+                        <button class="action-chip" onclick="copyClientMsg(${idx})">复制</button>
+                        ${canResume ? `<button class="action-chip" onclick="startReplyTo(${m.local_id}, '${esc(aid)}')">追问续聊</button>` : ""}
+                        ${hasLocalId ? `<button class="action-chip accent" onclick="openHandoffModal(${m.local_id})">转交复查</button>` : ""}
+                        ${m.worktree_path ? `<button class="action-chip primary" onclick="openDiffModal(${m.local_id})">查看 Diff / 合并</button>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                </div>`;
+            }).join("");
+          }
+        }
+        if (forceScroll || wasNearBottom) {
+          requestAnimationFrame(() => { feed.scrollTop = feed.scrollHeight; });
+        }
+      }
+    }
+
+    async function loadClientLiveDetail(agentId = wbSelectedAgent, { forceScroll = false } = {}) {
+      if (wbMode !== "client" || !agentId) return;
+      const reqAgent = String(agentId);
+      try {
+        const r = await fetch(`/api/v1/workbench/clients/${encodeURIComponent(reqAgent)}/live?limit=20`);
+        if (!r.ok) return;
+        const d = await r.json();
+        if (!d.ok || wbMode !== "client" || wbSelectedAgent !== reqAgent) return;
+        wbClientDetail = d;
+        wbClientDetailAgent = reqAgent;
+        renderClientLiveView(d, { forceScroll });
+        syncClientLiveLoops();
+      } catch {}
+    }
+
+    async function pollCrewLiveSummary() {
+      if (!isWorkbenchVisible()) return;
+      try {
+        const r = await fetch("/api/v1/workbench/clients/live");
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d.ok && d.clients) {
+          wbClientsLive = d.clients;
+          renderWorkbenchAgents();
+        }
+      } catch {}
+    }
+
+    function stopClientLiveLoops() {
+      if (wbClientPollTimer) { clearInterval(wbClientPollTimer); wbClientPollTimer = null; }
+      if (wbMirrorPollTimer) { clearInterval(wbMirrorPollTimer); wbMirrorPollTimer = null; }
+    }
+
+    function syncClientLiveLoops() {
+      stopClientLiveLoops();
+      if (!isWorkbenchVisible() || wbMode !== "client" || !wbSelectedAgent) return;
+      wbClientPollTimer = setInterval(() => {
+        if (isWorkbenchVisible() && wbMode === "client" && wbSelectedAgent) {
+          loadClientLiveDetail(wbSelectedAgent, { forceScroll: false });
+        }
+      }, 2500);
+      if (!wbClientMirrorPaused && !wbClientMirrorCollapsed && wbClientDetail?.window?.can_mirror) {
+        wbMirrorPollTimer = setInterval(() => {
+          refreshClientMirrorFrame(wbSelectedAgent);
+        }, 1800);
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopClientLiveLoops();
+      else if (isWorkbenchVisible()) {
+        pollCrewLiveSummary();
+        if (wbMode === "client") {
+          loadClientLiveDetail(wbSelectedAgent, { forceScroll: false });
+        }
+        syncClientLiveLoops();
+      }
+    });
 
     function renderInspectorWorktrees() {
       const listEl = $("inspWorktreeList");
@@ -3082,6 +3749,11 @@
     }
 
     function renderWorkbenchFeed() {
+      const banner = $("wbClientBanner");
+      if (banner) {
+        banner.classList.remove("show");
+        banner.innerHTML = "";
+      }
       const feed = $("wbFeed");
       renderInspectorWorktrees();
       if (!wbTasks.length) {
@@ -3236,9 +3908,16 @@
         wbTools = d.tools || [];
         wbTasks = d.tasks || [];
         wbGit = d.git || { is_git: false };
+        if (d.clients_live && typeof d.clients_live === "object") {
+          wbClientsLive = d.clients_live;
+        }
         renderDock(d.wake_apps || []);
         renderWorkbenchAgents();
-        renderWorkbenchFeed();
+        if (wbMode === "client") {
+          await loadClientLiveDetail(wbSelectedAgent, { forceScroll: !wbClientDetailAgent });
+        } else {
+          renderWorkbenchFeed();
+        }
         renderKanban(wbTasks);
         if (d.voice) syncVoiceHubStatus(d.voice);
       } catch {}
@@ -3258,6 +3937,15 @@
         if (wbMode === "compare") wbReplyTarget = null;
         renderWorkbenchAgents();
         syncWorkbenchControls();
+        if (wbMode === "client") {
+          loadClientLiveDetail(wbSelectedAgent, { forceScroll: true });
+          syncClientLiveLoops();
+        } else {
+          stopClientLiveLoops();
+          wbClientDetailAgent = "";
+          wbClientMsgSig = "";
+          renderWorkbenchFeed();
+        }
       });
     });
 
@@ -3267,12 +3955,15 @@
     });
 
     window.startReplyTo = (localId, agent) => {
-      wbMode = "single";
-      document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "single"));
+      if (wbMode === "compare") {
+        wbMode = "client";
+        document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "client"));
+      }
       wbSelectedAgent = agent;
       wbReplyTarget = { local_id: localId, agent };
       renderWorkbenchAgents();
       syncWorkbenchControls();
+      if (wbMode === "client") loadClientLiveDetail(agent, { forceScroll: false });
       $("wbInput").focus();
     };
 
@@ -3339,6 +4030,12 @@
           await loadWorkbench();
         } else {
           if (!wbSelectedAgent) { toast("请先选择一个可用的 AI 助手"); return; }
+          const selectedTool = wbTools.find((t) => t.id === wbSelectedAgent && t.available);
+          if (!selectedTool) {
+            toast(`${shortNameOf(wbSelectedAgent)} 为桌面停靠窗口，正在切到前台方便直接输入…`);
+            await window.dockApp(wbSelectedAgent, "focus");
+            return;
+          }
           const modelSel = $("wbModelSelect");
           const requested_model = (modelSel.style.display !== "none" && modelSel.value) ? modelSel.value : null;
           const r = await fetch("/api/v1/workbench/send", {
@@ -3671,8 +4368,10 @@
 
         if (d.executed) {
           if (rkind === "switch_agent" && route.target_agent) {
-            wbMode = "single";
-            document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "single"));
+            if (wbMode === "compare") {
+              wbMode = "client";
+              document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "client"));
+            }
             wbSelectedAgent = route.target_agent;
             wbReplyTarget = null;
             renderWorkbenchAgents();
@@ -4039,6 +4738,10 @@
       await loadTools();
       await loadWorkbench();
       connectWorkbenchSse();
+      syncClientLiveLoops();
+      wbCrewLivePollTimer = setInterval(() => {
+        if (isWorkbenchVisible()) pollCrewLiveSummary();
+      }, 3500);
       window.addEventListener("pywebviewready", syncNativeAutostart);
       syncNativeAutostart();
       setInterval(() => {

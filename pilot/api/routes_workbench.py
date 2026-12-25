@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from ..agents.router import ModelUnsupportedError
+from ..client_monitor import build_all_clients_live_summary, build_client_live_detail, capture_client_window_jpeg
 from ..desktop_actions import execute_builtin_voice_command
 from ..orca import resolve_voice_intent
 from ..security import classify_command
@@ -62,7 +63,62 @@ def register_workbench_routes(app: FastAPI, state: PilotAppState, auth: AuthCont
             "tasks": tasks,
             "pending_confirms": state.ledger.list_pending_confirms(),
             "voice": state.voice_hub.status(),
+            "clients_live": (
+                await asyncio.to_thread(
+                    build_all_clients_live_summary,
+                    tools=tools,
+                    tasks=tasks,
+                    wake=state.wake,
+                    brain_snap=state.brain.status_snapshot(),
+                )
+                if _is_loopback_request(request)
+                else {}
+            ),
         }
+
+    @app.get("/api/v1/workbench/clients/live")
+    async def workbench_clients_live(request: Request) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="客户端实时监控仅限电脑端本地访问")
+        if not state._cached_wake_apps:
+            await state.refresh_caches_once()
+        tools = state.agents.list_agents(wake_apps=state._cached_wake_apps)
+        tasks = state.ledger.list_tasks(limit=40)
+        summary = await asyncio.to_thread(
+            build_all_clients_live_summary,
+            tools=tools,
+            tasks=tasks,
+            wake=state.wake,
+            brain_snap=state.brain.status_snapshot(),
+        )
+        return {"ok": True, "clients": summary}
+
+    @app.get("/api/v1/workbench/clients/{agent_id}/live")
+    async def workbench_client_detail_live(agent_id: str, request: Request, limit: int = 16) -> dict[str, Any]:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="客户端实时消息仅限电脑端本地访问")
+        tasks = state.ledger.list_tasks(limit=60)
+        return await asyncio.to_thread(
+            build_client_live_detail,
+            agent_id,
+            tasks=tasks,
+            wake=state.wake,
+            brain_snap=state.brain.status_snapshot(),
+            limit=max(4, min(limit, 40)),
+        )
+
+    @app.get("/api/v1/workbench/clients/{agent_id}/preview.jpg")
+    async def workbench_client_preview_jpg(agent_id: str, request: Request) -> Response:
+        if not _is_loopback_request(request):
+            raise HTTPException(status_code=403, detail="实时窗口画面仅限电脑端本地访问")
+        jpg, err = await asyncio.to_thread(capture_client_window_jpeg, agent_id, wake=state.wake)
+        if not jpg:
+            raise HTTPException(status_code=404, detail=err or "暂无窗口画面")
+        return Response(
+            content=jpg,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
 
     @app.post("/api/v1/workbench/send")
     async def workbench_send(req: WorkbenchSendRequest, request: Request) -> dict[str, Any]:
