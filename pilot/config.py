@@ -108,6 +108,7 @@ class PilotConfig(BaseModel):
     # Multi-brain takeover settings
     default_agent: str = "codex"
     agent_workdir: str = ""  # Must be explicitly configured by user before Codex tasks run
+    ollama_url: str = "http://127.0.0.1:11434"
 
     # GitHub Releases cloud auto-update (with China mirror failover + SHA-256 verification)
     update_repo: str = "regret-1029/freefall-pilot"

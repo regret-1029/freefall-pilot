@@ -45,6 +45,7 @@ class TaskCreateRequest(BaseModel):
     parent_local_id: int | None = None
     resume_session_id: str | None = None
     request_id: str | None = None
+    use_worktree: bool = False
 
 
 class TaskAnswerRequest(BaseModel):
@@ -131,3 +132,41 @@ class IslandConfigRequest(BaseModel):
     follow_lume: bool | None = None
     hide_when_captured: bool | None = None
     always_show_idle: bool | None = None
+
+
+class WorkbenchSendRequest(BaseModel):
+    text: str
+    agent: str = ""
+    role: str | None = None
+    requested_model: str | None = None
+    parent_local_id: int | None = None
+    resume_session_id: str | None = None
+    use_worktree: bool = False
+    auto_send: bool = True
+    request_id: str | None = None
+
+
+class WorkbenchCompareRequest(BaseModel):
+    text: str
+    agents: list[str]
+    models: dict[str, str] = {}
+    use_worktree: bool = False
+    request_id: str | None = None
+
+
+class WorkbenchHandoffRequest(BaseModel):
+    source_local_id: int
+    target_agent: str
+    instruction: str = ""
+    requested_model: str | None = None
+    use_worktree: bool = False
+    request_id: str | None = None
+
+
+class WindowDockRequest(BaseModel):
+    app_id: str = ""
+    action: str = "split"  # focus | split | restore
+
+
+class WorktreeMergeRequest(BaseModel):
+    commit_message: str = ""

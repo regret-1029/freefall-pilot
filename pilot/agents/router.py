@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -16,9 +17,11 @@ from ..orca import OrcaToolRegistry
 from ..power import PowerKeepAwake
 from ..stop_gate import ControlLockedError, StopGate
 from ..wake import WakeManager
+from ..worktree import get_worktree_diff
 from .antigravity import AntigravityAdapterMixin
 from .codex import CodexAdapterMixin
 from .gui_relay import GuiRelayAdapterMixin
+from .ollama import OllamaAdapterMixin, probe_ollama
 
 logger = logging.getLogger("pilot.agents")
 
@@ -28,12 +31,13 @@ class ModelUnsupportedError(RuntimeError):
 
 
 
-class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMixin):
-    """Unified multi-brain orchestrator for mobile takeover.
+class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMixin, OllamaAdapterMixin):
+    """Unified multi-brain orchestrator for mobile & desktop cockpit.
 
     Supports:
-      - `codex`       : Native Codex CLI (uses logged-in ChatGPT plan, zero API key, --json streaming, -i screenshot, resume)
+      - `codex`       : Native Codex CLI (uses logged-in ChatGPT plan, --json streaming, -i screenshot, resume, optional git worktree)
       - `antigravity` : Native Antigravity ConversationService / agy CLI when configured, else foreground-verified safe relay
+      - `ollama`      : Local Ollama HTTP streaming chat (zero API key, multi-turn, model switcher, multimodal)
       - `gemini`      : Google Gemini Desktop (Wake + Foreground-Verified Safe Relay)
       - `dsh`         : DeepSeek Harness Desktop (Wake + Foreground-Verified Safe Relay)
       - `workbuddy`   : WorkBuddy Desktop (Wake + Foreground-Verified Safe Relay)
@@ -65,6 +69,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         self._running_procs: dict[int, asyncio.subprocess.Process] = {}
         self._running_tasks: dict[int, asyncio.Task[Any]] = {}
         self._spawning_tasks: set[int] = set()
+        self._worktree_tasks: set[int] = set()
         self._request_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._desktop_input_lock = asyncio.Lock()
         self._workdir_lock = asyncio.Lock()
@@ -89,6 +94,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         agy_mode, agy_info = self._antigravity_transport()
         w_list = wake_apps if wake_apps is not None else self.wake.list_apps()
         wake_map = {w["app_id"]: w for w in w_list}
+        ollama_info = probe_ollama(getattr(self.cfg, "ollama_url", "http://127.0.0.1:11434"))
         return self.orca.build_tool_list(
             cfg=self.cfg,
             codex_bin=codex_bin,
@@ -97,6 +103,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
             agy_info=agy_info,
             wake_map=wake_map,
             brain=self.brain,
+            ollama_info=ollama_info,
         )
 
     # -- Dispatch -----------------------------------------------------------
@@ -119,6 +126,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         request_id: str | None = None,
         requested_model: str | None = None,
         role: str | None = None,
+        use_worktree: bool = False,
+        compare_group: str | None = None,
     ) -> dict[str, Any]:
         cleaned = text.strip()
         if not cleaned:
@@ -148,6 +157,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                         request_id=request_id,
                         requested_model=requested_model,
                         role=role,
+                        use_worktree=use_worktree,
+                        compare_group=compare_group,
                     )
                 finally:
                     if not lock.locked():
@@ -169,6 +180,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
             request_id=None,
             requested_model=requested_model,
             role=role,
+            use_worktree=use_worktree,
+            compare_group=compare_group,
         )
 
     async def _submit_unlocked(
@@ -189,6 +202,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
         request_id: str | None = None,
         requested_model: str | None = None,
         role: str | None = None,
+        use_worktree: bool = False,
+        compare_group: str | None = None,
     ) -> dict[str, Any]:
         pkg = sys.modules["pilot.agents"]
         gen = self.stop_gate.snapshot()
@@ -205,13 +220,13 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
             raise PermissionError(f"助手「{aid}」已在电脑端工具中心停用")
 
         clean_model = (requested_model or "").strip() or None
-        if clean_model and aid != "codex":
+        if clean_model and aid not in ("codex", "ollama"):
             raise ModelUnsupportedError(
                 f"助手「{aid}」不支持指定模型「{clean_model}」，已停止发送（不会擅自换模型）"
             )
 
         if aid == "freefall":
-            return await self.brain.submit_task(
+            rec = await self.brain.submit_task(
                 cleaned,
                 mode=mode,
                 provider=provider,
@@ -219,6 +234,23 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 actor=actor,
                 source_ip=source_ip,
                 request_id=request_id,
+            )
+            if compare_group and rec:
+                rec = self.ledger.update_task(rec["local_id"], compare_group=compare_group) or rec
+            return rec
+
+        if aid == "ollama":
+            return await self._submit_ollama(
+                cleaned,
+                attach_screenshot=attach_screenshot,
+                attachment_jpeg=attachment_jpeg,
+                parent_local_id=parent_local_id,
+                actor=actor,
+                source_ip=source_ip,
+                generation=gen,
+                request_id=request_id,
+                requested_model=clean_model,
+                compare_group=compare_group,
             )
 
         if aid == "codex":
@@ -234,6 +266,8 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 generation=gen,
                 request_id=request_id,
                 requested_model=clean_model,
+                use_worktree=use_worktree,
+                compare_group=compare_group,
             )
 
         # Fast-path desktop open ONLY allowed for Antigravity (explicit desktop-control agent)
@@ -299,7 +333,7 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
             raise ControlLockedError("任务派发期间已被急停拦截")
 
         if aid == "antigravity":
-            return await self._submit_antigravity(
+            rec = await self._submit_antigravity(
                 cleaned,
                 auto_send=auto_send,
                 parent_local_id=parent_local_id,
@@ -308,8 +342,11 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 generation=gen,
                 request_id=request_id,
             )
+            if compare_group and rec:
+                rec = self.ledger.update_task(rec["local_id"], compare_group=compare_group) or rec
+            return rec
         if aid in ("gemini", "dsh", "workbuddy", "doubao"):
-            return await self._submit_gui_relay(
+            rec = await self._submit_gui_relay(
                 aid,
                 cleaned,
                 auto_send=auto_send,
@@ -318,7 +355,130 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                 generation=gen,
                 request_id=request_id,
             )
+            if compare_group and rec:
+                rec = self.ledger.update_task(rec["local_id"], compare_group=compare_group) or rec
+            return rec
         raise ValueError(f"不支持的智能体：{aid}")
+
+    async def submit_compare(
+        self,
+        text: str,
+        agents: list[str],
+        *,
+        models: dict[str, str] | None = None,
+        use_worktree: bool = False,
+        actor: str = "local-pc",
+        source_ip: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """ChatALL-style parallel broadcast to 2-4 AI agents for side-by-side comparison."""
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("对比提问内容不能为空")
+        self.stop_gate.snapshot()
+
+        deduped: list[str] = []
+        for a in agents:
+            aid = (a or "").strip().lower()
+            if aid and aid not in deduped:
+                deduped.append(aid)
+        if len(deduped) < 2:
+            raise ValueError("同屏对比至少需要选择 2 个不同的 AI 助手")
+        if len(deduped) > 4:
+            deduped = deduped[:4]
+
+        group_id = "cmp_" + uuid.uuid4().hex[:10]
+        model_map = models or {}
+
+        async def _one(aid: str) -> tuple[str, dict[str, Any] | None, str | None]:
+            try:
+                per_req_id = f"{request_id}:{aid}" if request_id else None
+                rec = await self.submit(
+                    aid,
+                    cleaned,
+                    actor=actor,
+                    source_ip=source_ip,
+                    request_id=per_req_id,
+                    requested_model=(model_map.get(aid) or "").strip() or None,
+                    use_worktree=bool(use_worktree and aid == "codex"),
+                    compare_group=group_id,
+                )
+                return aid, rec, None
+            except Exception as exc:
+                return aid, None, str(exc)
+
+        results = await asyncio.gather(*(_one(aid) for aid in deduped))
+        tasks: list[dict[str, Any]] = []
+        errors: dict[str, str] = {}
+        for aid, rec, err in results:
+            if rec is not None:
+                tasks.append(rec)
+            elif err:
+                errors[aid] = err
+        if not tasks:
+            raise RuntimeError("所有选中的 AI 均派发失败：" + "; ".join(f"{k}: {v}" for k, v in errors.items()))
+        self.bus.publish("compare.started", compare_group=group_id, agents=[t["agent"] for t in tasks], task_ids=[t["local_id"] for t in tasks])
+        return {"ok": True, "compare_group": group_id, "tasks": tasks, "errors": errors}
+
+    async def handoff_task(
+        self,
+        source_local_id: int,
+        target_agent: str,
+        *,
+        instruction: str = "",
+        requested_model: str | None = None,
+        use_worktree: bool = False,
+        actor: str = "local-pc",
+        source_ip: str | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Cross-AI review/continuation handoff: forward one AI's output (and optional git diff) to another AI."""
+        self.stop_gate.snapshot()
+        src = self.ledger.get_task(source_local_id)
+        if src is None:
+            raise KeyError(f"找不到源任务 #{source_local_id}")
+        target = (target_agent or "").strip().lower()
+        if not target:
+            raise ValueError("请选择要转交的目标 AI 助手")
+
+        src_agent = str(src.get("agent") or "AI")
+        src_prompt = str(src.get("text") or "").strip()
+        src_reply = str(src.get("reply") or "").strip()
+        note = (instruction or "").strip() or "请独立审查上面这位 AI 的方案与结果，指出遗漏、风险并给出更优改进方案。"
+
+        sections = [
+            f"【跨 AI 协同交接 · 来自 #{source_local_id} ({src_agent})】",
+            f"原始需求：\n{src_prompt[:2000]}",
+        ]
+        if src_reply:
+            sections.append(f"{src_agent} 的输出：\n{src_reply[:6000]}")
+        wt_path = str(src.get("worktree_path") or "").strip()
+        if wt_path:
+            diff_info = await asyncio.to_thread(get_worktree_diff, Path(wt_path))
+            if diff_info.get("ok") and diff_info.get("diff_text"):
+                sections.append(f"隔离分支代码改动 Diff：\n```diff\n{str(diff_info['diff_text'])[:4000]}\n```")
+        sections.append(f"接下来请你完成：\n{note}")
+        composed = "\n\n".join(sections)
+
+        rec = await self.submit(
+            target,
+            composed,
+            parent_local_id=source_local_id,
+            actor=actor,
+            source_ip=source_ip,
+            request_id=request_id,
+            requested_model=requested_model,
+            use_worktree=bool(use_worktree and target == "codex"),
+        )
+        self.ledger.audit(
+            actor=actor,
+            action="workbench_handoff",
+            target=f"#{source_local_id}({src_agent}) -> #{rec['local_id']}({target})",
+            risk="low",
+            outcome="started",
+            source_ip=source_ip,
+        )
+        return rec
 
     async def reply_task(
         self,
@@ -514,6 +674,15 @@ class AgentRouter(CodexAdapterMixin, AntigravityAdapterMixin, GuiRelayAdapterMix
                     "agent": aid,
                     "status": "stopped",
                     "detail": "已通过本机代次锁拦截后续按键",
+                })
+            elif aid == "ollama":
+                self.ledger.update_task(lid, state="stopped", outcome="stopped")
+                killed_agents.append(lid)
+                task_receipts.append({
+                    "local_id": lid,
+                    "agent": "ollama",
+                    "status": "stopped",
+                    "detail": "已中止本地 Ollama HTTP 流式请求",
                 })
 
         if self.codex_sandbox == "danger-full-access":

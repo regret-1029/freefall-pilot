@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..stop_gate import ControlLockedError
+from ..worktree import create_task_worktree
 
 
 class CodexAdapterMixin:
@@ -31,6 +32,8 @@ class CodexAdapterMixin:
         generation: int,
         request_id: str | None = None,
         requested_model: str | None = None,
+        use_worktree: bool = False,
+        compare_group: str | None = None,
     ) -> dict[str, Any]:
         pkg = sys.modules["pilot.agents"]
         codex_ov = self.orca.get_tool_override("codex").get("custom_path", "") if hasattr(self, "orca") else ""
@@ -73,6 +76,46 @@ class CodexAdapterMixin:
             if not self.stop_gate.is_valid(generation):
                 raise ControlLockedError("急停已拦截 Codex 启动")
 
+            rec = self.ledger.create_task(
+                text,
+                agent="codex",
+                session_id=resume_session_id,
+                mode=sandbox,
+                provider=f"configured:{requested_model}" if requested_model else "chatgpt:codex-cli",
+                parent_local_id=parent_local_id,
+                state="active",
+                actor=actor,
+                request_id=request_id,
+                compare_group=compare_group,
+            )
+            local_id = rec["local_id"]
+
+            effective_workdir = workdir
+            wt_info: dict[str, Any] | None = None
+            if use_worktree and not resume_session_id:
+                try:
+                    wt_info = await asyncio.to_thread(
+                        create_task_worktree,
+                        workdir,
+                        self.cfg.resolved_data_dir(),
+                        local_id,
+                    )
+                    effective_workdir = Path(wt_info["effective_workdir"])
+                    rec = self.ledger.update_task(
+                        local_id,
+                        worktree_path=wt_info["worktree_path"],
+                        worktree_branch=wt_info["branch"],
+                        notes=[f"已创建隔离 Git Worktree 分支：{wt_info['branch']}"],
+                    ) or rec
+                except Exception as exc:
+                    self.ledger.update_task(
+                        local_id,
+                        state="failed",
+                        outcome="error",
+                        reply=f"创建 Git Worktree 失败：{exc}",
+                    )
+                    raise
+
             if resume_session_id:
                 cmd = [str(exe), "exec", "resume", resume_session_id, "--json", "--skip-git-repo-check"]
                 if requested_model:
@@ -87,7 +130,7 @@ class CodexAdapterMixin:
                     cmd.extend(["-i", str(img_tmp)])
                 cmd.append(text)
             else:
-                cmd = [str(exe), "exec", "--json", "--skip-git-repo-check", "-C", str(workdir)]
+                cmd = [str(exe), "exec", "--json", "--skip-git-repo-check", "-C", str(effective_workdir)]
                 if requested_model:
                     cmd.extend(["-m", requested_model])
                 if sandbox == "read-only":
@@ -101,18 +144,6 @@ class CodexAdapterMixin:
                     cmd.extend(["-i", str(img_tmp)])
                 cmd.append(text)
 
-            rec = self.ledger.create_task(
-                text,
-                agent="codex",
-                session_id=resume_session_id,
-                mode=sandbox,
-                provider=f"configured:{requested_model}" if requested_model else "chatgpt:codex-cli",
-                parent_local_id=parent_local_id,
-                state="active",
-                actor=actor,
-                request_id=request_id,
-            )
-            local_id = rec["local_id"]
             self.power.acquire(f"codex-{local_id}")
             self.ledger.audit(
                 actor=actor,
@@ -121,7 +152,14 @@ class CodexAdapterMixin:
                 risk="medium" if sandbox == "danger-full-access" else "low",
                 outcome="started",
                 source_ip=source_ip,
-                detail={"agent": "codex", "local_id": local_id, "sandbox": sandbox, "resume": bool(resume_session_id), "screenshot": bool(img_tmp)},
+                detail={
+                    "agent": "codex",
+                    "local_id": local_id,
+                    "sandbox": sandbox,
+                    "resume": bool(resume_session_id),
+                    "screenshot": bool(img_tmp),
+                    "worktree_branch": wt_info["branch"] if wt_info else None,
+                },
             )
             self.bus.publish(
                 "task.created",
@@ -131,8 +169,15 @@ class CodexAdapterMixin:
                 parent_local_id=parent_local_id,
                 text=text,
                 mode=sandbox,
+                compare_group=compare_group,
+                worktree_branch=wt_info["branch"] if wt_info else None,
             )
-            task = asyncio.create_task(self._run_codex_proc(local_id, cmd, img_tmp, generation), name=f"codex-{local_id}")
+            if wt_info is not None:
+                getattr(self, "_worktree_tasks", set()).add(local_id)
+            task = asyncio.create_task(
+                self._run_codex_proc(local_id, cmd, img_tmp, generation),
+                name=f"codex-{local_id}",
+            )
             self._running_tasks[local_id] = task
             img_tmp = None  # ownership transferred to _run_codex_proc finally block
             return rec
@@ -143,14 +188,22 @@ class CodexAdapterMixin:
                 except Exception:
                     pass
 
-    async def _run_codex_proc(self, local_id: int, cmd: list[str], img_tmp: Path | None, generation: int) -> None:
+    async def _run_codex_proc(
+        self,
+        local_id: int,
+        cmd: list[str],
+        img_tmp: Path | None,
+        generation: int,
+    ) -> None:
         pkg = sys.modules["pilot.agents"]
         final_messages: list[str] = []
         notes: list[str] = []
         thread_id: str | None = None
         reported_model: str | None = None
         workdir_lock = getattr(self, "_workdir_lock", None)
-        serialize = bool(getattr(self, "orca", None) and self.orca.serialize_same_workdir)
+        wt_set = getattr(self, "_worktree_tasks", set())
+        skip_workdir_lock = local_id in wt_set
+        serialize = (not skip_workdir_lock) and bool(getattr(self, "orca", None) and self.orca.serialize_same_workdir)
         lock_acquired = False
         try:
             if serialize and workdir_lock is not None:
@@ -304,6 +357,7 @@ class CodexAdapterMixin:
                     pass
             self._running_procs.pop(local_id, None)
             self._running_tasks.pop(local_id, None)
+            getattr(self, "_worktree_tasks", set()).discard(local_id)
             self.power.release(f"codex-{local_id}")
             if img_tmp is not None:
                 try:

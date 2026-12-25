@@ -237,6 +237,7 @@ def test_p0_5_and_p1_1_zero_ai_fresh_pc_and_upfront_asr_capabilities(tmp_path: P
     cfg.freefall_dir = str(tmp_path / "nonexistent-freefall")
     cfg.launcher_dir = str(tmp_path / "nonexistent-launcher")
     cfg.brain_port = 19963
+    cfg.ollama_url = "http://127.0.0.1:19999"
     cfg.keep_awake_on_active = False
 
     app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_real_frame_fn)
@@ -522,6 +523,7 @@ def test_v051_audit_task_uses_session_selection_and_zero_ai_409(tmp_path: Path, 
     cfg.agent_workdir = str(tmp_path)
     cfg.freefall_dir = str(tmp_path / "no-ff")
     cfg.brain_port = 19968
+    cfg.ollama_url = "http://127.0.0.1:19999"
     cfg.keep_awake_on_active = False
 
     app = create_app(cfg, cfg_path, spawn_brain=False, capture_fn=_real_frame_fn)

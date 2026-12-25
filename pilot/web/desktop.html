@@ -97,7 +97,7 @@
 
     .app {
       display: grid;
-      grid-template-columns: 236px 1fr;
+      grid-template-columns: 248px 1fr;
       height: 100vh;
     }
 
@@ -249,10 +249,11 @@
     /* Main Workspace */
     .main {
       overflow-y: auto;
-      padding: 24px 30px 36px;
+      padding: 22px 28px 34px;
     }
-    .page { display: none; max-width: 1000px; margin: 0 auto; }
+    .page { display: none; max-width: 1080px; margin: 0 auto; }
     .page.active { display: block; animation: fadeIn 0.16s ease-out; }
+    .page.wb-page.active { display: flex; flex-direction: column; height: calc(100vh - 56px); max-width: 1160px; }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
     .page-head {
@@ -658,8 +659,443 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    @media (max-width: 900px) {
-      .hero-card, .stats-grid, .two-col, .tool-grid, .role-grid { grid-template-columns: 1fr; }
+    /* Sidebar AI Quick Dock (Ferdium-style fast window switcher + split snap) */
+    .dock-box {
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .dock-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .dock-reset {
+      border: 0;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 6px;
+    }
+    .dock-reset:hover { background: var(--secondary-container); }
+    .dock-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .dock-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 5px 6px;
+      min-width: 0;
+    }
+    .dock-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+      min-width: 0;
+      flex: 1;
+      text-align: left;
+    }
+    .dock-main span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dock-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 6px;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .dock-split {
+      border: 0;
+      background: var(--surface-variant);
+      color: var(--muted);
+      border-radius: 6px;
+      width: 20px;
+      height: 20px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      font-size: 11px;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    .dock-split:hover { background: var(--secondary-container); color: var(--secondary); }
+
+    /* Multi-AI Unified Workbench */
+    .wb-top-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 12px 15px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .wb-agent-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+    .wb-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 1.5px solid var(--line);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 5.5px 12px 5.5px 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.14s, background 0.14s, transform 0.08s;
+    }
+    .wb-pill:hover { background: var(--surface-hover); }
+    .wb-pill.selected {
+      border-color: var(--secondary);
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+    }
+    .wb-pill.unavailable { opacity: 0.45; }
+    .wb-pill-badge {
+      width: 21px;
+      height: 21px;
+      border-radius: 50%;
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .wb-pill-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      background: rgba(127, 127, 127, 0.12);
+      color: var(--muted);
+    }
+    .wb-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .wb-select {
+      background: var(--surface-variant);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      outline: none;
+    }
+    .wb-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4.5px 10px;
+      border-radius: 999px;
+      background: var(--surface-variant);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .wb-check.disabled { opacity: 0.55; cursor: not-allowed; }
+    .wb-feed {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-right: 4px;
+      min-height: 180px;
+    }
+    .wb-empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      padding: 36px 20px;
+      max-width: 520px;
+    }
+    .wb-msg, .wb-compare-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .wb-msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 9px;
+      flex-wrap: wrap;
+    }
+    .wb-msg-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .wb-prompt {
+      background: var(--bg);
+      border-left: 3px solid var(--secondary);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      margin-bottom: 10px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .wb-reply {
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .wb-reply pre {
+      background: #0f1522;
+      color: #e6edf7;
+      padding: 11px 13px;
+      border-radius: 12px;
+      overflow-x: auto;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      margin: 8px 0;
+    }
+    .wb-reply code {
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      background: var(--surface-variant);
+      padding: 1.5px 5px;
+      border-radius: 6px;
+    }
+    .wb-reply pre code { background: transparent; padding: 0; color: inherit; }
+    .wb-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin-top: 11px;
+      padding-top: 9px;
+      border-top: 1px solid var(--line);
+    }
+    .btn-xs {
+      padding: 5px 10.5px;
+      font-size: 11.5px;
+      border-radius: 999px;
+    }
+    .wb-compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .wb-compare-col {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wb-composer {
+      margin-top: 12px;
+      background: var(--surface);
+      border: 1.5px solid var(--line);
+      border-radius: 18px;
+      padding: 10px 12px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .wb-composer:focus-within { border-color: var(--secondary); }
+    .wb-textarea {
+      width: 100%;
+      min-height: 52px;
+      max-height: 150px;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1.5;
+      resize: none;
+      outline: none;
+    }
+    .wb-comp-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .quick-chip {
+      border: 0;
+      background: var(--surface-variant);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 4.5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .quick-chip:hover { color: var(--text); background: var(--secondary-container); }
+
+    /* 3-Column Task Kanban (Vibe Kanban + Orca inspired) */
+    .kanban-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      align-items: start;
+    }
+    .kanban-col {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 13px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 320px;
+    }
+    .kanban-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13.5px;
+      font-weight: 800;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    .kanban-card {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .kanban-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .kanban-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* Native Modal for Git Diff & Cross-AI Handoff */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 15, 25, 0.56);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 1200;
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal-box {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      width: min(820px, 100%);
+      max-height: 84vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-body {
+      padding: 16px 20px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .modal-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: flex-end;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .diff-pre {
+      background: #0d1320;
+      color: #dce5f2;
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-x: auto;
+      margin: 0;
+      white-space: pre;
+    }
+    .diff-add { color: #5eead4; background: rgba(16, 185, 129, 0.14); display: block; }
+    .diff-del { color: #fda4af; background: rgba(244, 63, 94, 0.14); display: block; }
+    .diff-hunk { color: #93c5fd; display: block; font-weight: 700; }
+
+    @media (max-width: 960px) {
+      .hero-card, .stats-grid, .two-col, .tool-grid, .role-grid, .kanban-grid { grid-template-columns: 1fr; }
       .horizon-box { width: 100%; height: 120px; }
     }
   </style>
@@ -677,7 +1113,7 @@
           </svg>
           <span class="wordmark-text">掌舵</span>
         </div>
-        <span class="ver-tag" id="sbVer">v0.6.2</span>
+        <span class="ver-tag" id="sbVer">v0.7.0</span>
       </div>
 
       <div class="live-pill" id="sbLiveBadge">
@@ -686,9 +1122,17 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-btn active" data-page="home">
+        <button class="nav-btn active" data-page="workbench">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+          多 AI 工作台
+        </button>
+        <button class="nav-btn" data-page="home">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
           概览与扫码
+        </button>
+        <button class="nav-btn" data-page="tasks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="14" rx="1.5"/></svg>
+          任务看板
         </button>
         <button class="nav-btn" data-page="orca">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L14.8 8.6L22 9.4L16.6 14L18.2 21L12 17.3L5.8 21L7.4 14L2 9.4L9.2 8.6L12 2Z"/></svg>
@@ -698,15 +1142,19 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/><path d="M13.5 10v4M16.5 11v2"/></svg>
           桌面灵动岛
         </button>
-        <button class="nav-btn" data-page="tasks">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h4l3-7 4 14 3-7h2"/></svg>
-          任务与诊断
-        </button>
         <button class="nav-btn" data-page="settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           设备与设置
         </button>
       </nav>
+
+      <div class="dock-box">
+        <div class="dock-head">
+          <span>AI 窗口停靠分屏</span>
+          <button class="dock-reset" id="dockRestoreBtn" title="恢复掌舵窗口居中">居中</button>
+        </div>
+        <div class="dock-grid" id="dockGrid"></div>
+      </div>
 
       <div class="sidebar-foot">
         <button class="estop-pill" id="estopBtn">
@@ -721,8 +1169,65 @@
     </aside>
 
     <main class="main">
+      <!-- Page 0: Multi-AI Collaborative Workbench (AionUi + ChatALL + Orca unified) -->
+      <section class="page wb-page active" id="page-workbench">
+        <div class="page-head" style="margin-bottom:12px;align-items:center;">
+          <div style="min-width:0;">
+            <h1 class="page-title">多 AI 协同工作台</h1>
+            <p class="page-sub">Ollama 流式对话 · 同屏群发对比 · 跨 AI 复查 · 手机/电脑实时同步</p>
+          </div>
+          <div class="row" style="flex-wrap:nowrap;flex-shrink:0;gap:8px;">
+            <span class="pill ok" id="wbSsePill" style="white-space:nowrap;">实时同步中</span>
+            <div class="seg" id="wbModeSeg" style="flex-shrink:0;">
+              <button data-mode="single" class="active">单助手对话</button>
+              <button data-mode="compare">同屏群发对比</button>
+            </div>
+            <button class="btn" style="padding:6.5px 12px;font-size:12px;white-space:nowrap;" id="jumpPairBtn">扫码连手机</button>
+          </div>
+        </div>
+
+        <div class="wb-top-card">
+          <div class="wb-agent-pills" id="wbAgentPills">
+            <span style="font-size:12px;color:var(--muted);">正在检测本机 AI…</span>
+          </div>
+          <div class="wb-controls" id="wbControls">
+            <span id="wbModeHint">点击上方 AI 胶囊切换目标助手</span>
+            <select class="wb-select" id="wbModelSelect" style="display:none;"></select>
+            <label class="wb-check" id="wbWorktreeWrap" style="display:none;" title="为 Codex 编程任务自动开辟独立 Git 分支与隔离目录，并行改代码互不覆盖">
+              <input type="checkbox" id="wbUseWorktree" />
+              <span id="wbWorktreeLabel">独立 Git Worktree 隔离</span>
+            </label>
+            <span class="pill accent" id="wbReplyChip" style="display:none;">
+              <span id="wbReplyText"></span>
+              <button type="button" id="wbClearReplyBtn" style="border:0;background:transparent;color:inherit;cursor:pointer;font-weight:800;padding:0 2px;">×</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="wb-feed" id="wbFeed">
+          <div class="wb-empty">
+            <div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
+            <div style="font-size:13px;line-height:1.65;">选一个助手直接对话（支持本机 Ollama 离线免费流式回复），或切到「同屏群发对比」一句提问同时发给多个 AI 分栏对比；收到回复后可一键「转交其他 AI 复查」。</div>
+          </div>
+        </div>
+
+        <div class="wb-composer">
+          <textarea id="wbInput" class="wb-textarea" placeholder="输入指令或问题…（Enter 发送，Shift+Enter 换行；支持直连 Codex / Ollama / Antigravity 或投递豆包 / Gemini / DeepSeek）"></textarea>
+          <div class="wb-comp-bar">
+            <div class="row" style="gap:6px;">
+              <button class="quick-chip" data-tpl="帮我从架构、风险和落地成本三个角度分析这个方案：">分析方案</button>
+              <button class="quick-chip" data-tpl="请帮我把下面这段文字润色得更自然简洁：">润色文案</button>
+              <button class="quick-chip" data-tpl="检查当前仓库最近改动有没有隐藏 Bug 或边界遗漏">审查代码</button>
+            </div>
+            <div class="row" style="gap:8px;">
+              <button class="btn btn-primary" id="wbSendBtn">发送指令</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Page 1: Overview & Pair -->
-      <section class="page active" id="page-home">
+      <section class="page" id="page-home">
         <!-- Hero Banner matching Android Horizon.kt visual identity -->
         <div class="hero-card">
           <div>
@@ -978,14 +1483,14 @@
         </div>
       </section>
 
-      <!-- Page 4: Tasks & Telemetry -->
+      <!-- Page 4: 3-Column Task Kanban & Telemetry -->
       <section class="page" id="page-tasks">
         <div class="page-head">
           <div>
-            <h1 class="page-title">实时任务与性能诊断</h1>
-            <p class="page-sub">查看最近手机派发流水，以及单调时钟采集的 P50 / P95 分段延迟（绝不保存语音或正文隐私）</p>
+            <h1 class="page-title">任务看板与性能诊断</h1>
+            <p class="page-sub">统一追踪手机与电脑派发的全部 AI 任务 · 支持隔离分支 Diff 审查、一键合并与跨 AI 复查</p>
           </div>
-          <button class="btn" id="refreshTasksBtn">刷新数据</button>
+          <button class="btn" id="refreshTasksBtn">刷新看板</button>
         </div>
 
         <div class="stats-grid">
@@ -995,9 +1500,19 @@
           <div class="stat-card"><div class="stat-k">卡顿 / 重连统计</div><div class="stat-v" id="dmNet">—</div><div class="stat-sub">停顿 / 重连次数</div></div>
         </div>
 
-        <div class="card">
-          <h2><span>最近手机任务流水</span></h2>
-          <div id="taskList"><div style="color:var(--muted);font-size:13px;">加载中…</div></div>
+        <div class="kanban-grid">
+          <div class="kanban-col">
+            <div class="kanban-head"><span>进行中 / 排队</span><span class="pill accent" id="kbCntRun">0</span></div>
+            <div id="kbColRun"></div>
+          </div>
+          <div class="kanban-col">
+            <div class="kanban-head"><span>待验收 / 隔离分支 / 异常</span><span class="pill warn" id="kbCntRev">0</span></div>
+            <div id="kbColRev"></div>
+          </div>
+          <div class="kanban-col">
+            <div class="kanban-head"><span>已完成与已投递</span><span class="pill ok" id="kbCntDone">0</span></div>
+            <div id="kbColDone"></div>
+          </div>
         </div>
       </section>
 
@@ -1076,6 +1591,60 @@
 
   <div class="toast" id="toast"></div>
 
+  <!-- Git Worktree Diff Modal -->
+  <div class="modal-backdrop" id="diffModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <div style="font-size:16px;font-weight:800;" id="diffModalTitle">隔离分支代码变更 Diff</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" id="diffModalSub">—</div>
+        </div>
+        <button class="btn btn-xs" id="diffCloseBtn">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="diffFilesLine" style="font-size:12px;color:var(--muted);margin-bottom:10px;"></div>
+        <pre class="diff-pre selectable" id="diffPre">加载中…</pre>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-danger" id="diffDiscardBtn">丢弃此分支</button>
+        <button class="btn btn-accent" id="diffHandoffBtn">转交其他 AI 审查 Diff</button>
+        <button class="btn btn-primary" id="diffMergeBtn">安全合并到主分支</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cross-AI Handoff / Review Modal -->
+  <div class="modal-backdrop" id="handoffModal">
+    <div class="modal-box" style="width:min(560px,100%);">
+      <div class="modal-head">
+        <div>
+          <div style="font-size:16px;font-weight:800;">跨 AI 一键交接 / 复查</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" id="handoffSub">把该任务结果转交给另一个 AI 审查或继续处理</div>
+        </div>
+        <button class="btn btn-xs" id="handoffCloseBtn">关闭</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">选择接棒的目标 AI</div>
+          <select id="handoffTargetSelect" class="input"></select>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">交接指令（可点快捷预设或自定义）</div>
+          <div class="row" style="gap:6px;margin-bottom:8px;">
+            <button class="quick-chip hf-preset" data-text="请独立审查上面这位 AI 的方案与结果，指出遗漏、风险并给出更优改进方案。">独立挑刺审查</button>
+            <button class="quick-chip hf-preset" data-text="请基于上面的结论，帮我润色整理成可以直接发给别人看的清晰版本。">精炼润色</button>
+            <button class="quick-chip hf-preset" data-text="请按上面确认好的方案直接落成可运行的代码并做验证。">继续落地实现</button>
+          </div>
+          <textarea id="handoffInstruction" class="input" style="min-height:84px;resize:vertical;">请独立审查上面这位 AI 的方案与结果，指出遗漏、风险并给出更优改进方案。</textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="handoffCancelBtn">取消</button>
+        <button class="btn btn-primary" id="handoffSubmitBtn">立即转交执行</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     let currentQrMode = "lan";
@@ -1116,17 +1685,18 @@
     }
 
     // Navigation
+    function switchPage(page) {
+      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+      document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+      if (page === "workbench") loadWorkbench();
+      if (page === "orca") loadTools();
+      if (page === "tasks") loadTasksAndDiag();
+      if (page === "settings") syncNativeAutostart();
+    }
     document.querySelectorAll(".nav-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        const page = btn.dataset.page;
-        document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
-        if (page === "orca") loadTools();
-        if (page === "tasks") loadTasksAndDiag();
-        if (page === "settings") syncNativeAutostart();
-      });
+      btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
+    $("jumpPairBtn").addEventListener("click", () => switchPage("home"));
 
     // Day (Light) default matching Android PilotTheme!
     const savedTheme = localStorage.getItem("pilot_desktop_theme") || "light";
@@ -1395,12 +1965,16 @@
     }
 
     window.toggleTool = async (id, enabled) => {
-      const r = await fetch(`/api/v1/tools/${encodeURIComponent(id)}`, {
+      const r = await fetch(`/api/v1/tools/${encodeURIComponent(id)}/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
-      if (r.ok) { toast(enabled ? "已启用工具" : "已停用工具"); loadTools(); }
+      if (r.ok) {
+        toast(enabled ? "已启用工具" : "已停用工具");
+        await loadTools();
+        await loadWorkbench();
+      }
     };
 
     window.saveRole = async (roleId, agentId) => {
@@ -1522,10 +2096,625 @@
       await loadLocalInfo();
     });
 
-    // Tasks & Diagnostics
+    // =========================================================================
+    // Multi-AI Collaborative Workbench + AI Quick Dock + 3-Column Task Kanban
+    // =========================================================================
+    let wbMode = "single"; // "single" | "compare"
+    let wbTools = [];
+    let wbTasks = [];
+    let wbGit = { is_git: false };
+    let wbSelectedAgent = "";
+    let wbCompareAgents = [];
+    let wbReplyTarget = null; // { local_id, agent }
+    let activeDiffTaskId = null;
+    let activeHandoffSourceId = null;
+    let wbRefreshTimer = null;
+
+    function brandOf(id) {
+      return AGENT_BRANDS[String(id || "").toLowerCase()] || { color: "#225CC4", glyph: "✦" };
+    }
+
+    function shortNameOf(id) {
+      const t = wbTools.find((x) => x.id === id);
+      if (t) return t.short_name || t.name || id;
+      const fallback = { codex: "Codex", antigravity: "Antigravity", ollama: "Ollama", gemini: "Gemini", dsh: "DeepSeek", doubao: "豆包", workbuddy: "WorkBuddy", freefall: "Freefall" };
+      return fallback[String(id || "").toLowerCase()] || id;
+    }
+
+    function formatReplyHtml(raw) {
+      const text = String(raw || "");
+      const parts = text.split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
+      let html = "";
+      for (let i = 0; i < parts.length; i += 3) {
+        const plain = esc(parts[i] || "").replace(/`([^`\n]+)`/g, "<code>$1</code>");
+        html += plain;
+        if (i + 2 < parts.length) {
+          html += `<pre><code>${esc(parts[i + 2] || "")}</code></pre>`;
+        }
+      }
+      return html;
+    }
+
+    function statusBadge(t) {
+      const st = String(t.state || "");
+      const out = String(t.outcome || "");
+      if (st === "active") return ['<span class="pill accent">生成中…</span>', true];
+      if (st === "queued") return ['<span class="pill warn">排队中</span>', true];
+      if (st === "failed") return ['<span class="pill danger">执行失败</span>', false];
+      if (st === "stopped") return ['<span class="pill danger">已急停</span>', false];
+      if (st === "stale_unknown") return ['<span class="pill warn">待核查</span>', false];
+      if (out === "relayed" || out === "launch_requested") return ['<span class="pill accent">已投递到桌面窗</span>', false];
+      if (out === "previewed") return ['<span class="pill warn">演练预览</span>', false];
+      return ['<span class="pill ok">已完成</span>', false];
+    }
+
+    const SPLIT_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="8" y1="2.5" x2="8" y2="13.5"/></svg>';
+    const DOCK_LABELS = { doubao: "豆包", gemini: "Gemini", dsh: "DeepSeek", workbuddy: "办公搭子", antigravity: "反重力", chatgpt: "ChatGPT" };
+
+    function renderDock(wakeApps) {
+      const grid = $("dockGrid");
+      if (!grid) return;
+      const order = ["doubao", "gemini", "dsh", "workbuddy", "antigravity", "chatgpt"];
+      const byId = Object.fromEntries((wakeApps || []).map((w) => [w.app_id, w]));
+      const items = order.map((id) => byId[id]).filter((w) => w && (w.installed || w.running));
+      if (!items.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;font-size:11px;color:var(--muted);padding:2px 4px;">未检测到可分屏桌面 AI</div>`;
+        return;
+      }
+      grid.innerHTML = items.map((w) => {
+        const b = brandOf(w.app_id);
+        const label = DOCK_LABELS[w.app_id] || w.short_label || w.name;
+        return `
+          <div class="dock-item" title="${esc(w.name)}：点击切过去，点右侧分屏图标可左右并排">
+            <button class="dock-main" onclick="dockApp('${esc(w.app_id)}', 'focus')">
+              <span class="dock-dot" style="background:${b.color};">${b.glyph}</span>
+              <span>${esc(label)}</span>
+            </button>
+            <button class="dock-split" title="一键左右分屏（左掌舵 / 右 ${esc(label)}）" onclick="dockApp('${esc(w.app_id)}', 'split')">${SPLIT_SVG}</button>
+          </div>
+        `;
+      }).join("");
+    }
+
+    window.dockApp = async (appId, action) => {
+      try {
+        const r = await fetch("/api/v1/workbench/dock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ app_id: appId, action }),
+        });
+        const d = await r.json();
+        toast(d.message || d.detail || (r.ok ? "窗口操作完成" : "窗口操作失败"));
+      } catch {
+        toast("窗口分屏请求失败");
+      }
+    };
+    $("dockRestoreBtn").addEventListener("click", () => window.dockApp("", "restore"));
+
+    function syncWorkbenchControls() {
+      const modelSel = $("wbModelSelect");
+      const wtWrap = $("wbWorktreeWrap");
+      const wtChk = $("wbUseWorktree");
+      const wtLabel = $("wbWorktreeLabel");
+      const hint = $("wbModeHint");
+      const sendBtn = $("wbSendBtn");
+
+      if (wbMode === "compare") {
+        modelSel.style.display = "none";
+        const hasCodex = wbCompareAgents.includes("codex");
+        wtWrap.style.display = hasCodex ? "inline-flex" : "none";
+        wtChk.disabled = !wbGit.is_git;
+        wtWrap.classList.toggle("disabled", !wbGit.is_git);
+        wtLabel.textContent = wbGit.is_git ? `Codex 隔离 Worktree (${wbGit.branch || "git"})` : "需先配置 Git 项目目录";
+        hint.textContent = `已选 ${wbCompareAgents.length} 个 AI 并行对比（建议勾选可回传结果的 Ollama / Codex / Antigravity）`;
+        sendBtn.textContent = `并行群发 (${wbCompareAgents.length})`;
+      } else {
+        const tool = wbTools.find((t) => t.id === wbSelectedAgent);
+        sendBtn.textContent = wbReplyTarget ? `续聊 #${wbReplyTarget.local_id}` : "发送指令";
+        if (tool) {
+          const isRelay = tool.transport === "window_relay";
+          hint.textContent = isRelay
+            ? `窗口投递模式：将核验前台窗口后投递给 ${tool.short_name}（结果在桌面窗口查看，可在左侧点分屏图标左右并排）`
+            : `${tool.short_name} · ${tool.model_label || tool.detail || "原生直连回传"}`;
+        } else {
+          hint.textContent = "请选择上方任意可用 AI 助手";
+        }
+        // Populate model selector for Ollama (exact installed models)
+        if (tool && tool.id === "ollama" && Array.isArray(tool.available_models) && tool.available_models.length) {
+          const prev = modelSel.value;
+          modelSel.innerHTML = tool.available_models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+          if (prev && tool.available_models.includes(prev)) modelSel.value = prev;
+          else if (tool.model_name && tool.available_models.includes(tool.model_name)) modelSel.value = tool.model_name;
+          modelSel.style.display = "inline-block";
+        } else {
+          modelSel.style.display = "none";
+        }
+        // Worktree isolation toggle for Codex
+        if (tool && tool.id === "codex" && !wbReplyTarget) {
+          wtWrap.style.display = "inline-flex";
+          wtChk.disabled = !wbGit.is_git;
+          wtWrap.classList.toggle("disabled", !wbGit.is_git);
+          if (!wbGit.is_git) wtChk.checked = false;
+          wtLabel.textContent = wbGit.is_git
+            ? `独立 Git Worktree 隔离 (${wbGit.branch || "git"})`
+            : `Git 隔离不可用：${wbGit.reason || "非 Git 仓库"}`;
+        } else {
+          wtWrap.style.display = "none";
+        }
+      }
+
+      if (wbReplyTarget && wbMode === "single") {
+        $("wbReplyChip").style.display = "inline-flex";
+        $("wbReplyText").textContent = `↳ 续聊 #${wbReplyTarget.local_id} (${shortNameOf(wbReplyTarget.agent)})`;
+      } else {
+        $("wbReplyChip").style.display = "none";
+      }
+    }
+
+    function renderWorkbenchAgents() {
+      const box = $("wbAgentPills");
+      const usable = wbTools.filter((t) => !t.custom);
+      if (!wbSelectedAgent || !usable.some((t) => t.id === wbSelectedAgent && t.available)) {
+        const pref = usable.find((t) => t.available && t.capabilities?.can_read_reply) || usable.find((t) => t.available);
+        if (pref) wbSelectedAgent = pref.id;
+      }
+      if (!wbCompareAgents.length) {
+        const replyReady = usable.filter((t) => t.available && t.capabilities?.can_read_reply && t.id !== "freefall").map((t) => t.id);
+        wbCompareAgents = replyReady.length >= 2 ? replyReady.slice(0, 3) : usable.filter((t) => t.available && t.id !== "freefall").slice(0, 2).map((t) => t.id);
+      }
+
+      box.innerHTML = usable.map((t) => {
+        const b = brandOf(t.id);
+        const sel = wbMode === "single" ? (wbSelectedAgent === t.id) : wbCompareAgents.includes(t.id);
+        const tag = t.available ? (t.capabilities?.can_read_reply ? "直连" : "窗口") : (t.status === "installed_needs_setup" ? "待配目录" : "未就绪");
+        return `
+          <button type="button" class="wb-pill ${sel ? "selected" : ""} ${t.available ? "" : "unavailable"}" data-aid="${esc(t.id)}" title="${esc(t.detail || t.role_desc || "")}">
+            <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
+            <span>${esc(t.short_name || t.name)}</span>
+            <span class="wb-pill-tag">${esc(tag)}</span>
+          </button>
+        `;
+      }).join("");
+
+      box.querySelectorAll(".wb-pill").forEach((el) => {
+        el.addEventListener("click", () => {
+          const aid = el.dataset.aid;
+          const tool = wbTools.find((x) => x.id === aid);
+          if (!tool || !tool.available) {
+            toast(`${tool ? tool.short_name : aid} 当前不可用：${tool?.detail || "请先在 AI 工具中心配置"}`);
+            return;
+          }
+          if (wbMode === "single") {
+            wbSelectedAgent = aid;
+            if (wbReplyTarget && wbReplyTarget.agent !== aid) wbReplyTarget = null;
+          } else {
+            if (wbCompareAgents.includes(aid)) {
+              if (wbCompareAgents.length <= 2) { toast("同屏对比至少保留 2 个 AI"); return; }
+              wbCompareAgents = wbCompareAgents.filter((x) => x !== aid);
+            } else {
+              if (wbCompareAgents.length >= 4) { toast("单次最多同时对比 4 个 AI"); return; }
+              wbCompareAgents.push(aid);
+            }
+          }
+          renderWorkbenchAgents();
+          syncWorkbenchControls();
+        });
+      });
+      syncWorkbenchControls();
+    }
+
+    function renderWorkbenchFeed() {
+      const feed = $("wbFeed");
+      if (!wbTasks.length) {
+        feed.innerHTML = `
+          <div class="wb-empty">
+            <div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
+            <div style="font-size:13px;line-height:1.65;">选一个助手直接对话（支持本机 Ollama 离线免费流式回复），或切到「同屏群发对比」一句提问同时发给多个 AI 分栏对比；收到回复后可一键「转交其他 AI 复查」。</div>
+          </div>`;
+        return;
+      }
+
+      // Group compare_group tasks into side-by-side cards while keeping chronological order (newest at bottom or top? Top = newest is clearest for command center!)
+      const seenGroups = new Set();
+      const blocks = [];
+      for (const t of wbTasks.slice(0, 40)) {
+        const cg = t.compare_group;
+        if (cg) {
+          if (seenGroups.has(cg)) continue;
+          seenGroups.add(cg);
+          const peers = wbTasks.filter((x) => x.compare_group === cg).sort((a, b) => a.local_id - b.local_id);
+          blocks.push({ kind: "compare", group: cg, prompt: peers[0].text, created_ts: peers[0].created_ts, peers });
+        } else {
+          blocks.push({ kind: "single", task: t });
+        }
+      }
+
+      feed.innerHTML = blocks.map((blk) => {
+        if (blk.kind === "compare") {
+          return `
+            <div class="wb-compare-card">
+              <div class="wb-msg-head">
+                <div class="wb-msg-left">
+                  <span class="pill accent">同屏群发对比 · ${blk.peers.length} 个 AI</span>
+                  <span style="font-size:11.5px;color:var(--muted);">${esc(blk.created_ts || "")}</span>
+                </div>
+              </div>
+              <div class="wb-prompt selectable">${esc(blk.prompt)}</div>
+              <div class="wb-compare-grid">
+                ${blk.peers.map((p) => {
+                  const b = brandOf(p.agent);
+                  const [sb] = statusBadge(p);
+                  return `
+                    <div class="wb-compare-col">
+                      <div class="wb-msg-head" style="margin-bottom:4px;">
+                        <div class="wb-msg-left">
+                          <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
+                          <b>${esc(shortNameOf(p.agent))}</b>
+                          <span style="font-size:11px;color:var(--muted);">#${p.local_id}</span>
+                          ${sb}
+                        </div>
+                      </div>
+                      <div style="font-size:11px;color:var(--secondary);">${esc(p.provider || "")}</div>
+                      <div class="wb-reply selectable" style="flex:1;">${p.reply ? formatReplyHtml(p.reply) : `<span style="color:var(--muted);">等待回复…</span>`}</div>
+                      <div class="wb-actions" style="margin-top:6px;padding-top:7px;">
+                        <button class="btn btn-xs" onclick="copyTaskReply(${p.local_id})">采纳复制</button>
+                        <button class="btn btn-xs btn-accent" onclick="openHandoffModal(${p.local_id})">转交复查</button>
+                        ${p.worktree_path ? `<button class="btn btn-xs" onclick="openDiffModal(${p.local_id})">看 Diff</button>` : ""}
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </div>`;
+        }
+
+        const t = blk.task;
+        const b = brandOf(t.agent);
+        const [sb] = statusBadge(t);
+        const canResume = ["codex", "ollama", "freefall"].includes(String(t.agent || "").toLowerCase());
+        const originLabel = (t.actor === "local-pc") ? "电脑工作台" : "手机遥控";
+        return `
+          <div class="wb-msg">
+            <div class="wb-msg-head">
+              <div class="wb-msg-left">
+                <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
+                <b>${esc(shortNameOf(t.agent))}</b>
+                <span style="font-size:11.5px;color:var(--muted);">#${t.local_id}</span>
+                ${sb}
+                <span class="pill">${esc(originLabel)}</span>
+                ${t.provider ? `<span class="pill">${esc(t.provider)}</span>` : ""}
+                ${t.worktree_branch ? `<span class="pill warn">⎇ ${esc(t.worktree_branch)}</span>` : ""}
+                ${t.parent_local_id ? `<span class="pill">↳ 接力 #${t.parent_local_id}</span>` : ""}
+              </div>
+              <span style="font-size:11.5px;color:var(--muted);">${esc(t.created_ts || "")}</span>
+            </div>
+            <div class="wb-prompt selectable">${esc(t.text)}</div>
+            <div class="wb-reply selectable">${t.reply ? formatReplyHtml(t.reply) : `<span style="color:var(--muted);">${t.state === "active" ? "正在思考并流式输出中…" : "暂无文本回复"}</span>`}</div>
+            <div class="wb-actions">
+              ${canResume ? `<button class="btn btn-xs" onclick="startReplyTo(${t.local_id}, '${esc(t.agent)}')">追问续聊</button>` : ""}
+              <button class="btn btn-xs btn-accent" onclick="openHandoffModal(${t.local_id})">转交其他 AI 复查</button>
+              ${t.worktree_path ? `<button class="btn btn-xs btn-primary" onclick="openDiffModal(${t.local_id})">查看代码 Diff / 合并</button>` : ""}
+              ${t.reply ? `<button class="btn btn-xs" onclick="copyTaskReply(${t.local_id})">复制回复</button>` : ""}
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderKanban(list) {
+      const run = [];
+      const rev = [];
+      const done = [];
+      for (const t of (list || [])) {
+        if (t.state === "active" || t.state === "queued") run.push(t);
+        else if (t.worktree_path || t.state === "failed" || t.state === "stale_unknown" || t.outcome === "needs_input") rev.push(t);
+        else done.push(t);
+      }
+      $("kbCntRun").textContent = String(run.length);
+      $("kbCntRev").textContent = String(rev.length);
+      $("kbCntDone").textContent = String(done.length);
+
+      const cardHtml = (t) => {
+        const b = brandOf(t.agent);
+        const [sb] = statusBadge(t);
+        return `
+          <div class="kanban-card">
+            <div class="row" style="justify-content:space-between;gap:6px;">
+              <div class="row" style="gap:6px;">
+                <span class="dock-dot" style="background:${b.color};">${b.glyph}</span>
+                <b style="font-size:12px;">${esc(shortNameOf(t.agent))} #${t.local_id}</b>
+              </div>
+              ${sb}
+            </div>
+            <div class="kanban-title">${esc(t.text)}</div>
+            ${t.reply ? `<div class="kanban-sub">${esc(t.reply)}</div>` : ""}
+            ${t.worktree_branch ? `<div style="font-size:11px;color:var(--warn);font-weight:700;">⎇ ${esc(t.worktree_branch)}</div>` : ""}
+            <div class="row" style="gap:5px;margin-top:3px;">
+              <button class="btn btn-xs" onclick="switchPage('workbench')">看全文</button>
+              <button class="btn btn-xs btn-accent" onclick="openHandoffModal(${t.local_id})">转交复查</button>
+              ${t.worktree_path ? `<button class="btn btn-xs btn-primary" onclick="openDiffModal(${t.local_id})">Diff / 合并</button>` : ""}
+            </div>
+          </div>`;
+      };
+      const empty = (txt) => `<div style="font-size:12px;color:var(--muted);padding:14px 4px;text-align:center;">${txt}</div>`;
+      $("kbColRun").innerHTML = run.length ? run.map(cardHtml).join("") : empty("当前无进行中任务");
+      $("kbColRev").innerHTML = rev.length ? rev.map(cardHtml).join("") : empty("暂无待验收分支或异常");
+      $("kbColDone").innerHTML = done.length ? done.slice(0, 20).map(cardHtml).join("") : empty("暂无已完成记录");
+    }
+
+    async function loadWorkbench() {
+      try {
+        const r = await fetch("/api/v1/workbench/state?limit=60");
+        const d = await r.json();
+        if (!d.ok) return;
+        wbTools = d.tools || [];
+        wbTasks = d.tasks || [];
+        wbGit = d.git || { is_git: false };
+        renderDock(d.wake_apps || []);
+        renderWorkbenchAgents();
+        renderWorkbenchFeed();
+        renderKanban(wbTasks);
+      } catch {}
+    }
+
+    function scheduleWorkbenchRefresh() {
+      clearTimeout(wbRefreshTimer);
+      wbRefreshTimer = setTimeout(() => {
+        loadWorkbench();
+      }, 160);
+    }
+
+    document.querySelectorAll("#wbModeSeg button").forEach((b) => {
+      b.addEventListener("click", () => {
+        wbMode = b.dataset.mode;
+        document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === wbMode));
+        if (wbMode === "compare") wbReplyTarget = null;
+        renderWorkbenchAgents();
+        syncWorkbenchControls();
+      });
+    });
+
+    $("wbClearReplyBtn").addEventListener("click", () => {
+      wbReplyTarget = null;
+      syncWorkbenchControls();
+    });
+
+    window.startReplyTo = (localId, agent) => {
+      wbMode = "single";
+      document.querySelectorAll("#wbModeSeg button").forEach((x) => x.classList.toggle("active", x.dataset.mode === "single"));
+      wbSelectedAgent = agent;
+      wbReplyTarget = { local_id: localId, agent };
+      renderWorkbenchAgents();
+      syncWorkbenchControls();
+      $("wbInput").focus();
+    };
+
+    window.copyTaskReply = async (localId) => {
+      const t = wbTasks.find((x) => x.local_id === localId);
+      if (!t || !t.reply) return;
+      try { await navigator.clipboard.writeText(t.reply); toast(`已复制 #${localId} 的回复内容`); }
+      catch { toast("复制失败，请手动选中文本"); }
+    };
+
+    async function sendWorkbenchPrompt() {
+      const input = $("wbInput");
+      const text = input.value.trim();
+      if (!text) return;
+      const sendBtn = $("wbSendBtn");
+      sendBtn.disabled = true;
+      try {
+        if (wbMode === "compare") {
+          if (wbCompareAgents.length < 2) { toast("请至少选择 2 个 AI 进行同屏对比"); return; }
+          const models = {};
+          const olTool = wbTools.find((t) => t.id === "ollama");
+          if (wbCompareAgents.includes("ollama") && olTool && olTool.model_name) models.ollama = olTool.model_name;
+          const r = await fetch("/api/v1/workbench/compare", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, agents: wbCompareAgents, models, use_worktree: $("wbUseWorktree").checked }),
+          });
+          const d = await r.json();
+          if (!r.ok) { toast(d.detail || "并行群发失败"); return; }
+          input.value = "";
+          const errCount = Object.keys(d.errors || {}).length;
+          toast(errCount ? `已群发给 ${d.tasks.length} 个 AI（${errCount} 个失败）` : `已同时发给 ${d.tasks.length} 个 AI 并行生成`);
+          await loadWorkbench();
+        } else if (wbReplyTarget) {
+          const r = await fetch(`/api/v1/workbench/reply/${wbReplyTarget.local_id}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ answer: text }),
+          });
+          const d = await r.json();
+          if (!r.ok) { toast(d.detail || "续聊发送失败"); return; }
+          input.value = "";
+          wbReplyTarget = null;
+          syncWorkbenchControls();
+          toast("已发送追问");
+          await loadWorkbench();
+        } else {
+          if (!wbSelectedAgent) { toast("请先选择一个可用的 AI 助手"); return; }
+          const modelSel = $("wbModelSelect");
+          const requested_model = (modelSel.style.display !== "none" && modelSel.value) ? modelSel.value : null;
+          const r = await fetch("/api/v1/workbench/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text,
+              agent: wbSelectedAgent,
+              requested_model,
+              use_worktree: wbSelectedAgent === "codex" && $("wbUseWorktree").checked,
+            }),
+          });
+          const d = await r.json();
+          if (!r.ok) { toast(d.detail || "发送失败"); return; }
+          input.value = "";
+          toast(`已派发给 ${shortNameOf(wbSelectedAgent)}`);
+          await loadWorkbench();
+        }
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    $("wbSendBtn").addEventListener("click", sendWorkbenchPrompt);
+    $("wbInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendWorkbenchPrompt();
+      }
+    });
+    document.querySelectorAll(".quick-chip[data-tpl]").forEach((c) => {
+      c.addEventListener("click", () => {
+        $("wbInput").value = c.dataset.tpl;
+        $("wbInput").focus();
+      });
+    });
+
+    // Cross-AI Handoff Modal
+    window.openHandoffModal = (sourceId) => {
+      activeHandoffSourceId = sourceId;
+      const src = wbTasks.find((x) => x.local_id === sourceId);
+      $("handoffSub").textContent = src
+        ? `来源：#${sourceId} (${shortNameOf(src.agent)}) · 自动携带原需求、回复与隔离分支 Diff`
+        : `来源任务 #${sourceId}`;
+      const sel = $("handoffTargetSelect");
+      const avail = wbTools.filter((t) => t.available && !t.custom && t.id !== "freefall");
+      sel.innerHTML = avail.map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${t.capabilities?.can_read_reply ? "直连回传" : "窗口投递"})</option>`).join("");
+      // Default to a DIFFERENT agent than source!
+      const alt = avail.find((t) => src && t.id !== src.agent);
+      if (alt) sel.value = alt.id;
+      $("handoffModal").classList.add("show");
+    };
+    const closeHandoffModal = () => $("handoffModal").classList.remove("show");
+    $("handoffCloseBtn").addEventListener("click", closeHandoffModal);
+    $("handoffCancelBtn").addEventListener("click", closeHandoffModal);
+    document.querySelectorAll(".hf-preset").forEach((b) => {
+      b.addEventListener("click", () => { $("handoffInstruction").value = b.dataset.text; });
+    });
+    $("handoffSubmitBtn").addEventListener("click", async () => {
+      if (!activeHandoffSourceId) return;
+      const target = $("handoffTargetSelect").value;
+      const instruction = $("handoffInstruction").value.trim();
+      if (!target) { toast("没有可用的目标 AI"); return; }
+      const r = await fetch("/api/v1/workbench/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_local_id: activeHandoffSourceId, target_agent: target, instruction }),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        closeHandoffModal();
+        switchPage("workbench");
+        toast(`已把 #${activeHandoffSourceId} 转交给 ${shortNameOf(target)} 审查`);
+        await loadWorkbench();
+      } else {
+        toast(d.detail || "转交失败");
+      }
+    });
+
+    // Git Worktree Diff Modal
+    function colorizeDiff(diffText) {
+      if (!diffText) return '<span style="color:#94a3b8;">当前隔离分支尚无代码文件改动。</span>';
+      return diffText.split("\n").map((line) => {
+        if (line.startsWith("+++") || line.startsWith("---")) return `<span class="diff-hunk">${esc(line)}</span>`;
+        if (line.startsWith("@@")) return `<span class="diff-hunk">${esc(line)}</span>`;
+        if (line.startsWith("+")) return `<span class="diff-add">${esc(line)}</span>`;
+        if (line.startsWith("-")) return `<span class="diff-del">${esc(line)}</span>`;
+        return esc(line);
+      }).join("\n");
+    }
+
+    window.openDiffModal = async (localId) => {
+      activeDiffTaskId = localId;
+      $("diffModalTitle").textContent = `任务 #${localId} · 隔离 Git Worktree 代码 Diff`;
+      $("diffModalSub").textContent = "正在读取改动…";
+      $("diffFilesLine").textContent = "";
+      $("diffPre").textContent = "加载中…";
+      $("diffModal").classList.add("show");
+      const r = await fetch(`/api/v1/workbench/tasks/${localId}/diff`);
+      const d = await r.json();
+      if (!d.ok) {
+        $("diffModalSub").textContent = d.detail || "无法读取 Diff";
+        $("diffPre").textContent = d.detail || "";
+        return;
+      }
+      $("diffModalSub").textContent = `分支：${d.branch || "—"} · 目录：${d.worktree_path || ""}`;
+      $("diffFilesLine").textContent = d.changed_files?.length ? `改动文件（${d.changed_files.length}）：${d.changed_files.slice(0, 8).join("  |  ")}` : "工作树无未提交改动";
+      $("diffPre").innerHTML = colorizeDiff(d.diff_text || "");
+    };
+    const closeDiffModal = () => $("diffModal").classList.remove("show");
+    $("diffCloseBtn").addEventListener("click", closeDiffModal);
+    $("diffHandoffBtn").addEventListener("click", () => {
+      const id = activeDiffTaskId;
+      closeDiffModal();
+      if (id) window.openHandoffModal(id);
+    });
+    $("diffMergeBtn").addEventListener("click", async () => {
+      if (!activeDiffTaskId) return;
+      if (!confirm(`确定把任务 #${activeDiffTaskId} 的隔离分支安全合并到主分支？`)) return;
+      const r = await fetch(`/api/v1/workbench/tasks/${activeDiffTaskId}/merge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        closeDiffModal();
+        toast(d.detail || "已合并到主分支并清理隔离目录");
+        await loadWorkbench();
+      } else {
+        toast(d.detail || "合并失败");
+      }
+    });
+    $("diffDiscardBtn").addEventListener("click", async () => {
+      if (!activeDiffTaskId) return;
+      if (!confirm(`确定丢弃任务 #${activeDiffTaskId} 的隔离分支和所有未合并改动？`)) return;
+      const r = await fetch(`/api/v1/workbench/tasks/${activeDiffTaskId}/discard`, { method: "POST" });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        closeDiffModal();
+        toast(d.detail || "已丢弃隔离分支");
+        await loadWorkbench();
+      } else {
+        toast(d.detail || "清理失败");
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { closeDiffModal(); closeHandoffModal(); }
+    });
+
+    // Real-time SSE push for Workbench + Kanban + E-Stop!
+    function connectWorkbenchSse() {
+      const pill = $("wbSsePill");
+      try {
+        const es = new EventSource("/api/v1/workbench/events");
+        es.onopen = () => { pill.textContent = "实时同步中"; pill.className = "pill ok"; };
+        es.onmessage = (ev) => {
+          try {
+            const data = JSON.parse(ev.data || "{}");
+            const tp = data.type || "";
+            if (tp.startsWith("task.") || tp.startsWith("compare.") || tp.startsWith("worktree.")) {
+              scheduleWorkbenchRefresh();
+            } else if (tp === "stop.result" || tp === "control.resumed" || tp === "tools.updated") {
+              loadLocalInfo().catch(() => {});
+              scheduleWorkbenchRefresh();
+            }
+          } catch {}
+        };
+        es.onerror = () => {
+          pill.textContent = "重连中…";
+          pill.className = "pill warn";
+          es.close();
+          setTimeout(connectWorkbenchSse, 3000);
+        };
+      } catch {}
+    }
+
+    // Tasks & Diagnostics (3-Column Kanban)
     async function loadTasksAndDiag() {
-      const [tr, dr] = await Promise.all([
-        fetch("/api/v1/local-tasks?limit=30").then((x) => x.json()),
+      const [_, dr] = await Promise.all([
+        loadWorkbench(),
         fetch("/api/v1/diagnostics").then((x) => x.json()),
       ]);
       if (dr.ok && dr.telemetry) {
@@ -1538,27 +2727,8 @@
         const cnt = dr.telemetry.counters || {};
         $("dmNet").textContent = `${cnt.stream_stalls || 0} / ${cnt.stream_reconnects || 0}`;
       }
-      const list = (tr.tasks || []);
-      if (!list.length) {
-        $("taskList").innerHTML = `<div style="color:var(--muted);font-size:13px;">还没有任务记录，用手机发一句指令试试吧。</div>`;
-      } else {
-        $("taskList").innerHTML = list.map((t) => `
-          <div class="list-item">
-            <div style="flex:1;min-width:0;">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span style="font-weight:700;">#${t.local_id}</span>
-                <span class="pill accent">${esc(t.agent)}</span>
-                <span class="pill ${t.state === "done" ? "ok" : (t.state === "failed" || t.state === "stopped" ? "danger" : "warn")}">${esc(t.outcome || t.state)}</span>
-                <span style="font-size:11.5px;color:var(--muted);">${esc(t.created_ts || "")}</span>
-              </div>
-              <div style="font-size:13px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.text)}</div>
-              ${t.reply ? `<div style="font-size:12px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">回复：${esc(t.reply)}</div>` : ""}
-            </div>
-          </div>
-        `).join("");
-      }
     }
-    $("refreshTasksBtn").addEventListener("click", () => loadTasksAndDiag().then(() => toast("已刷新任务与延迟数据")));
+    $("refreshTasksBtn").addEventListener("click", () => loadTasksAndDiag().then(() => toast("已刷新任务看板与延迟数据")));
 
     // Devices, Tunnel, PIN, Autostart, Updates
     window.revokeDevice = async (devId) => {
@@ -1635,6 +2805,8 @@
       await loadLocalInfo();
       await refreshQr(currentQrMode);
       await loadTools();
+      await loadWorkbench();
+      connectWorkbenchSse();
       window.addEventListener("pywebviewready", syncNativeAutostart);
       syncNativeAutostart();
       setInterval(() => {

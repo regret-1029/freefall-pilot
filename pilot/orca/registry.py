@@ -31,19 +31,19 @@ ORCA_ROLES: list[dict[str, Any]] = [
         "id": "analysis",
         "label": "方案分析",
         "description": "深度思考、架构对比、长文推理",
-        "default_candidates": ["gemini", "dsh", "codex", "antigravity"],
+        "default_candidates": ["gemini", "dsh", "codex", "antigravity", "ollama"],
     },
     {
         "id": "writing",
         "label": "文案写作",
         "description": "润色、改写、起草日常文字与总结",
-        "default_candidates": ["doubao", "gemini", "dsh", "codex"],
+        "default_candidates": ["doubao", "gemini", "dsh", "codex", "ollama"],
     },
     {
         "id": "office",
         "label": "办公处理",
         "description": "文档整理、表格与日常办公任务",
-        "default_candidates": ["workbuddy", "codex", "doubao"],
+        "default_candidates": ["workbuddy", "codex", "doubao", "ollama"],
     },
     {
         "id": "desktop",
@@ -55,13 +55,14 @@ ORCA_ROLES: list[dict[str, Any]] = [
         "id": "general",
         "label": "综合任务",
         "description": "默认兜底助手与通用问题处理",
-        "default_candidates": ["antigravity", "gemini", "codex", "doubao", "dsh", "workbuddy", "freefall"],
+        "default_candidates": ["antigravity", "gemini", "codex", "ollama", "doubao", "dsh", "workbuddy", "freefall"],
     },
 ]
 
 DEFAULT_ALIASES: dict[str, list[str]] = {
     "codex": ["codex", "gpt", "chatgpt", "openai"],
     "antigravity": ["antigravity", "反重力", "agy"],
+    "ollama": ["ollama", "本地模型", "本地ai", "本地大模型", "qwen"],
     "gemini": ["gemini", "谷歌", "google gemini", "双子座"],
     "dsh": ["deepseek", "dsh", "深度求索"],
     "workbuddy": ["workbuddy", "办公搭子"],
@@ -317,6 +318,7 @@ class OrcaToolRegistry:
         agy_info: dict[str, Any],
         wake_map: dict[str, dict[str, Any]],
         brain: Any,
+        ollama_info: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Assemble the truthful, capability-matrix-backed list of all tools on this PC."""
         probed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -433,6 +435,34 @@ class OrcaToolRegistry:
                 "detail": det,
             }
 
+        # 5b. Local Ollama Direct HTTP Chat
+        ol_en = _enabled("ollama")
+        ov_ol = overrides.get("ollama", {})
+        ol_data = ollama_info or {}
+        ol_online = bool(ol_data.get("online"))
+        ol_models: list[str] = list(ol_data.get("models") or [])
+        ol_wake = wake_map.get("ollama") or {}
+        ol_installed = bool(ol_online or ol_wake.get("installed") or ol_wake.get("running"))
+        ol_rt_model = rt_models.get("ollama")
+        ol_def_model = str(ov_ol.get("configured_model") or ol_data.get("default_model") or "")
+        if ol_rt_model:
+            ol_model, ol_msrc = ol_rt_model, "runtime_reported"
+        elif ol_def_model:
+            ol_model, ol_msrc = ol_def_model, "configured_unconfirmed"
+        else:
+            ol_model, ol_msrc = None, "configured_unconfirmed"
+
+        if not ol_en:
+            ol_status, ol_avail, ol_detail = "disabled", False, "已在工具中心停用"
+        elif ol_online and ol_models:
+            ol_status, ol_avail, ol_detail = "ready", True, f"本地直连流式对话（{len(ol_models)} 个本地模型，免 API Key、离线可用）"
+        elif ol_online:
+            ol_status, ol_avail, ol_detail = "installed_needs_setup", False, "Ollama 已运行，但尚未下载本地模型"
+        elif ol_installed:
+            ol_status, ol_avail, ol_detail = "offline", False, "已安装 Ollama，当前服务未启动"
+        else:
+            ol_status, ol_avail, ol_detail = "not_installed", False, "未检测到本机 Ollama（可选安装）"
+
         # 6. Freefall Brain
         ff_en = _enabled("freefall")
         ff_installed = bool(cfg.freefall_python().exists()) if hasattr(cfg, "freefall_python") else False
@@ -522,6 +552,38 @@ class OrcaToolRegistry:
             _window_relay_tool("dsh", "DeepSeek（DSH 桌面）", "DeepSeek", "方案分析与深度思考 · 窗口核验投递"),
             _window_relay_tool("workbuddy", "WorkBuddy（办公搭子）", "WorkBuddy", "办公文档与表格处理 · 窗口核验投递"),
             _window_relay_tool("doubao", "豆包", "豆包", "文案写作与日常润色 · 窗口核验投递"),
+            {
+                "id": "ollama",
+                "name": "Ollama（本地模型）",
+                "short_name": "Ollama",
+                "role_desc": "本地免费直连 · 流式聊天、多轮记忆、可切换本机模型",
+                "transport": "ollama_http",
+                "available": ol_avail,
+                "enabled": ol_en,
+                "installed": ol_installed,
+                "running": ol_online,
+                "status": ol_status,
+                "auth_status": "not_applicable",
+                "supports_screenshot": True,
+                "supports_resume": True,
+                "available_models": ol_models,
+                "capabilities": {
+                    "can_launch": ol_installed,
+                    "can_send": ol_avail,
+                    "can_read_reply": ol_avail,
+                    "can_select_model": ol_avail,
+                    "can_attach_screenshot": ol_avail,
+                    "can_resume": ol_avail,
+                    "can_stop_confirm": True,
+                },
+                "model_name": ol_model,
+                "model_source": ol_msrc,
+                "model_label": _format_model_label(ol_model, ol_msrc),
+                "aliases": _aliases("ollama"),
+                "custom_path": ov_ol.get("custom_path", ""),
+                "last_probed_at": probed_at,
+                "detail": ol_detail,
+            },
             {
                 "id": "freefall",
                 "name": "Freefall（看屏操作）",

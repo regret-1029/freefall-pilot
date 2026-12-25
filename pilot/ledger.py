@@ -153,9 +153,16 @@ class Ledger:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN request_id TEXT")
         if "actor" not in tcols:
             self._conn.execute("ALTER TABLE tasks ADD COLUMN actor TEXT")
+        if "compare_group" not in tcols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN compare_group TEXT")
+        if "worktree_path" not in tcols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN worktree_path TEXT")
+        if "worktree_branch" not in tcols:
+            self._conn.execute("ALTER TABLE tasks ADD COLUMN worktree_branch TEXT")
         self._conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_actor_req ON tasks(actor, request_id) WHERE request_id IS NOT NULL"
         )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_compare_group ON tasks(compare_group)")
         ccols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(confirms)").fetchall()}
         if "generation" not in ccols:
             self._conn.execute("ALTER TABLE confirms ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -190,18 +197,39 @@ class Ledger:
         state: str = "queued",
         actor: str | None = None,
         request_id: str | None = None,
+        compare_group: str | None = None,
+        worktree_path: str | None = None,
+        worktree_branch: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         req_clean = request_id.strip() if isinstance(request_id, str) and request_id.strip() else None
+        cmp_clean = compare_group.strip() if isinstance(compare_group, str) and compare_group.strip() else None
         with self._lock:
             try:
                 cur = self._conn.execute(
                     """
                     INSERT INTO tasks
-                      (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, request_id, created_ts, updated_ts)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, request_id, compare_group, worktree_path, worktree_branch, created_ts, updated_ts)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (freefall_id, agent, session_id, source, parent_local_id, text, mode, provider, state, actor, req_clean, now, now),
+                    (
+                        freefall_id,
+                        agent,
+                        session_id,
+                        source,
+                        parent_local_id,
+                        text,
+                        mode,
+                        provider,
+                        state,
+                        actor,
+                        req_clean,
+                        cmp_clean,
+                        worktree_path,
+                        worktree_branch,
+                        now,
+                        now,
+                    ),
                 )
                 self._conn.commit()
                 return self.get_task(int(cur.lastrowid))  # type: ignore[return-value]
@@ -242,6 +270,7 @@ class Ledger:
         *,
         freefall_id: Any = _UNSET,
         session_id: Any = _UNSET,
+        provider: Any = _UNSET,
         state: Any = _UNSET,
         outcome: Any = _UNSET,
         question: Any = _UNSET,
@@ -249,6 +278,9 @@ class Ledger:
         notes: Any = _UNSET,
         answer: Any = _UNSET,
         stale_reason: Any = _UNSET,
+        compare_group: Any = _UNSET,
+        worktree_path: Any = _UNSET,
+        worktree_branch: Any = _UNSET,
     ) -> dict[str, Any] | None:
         fields: list[str] = []
         values: list[Any] = []
@@ -258,6 +290,9 @@ class Ledger:
         if session_id is not _UNSET:
             fields.append("session_id = ?")
             values.append(session_id)
+        if provider is not _UNSET:
+            fields.append("provider = ?")
+            values.append(provider)
         if state is not _UNSET:
             fields.append("state = ?")
             values.append(state)
@@ -279,6 +314,15 @@ class Ledger:
         if stale_reason is not _UNSET:
             fields.append("stale_reason = ?")
             values.append(stale_reason)
+        if compare_group is not _UNSET:
+            fields.append("compare_group = ?")
+            values.append(compare_group)
+        if worktree_path is not _UNSET:
+            fields.append("worktree_path = ?")
+            values.append(worktree_path)
+        if worktree_branch is not _UNSET:
+            fields.append("worktree_branch = ?")
+            values.append(worktree_branch)
         if not fields:
             return self.get_task(local_id)
         fields.append("updated_ts = ?")
@@ -304,6 +348,14 @@ class Ledger:
             rows = self._conn.execute(
                 "SELECT * FROM tasks ORDER BY local_id DESC LIMIT ?",
                 (max(1, min(limit, 500)),),
+            ).fetchall()
+            return [self._row_to_task(r) for r in rows if r is not None]
+
+    def list_compare_group(self, group_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM tasks WHERE compare_group = ? ORDER BY local_id ASC",
+                (group_id,),
             ).fetchall()
             return [self._row_to_task(r) for r in rows if r is not None]
 

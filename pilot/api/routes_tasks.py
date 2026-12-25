@@ -278,6 +278,7 @@ def register_task_routes(app: FastAPI, state: PilotAppState, auth: AuthContext) 
                 request_id=req.request_id,
                 requested_model=req.requested_model,
                 role=req.role,
+                use_worktree=req.use_worktree,
             )
             if req.attach_screenshot:
                 state.discard_staged_frame(req.attachment_frame_token)

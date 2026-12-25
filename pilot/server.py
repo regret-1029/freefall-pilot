@@ -45,6 +45,7 @@ from .api import (
     register_orca_routes,
     register_remote_routes,
     register_task_routes,
+    register_workbench_routes,
 )
 from .config import PilotConfig
 from .wake import set_clipboard_text  # re-exported for test monkeypatching
@@ -113,6 +114,7 @@ def create_app(
     register_orca_routes(app, state, auth)
     register_task_routes(app, state, auth)
     register_remote_routes(app, state, auth)
+    register_workbench_routes(app, state, auth)
 
     return app
 

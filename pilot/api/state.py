@@ -370,7 +370,7 @@ class PilotAppState:
         """Fast privacy-safe metadata snapshot for the expanded Apple Dynamic Island card."""
         tools = self.agents.list_agents(wake_apps=self._cached_wake_apps)
         avail = [t for t in tools if t.get("available")]
-        sel = self.orca.get_selection("local-admin", tools, default_agent=self.cfg.default_agent)
+        sel = self.orca.get_selection("local-pc", tools, default_agent=self.cfg.default_agent)
         selected_id = str(sel.get("selected_agent") or "")
         quick = [
             (str(t["id"]), str(t.get("short_name") or t["id"]), str(t["id"]) == selected_id)
