@@ -5,70 +5,85 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>掌舵 · Freefall Pilot</title>
   <style>
-    /* 1:1 Design Token Parity with Android Theme.kt (Day / Night) & Horizon.kt */
+    /* Scheme B: Maritime Bento Glass Cockpit (Day Porcelain Aurora / Night Obsidian Aurora) */
     :root {
-      --bg: #f7f8fa;
-      --bg-grad-top: rgba(228, 238, 255, 0.58);
-      --sidebar: #ffffff;
+      --bg: #f2f5fa;
+      --aurora:
+        radial-gradient(880px 360px at 80% -12%, rgba(112, 174, 255, 0.30), transparent 64%),
+        radial-gradient(600px 300px at 14% -6%, rgba(255, 186, 138, 0.24), transparent 60%),
+        radial-gradient(540px 260px at 52% 106%, rgba(116, 212, 194, 0.14), transparent 64%);
+      --glass: rgba(255, 255, 255, 0.78);
+      --glass-strong: rgba(255, 255, 255, 0.92);
+      --glass-subtle: rgba(241, 245, 252, 0.78);
       --surface: #ffffff;
-      --surface-variant: #ebeff4;
-      --surface-hover: #f1f4f9;
-      --text: #151b25;
-      --muted: #5b687a;
-      --primary: #111721;
+      --surface-variant: #eaf0f7;
+      --surface-hover: rgba(232, 240, 252, 0.75);
+      --text: #141b26;
+      --muted: #5f6d82;
+      --primary: #121824;
       --on-primary: #ffffff;
       --primary-container: #e2eaf6;
-      --secondary: #145bc4;
-      --secondary-container: #e4eeff;
-      --on-secondary-container: #113f90;
-      --tertiary: #00765e;
-      --tertiary-container: #d7f6ea;
+      --secondary: #1b63d6;
+      --secondary-container: rgba(27, 99, 214, 0.11);
+      --on-secondary-container: #1248a3;
+      --tertiary: #098567;
+      --tertiary-container: rgba(9, 133, 103, 0.12);
       --warn: #b45309;
-      --warn-container: #fef3c7;
-      --error: #bc303b;
-      --error-container: #ffe8ea;
-      --on-error-container: #82212d;
-      --outline: #9faaba;
-      --line: #dde2e9;
-      --shadow-sm: 0 2px 10px rgba(21, 27, 37, 0.04);
-      --shadow-md: 0 10px 28px rgba(21, 27, 37, 0.06);
-      --sail-ink: #151b25;
+      --warn-container: rgba(245, 158, 11, 0.14);
+      --error: #cf3542;
+      --error-container: rgba(207, 53, 66, 0.11);
+      --on-error-container: #911d29;
+      --outline: #98a6ba;
+      --line: rgba(20, 32, 56, 0.085);
+      --line-strong: rgba(20, 32, 56, 0.145);
+      --shadow-sm: 0 2px 10px rgba(15, 28, 52, 0.045);
+      --shadow-glass: 0 10px 30px rgba(15, 28, 52, 0.055), 0 1px 0 rgba(255, 255, 255, 0.85) inset;
+      --shadow-md: 0 14px 36px rgba(15, 28, 52, 0.09);
+      --sail-ink: #141b26;
       --sail-blue: #4288ef;
       --horizon-blue: #2363b3;
       --horizon-ink: #183661;
       --horizon-navy: #102e58;
-      --radius-lg: 22px;
-      --radius-md: 16px;
-      --radius-sm: 12px;
+      --radius-xl: 22px;
+      --radius-lg: 18px;
+      --radius-md: 14px;
+      --radius-sm: 11px;
     }
 
     html[data-theme="dark"] {
-      --bg: #0e1117;
-      --bg-grad-top: rgba(25, 47, 82, 0.34);
-      --sidebar: #141922;
-      --surface: #1a1f28;
-      --surface-variant: #242c38;
-      --surface-hover: #212834;
-      --text: #edf1f7;
-      --muted: #a7b2c2;
-      --primary: #f1f5fc;
-      --on-primary: #111721;
-      --primary-container: #293954;
-      --secondary: #8cb8ff;
-      --secondary-container: #192f52;
-      --on-secondary-container: #bbd7ff;
-      --tertiary: #6fdec0;
-      --tertiary-container: #14382f;
+      --bg: #0b0f17;
+      --aurora:
+        radial-gradient(880px 360px at 80% -12%, rgba(56, 118, 230, 0.24), transparent 64%),
+        radial-gradient(600px 300px at 14% -6%, rgba(215, 126, 86, 0.14), transparent 60%),
+        radial-gradient(540px 260px at 52% 106%, rgba(44, 178, 148, 0.10), transparent 64%);
+      --glass: rgba(20, 26, 38, 0.74);
+      --glass-strong: rgba(25, 33, 48, 0.90);
+      --glass-subtle: rgba(28, 36, 52, 0.72);
+      --surface: #161d2a;
+      --surface-variant: #202939;
+      --surface-hover: rgba(42, 54, 76, 0.65);
+      --text: #edf2f9;
+      --muted: #93a1b8;
+      --primary: #eef2f9;
+      --on-primary: #0f141e;
+      --primary-container: #263650;
+      --secondary: #74acff;
+      --secondary-container: rgba(116, 172, 255, 0.15);
+      --on-secondary-container: #bad6ff;
+      --tertiary: #4ad4ab;
+      --tertiary-container: rgba(74, 212, 171, 0.14);
       --warn: #fbbf24;
       --warn-container: rgba(245, 158, 11, 0.16);
-      --error: #ff9297;
-      --error-container: #421f28;
-      --on-error-container: #ffc5c9;
-      --outline: #758295;
-      --line: #323a47;
-      --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.25);
-      --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.35);
-      --sail-ink: #edf1f7;
+      --error: #ff7e87;
+      --error-container: rgba(255, 126, 135, 0.15);
+      --on-error-container: #ffc5ca;
+      --outline: #6c7a90;
+      --line: rgba(255, 255, 255, 0.085);
+      --line-strong: rgba(255, 255, 255, 0.155);
+      --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.24);
+      --shadow-glass: 0 14px 36px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+      --shadow-md: 0 18px 44px rgba(0, 0, 0, 0.50);
+      --sail-ink: #edf2f9;
       --sail-blue: #5c9eff;
       --horizon-blue: #88b9ff;
       --horizon-ink: #cadffb;
@@ -82,7 +97,9 @@
       height: 100%;
       overflow: hidden;
       font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
-      background: linear-gradient(180deg, var(--bg-grad-top) 0%, var(--bg) 28%, var(--bg) 100%);
+      background-color: var(--bg);
+      background-image: var(--aurora);
+      background-attachment: fixed;
       color: var(--text);
       -webkit-font-smoothing: antialiased;
       user-select: none;
@@ -90,170 +107,210 @@
     input, select, textarea, code, .selectable { user-select: text; }
 
     /* Custom subtle scrollbar */
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--outline); }
 
+    /* Full-bleed Floating Topbar + Workspace Shell (Scheme B) */
     .app {
-      display: grid;
-      grid-template-columns: 248px 1fr;
-      height: 100vh;
-    }
-
-    /* Sidebar — crisp, airy, maritime Apple-style rail */
-    .sidebar {
-      background: var(--sidebar);
-      border-right: 1px solid var(--line);
       display: flex;
       flex-direction: column;
-      padding: 20px 14px 16px;
-      gap: 14px;
+      height: 100vh;
+      overflow: hidden;
     }
-    .brand {
+
+    .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 2px 8px 12px;
-      border-bottom: 1px solid var(--line);
+      gap: 14px;
+      padding: 12px 20px 10px;
+      flex-shrink: 0;
+      z-index: 20;
     }
-    .wordmark {
+    .topbar-brand {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-emblem {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background: var(--glass);
+      backdrop-filter: blur(18px) saturate(135%);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-sm);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .brand-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .wordmark-text {
-      font-size: 21px;
+      font-size: 16px;
       font-weight: 800;
-      letter-spacing: 1px;
+      letter-spacing: 0.6px;
       color: var(--text);
       line-height: 1;
     }
     .ver-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      background: var(--glass);
+      border: 1px solid var(--line);
+      padding: 1.5px 7px;
+      border-radius: 999px;
+    }
+    .live-sub {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-size: 11px;
       font-weight: 600;
       color: var(--muted);
-      background: var(--surface-variant);
-      padding: 3px 8px;
-      border-radius: 999px;
+      white-space: nowrap;
     }
-
-    .live-pill {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 9px 12px;
-      border-radius: 13px;
-      background: var(--tertiary-container);
-      color: var(--tertiary);
-      font-size: 12.5px;
-      font-weight: 700;
-    }
-    .live-pill.locked {
-      background: var(--error-container);
-      color: var(--error);
-    }
+    .live-sub.locked { color: var(--error); font-weight: 700; }
     .live-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: currentColor;
+      background: var(--tertiary);
       flex-shrink: 0;
+      box-shadow: 0 0 0 2px var(--tertiary-container);
+    }
+    .live-sub.locked .live-dot {
+      background: var(--error);
+      box-shadow: 0 0 0 2px var(--error-container);
     }
 
-    .nav {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      flex: 1;
+    /* Centered Frosted Segmented Navigation Capsule */
+    .topbar-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 999px;
+      background: var(--glass);
+      backdrop-filter: blur(18px) saturate(140%);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-glass);
     }
     .nav-btn {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 11px;
-      width: 100%;
+      gap: 6px;
       border: 0;
       background: transparent;
       color: var(--muted);
-      padding: 10.5px 13px;
-      border-radius: 13px;
-      font-size: 14px;
-      font-weight: 500;
+      padding: 6.5px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
       cursor: pointer;
-      text-align: left;
-      transition: background 0.14s, color 0.14s;
+      white-space: nowrap;
+      transition: background 0.15s, color 0.15s, box-shadow 0.15s;
     }
-    .nav-btn:hover { background: var(--surface-variant); color: var(--text); }
+    .nav-btn:hover { background: var(--surface-hover); color: var(--text); }
     .nav-btn.active {
-      background: var(--secondary-container);
-      color: var(--on-secondary-container);
+      background: var(--primary);
+      color: var(--on-primary);
       font-weight: 700;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16);
     }
-    .nav-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+    .nav-btn svg { width: 14px; height: 14px; flex-shrink: 0; opacity: 0.85; }
+    .nav-btn.active svg { opacity: 1; }
 
-    .sidebar-foot {
-      border-top: 1px solid var(--line);
-      padding-top: 12px;
+    /* Topbar Right Controls */
+    .topbar-actions {
       display: flex;
-      flex-direction: column;
-      gap: 8px;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
     }
-    /* Mobile-parity StopButton pill */
+    .glass-icon-pill {
+      border: 1px solid var(--line);
+      background: var(--glass);
+      backdrop-filter: blur(16px);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 6.5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .glass-icon-pill:hover { color: var(--text); border-color: var(--line-strong); background: var(--glass-strong); }
+
     .estop-pill {
-      width: 100%;
-      border: 0;
+      border: 1px solid transparent;
       background: var(--error-container);
       color: var(--error);
       border-radius: 999px;
-      padding: 10px 14px;
-      font-size: 13.5px;
+      padding: 6.5px 14px;
+      font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 7px;
+      gap: 6px;
+      white-space: nowrap;
       transition: filter 0.14s, transform 0.08s;
     }
     .estop-pill:hover { filter: brightness(0.96); }
-    .estop-pill:active { transform: scale(0.98); }
+    .estop-pill:active { transform: scale(0.97); }
     .estop-sq {
-      width: 10px;
-      height: 10px;
-      border-radius: 2.5px;
+      width: 8.5px;
+      height: 8.5px;
+      border-radius: 2px;
       background: currentColor;
     }
     .estop-pill.resume {
       background: var(--tertiary-container);
       color: var(--tertiary);
     }
-    .foot-row { display: flex; gap: 6px; }
-    .icon-pill {
-      flex: 1;
-      border: 0;
-      background: var(--surface-variant);
-      color: var(--muted);
-      border-radius: 11px;
-      padding: 8px 9px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: background 0.14s, color 0.14s;
-    }
-    .icon-pill:hover { color: var(--text); filter: brightness(0.97); }
 
-    /* Main Workspace */
+    /* Main Scroll / Bento Stage */
     .main {
+      flex: 1;
+      min-height: 0;
       overflow-y: auto;
-      padding: 22px 28px 34px;
+      padding: 4px 20px 24px;
     }
-    .page { display: none; max-width: 1080px; margin: 0 auto; }
+    .main.wb-active {
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      padding: 4px 20px 16px;
+    }
+    .page { display: none; max-width: 1120px; margin: 0 auto; }
     .page.active { display: block; animation: fadeIn 0.16s ease-out; }
-    .page.wb-page.active { display: flex; flex-direction: column; height: calc(100vh - 56px); max-width: 1160px; }
+    .page.wb-page { max-width: 100%; width: 100%; margin: 0; }
+    .page.wb-page.active {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+      height: 100%;
+    }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
     .page-head {
@@ -261,19 +318,687 @@
       justify-content: space-between;
       align-items: flex-end;
       gap: 16px;
-      margin-bottom: 18px;
+      margin: 6px 0 16px;
     }
-    .page-title { margin: 0; font-size: 23px; font-weight: 800; letter-spacing: 0.2px; }
-    .page-sub { margin: 5px 0 0; font-size: 13px; color: var(--muted); }
+    .page-title { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: 0.2px; }
+    .page-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
 
-    /* Hero Banner featuring exact Horizon.kt maritime illustration */
-    .hero-card {
-      background: linear-gradient(125deg, var(--surface) 0%, var(--surface) 58%, var(--secondary-container) 100%);
+    /* =====================================================================
+       3-PANE BENTO GLASS WORKBENCH (Scheme B Signature)
+       ===================================================================== */
+    .bento-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 214px minmax(0, 1fr) 252px;
+      gap: 14px;
+    }
+    .bento-pane {
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(140%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-glass);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Left Bento: AI Crew Dock */
+    .crew-pane { padding: 12px 10px 10px; gap: 8px; }
+    .crew-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 6px 4px;
+    }
+    .crew-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .crew-count {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1.5px 7px;
+      border-radius: 999px;
+      background: var(--tertiary-container);
+      color: var(--tertiary);
+    }
+    .dock-reset {
+      border: 0;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 7px;
+    }
+    .dock-reset:hover { background: var(--secondary-container); }
+
+    .crew-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-right: 2px;
+    }
+    .crew-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 7px;
+      padding: 7.5px 8px;
+      border-radius: 13px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+      min-width: 0;
+    }
+    .crew-row:hover { background: var(--surface-hover); }
+    .crew-row.selected {
+      background: var(--glass-strong);
+      border-color: var(--line-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .crew-row.unavailable { opacity: 0.48; }
+    .crew-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+    .crew-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: 0 3px 8px rgba(15, 23, 42, 0.14);
+    }
+    .crew-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .crew-name-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .crew-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .crew-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .crew-dot.on { background: var(--tertiary); }
+    .crew-dot.warn { background: var(--warn); }
+    .crew-dot.off { background: var(--outline); }
+    .crew-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+    .crew-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .crew-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 6px;
+      border: 1.5px solid var(--line-strong);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 800;
+      color: transparent;
+      transition: 0.12s;
+    }
+    .crew-row.selected .crew-check {
+      background: var(--secondary);
+      border-color: var(--secondary);
+      color: #ffffff;
+    }
+    .crew-split {
+      border: 0;
+      background: var(--surface-variant);
+      color: var(--muted);
+      border-radius: 7px;
+      width: 24px;
+      height: 24px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+      opacity: 0;
+      transition: opacity 0.14s, background 0.14s, color 0.14s;
+    }
+    .crew-row:hover .crew-split,
+    .crew-row.selected .crew-split { opacity: 1; }
+    .crew-split:hover { background: var(--secondary-container); color: var(--secondary); }
+    .crew-divider {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 8px 8px 2px;
+      letter-spacing: 0.3px;
+    }
+
+    /* Center Bento: Frosted Conversation & Compare Canvas */
+    .chat-head {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.22);
+    }
+    html[data-theme="dark"] .chat-head { background: rgba(255, 255, 255, 0.02); }
+    .chat-head-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .chat-active-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .chat-active-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chat-head-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .wb-select {
+      background: var(--glass-strong);
+      color: var(--text);
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      padding: 4.5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      outline: none;
+      max-width: 160px;
+    }
+    .wb-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .wb-check.disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Clean Editorial Message Feed */
+    .wb-feed {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .wb-empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      padding: 36px 24px;
+      max-width: 460px;
+    }
+    .wb-msg {
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .wb-msg:last-child { border-bottom: 0; padding-bottom: 4px; }
+
+    .msg-user-wrap {
+      display: flex;
+      justify-content: flex-end;
+    }
+    .msg-user-bubble {
+      max-width: 82%;
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
+      border-radius: 18px 18px 5px 18px;
+      padding: 9px 14px;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-ai-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+    }
+    .msg-ai-avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+      box-shadow: 0 3px 8px rgba(15, 23, 42, 0.14);
+    }
+    .msg-ai-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .msg-agent-name {
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .msg-meta-dot { opacity: 0.45; }
+    .msg-status-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1.5px 7px;
+      border-radius: 999px;
+    }
+    .msg-status-tag.accent { background: var(--secondary-container); color: var(--secondary); }
+    .msg-status-tag.warn { background: var(--warn-container); color: var(--warn); }
+    .msg-status-tag.danger { background: var(--error-container); color: var(--error); }
+    .msg-status-tag.ok { background: var(--tertiary-container); color: var(--tertiary); }
+
+    .wb-reply {
+      font-size: 13.5px;
+      line-height: 1.68;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .wb-reply pre {
+      background: #0e1421;
+      color: #e2eaf6;
+      padding: 11px 13px;
+      border-radius: 12px;
+      overflow-x: auto;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      margin: 8px 0;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .wb-reply code {
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
+      background: var(--surface-variant);
+      padding: 1.5px 5px;
+      border-radius: 6px;
+    }
+    .wb-reply pre code { background: transparent; padding: 0; color: inherit; }
+
+    /* Hover-reveal action bar (ultra-clean whitespace at rest, persistent for pending code Diffs) */
+    .wb-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 3px;
+      opacity: 0;
+      transition: opacity 0.14s ease;
+    }
+    .wb-msg:hover .wb-actions,
+    .wb-actions.always-visible { opacity: 1; }
+    .btn-xs {
+      padding: 4px 10px;
+      font-size: 11.5px;
+      border-radius: 999px;
+    }
+    .action-chip {
+      border: 1px solid var(--line);
+      background: var(--glass-strong);
+      color: var(--muted);
+      border-radius: 9px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.12s;
+    }
+    .action-chip:hover { color: var(--text); border-color: var(--line-strong); }
+    .action-chip.accent {
+      background: var(--secondary-container);
+      border-color: transparent;
+      color: var(--secondary);
+    }
+    .action-chip.primary {
+      background: var(--primary);
+      border-color: transparent;
+      color: var(--on-primary);
+    }
+
+    /* Compare Side-by-Side Card */
+    .wb-compare-card {
+      width: 100%;
+      background: var(--glass-subtle);
       border: 1px solid var(--line);
       border-radius: var(--radius-lg);
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .wb-compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 10px;
+    }
+    .wb-compare-col {
+      background: var(--glass-strong);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .wb-compare-col .wb-actions { opacity: 1; margin-top: 4px; padding-top: 7px; border-top: 1px solid var(--line); }
+
+    /* Floating Capsule Composer */
+    .wb-composer-wrap {
+      padding: 10px 16px 13px;
+      border-top: 1px solid var(--line);
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.20);
+    }
+    html[data-theme="dark"] .wb-composer-wrap { background: rgba(255, 255, 255, 0.015); }
+    .wb-reply-bar {
+      max-width: 720px;
+      margin: 0 auto 7px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .wb-composer {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--glass-strong);
+      border: 1.5px solid var(--line-strong);
+      border-radius: 18px;
+      padding: 9px 12px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: border-color 0.14s, box-shadow 0.14s;
+    }
+    .wb-composer:focus-within {
+      border-color: var(--secondary);
+      box-shadow: 0 0 0 3px var(--secondary-container);
+    }
+    .wb-textarea {
+      width: 100%;
+      min-height: 40px;
+      max-height: 132px;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1.5;
+      resize: none;
+      outline: none;
+    }
+    .wb-comp-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .wb-comp-hint {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 240px;
+    }
+    .quick-chip {
+      border: 1px solid var(--line);
+      background: var(--glass-subtle);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 3.5px 9.5px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.12s;
+    }
+    .quick-chip:hover { color: var(--secondary); border-color: transparent; background: var(--secondary-container); }
+
+    /* Right Bento: Live Cockpit Inspector (3 Frosted Cards) */
+    .bento-inspector {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 1px;
+    }
+    .insp-card {
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(140%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-glass);
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .insp-card.grow { flex: 1; min-height: 140px; }
+    .insp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .insp-title { font-size: 12.5px; font-weight: 800; color: var(--text); }
+    .insp-kv {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+    .insp-kv-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--muted);
+    }
+    .insp-kv-val {
+      color: var(--text);
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 138px;
+    }
+    .insp-kv-val.mono-v { font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; }
+    .insp-kv-val.accent { color: var(--secondary); }
+    .insp-btn {
+      width: 100%;
+      border: 1px solid var(--line);
+      background: var(--glass-subtle);
+      color: var(--text);
+      border-radius: 11px;
+      padding: 7px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .insp-btn:hover { background: var(--glass-strong); border-color: var(--line-strong); }
+    .insp-btn-row { display: flex; gap: 7px; align-items: center; }
+    .insp-btn-row .insp-btn { width: auto; flex: 1; white-space: nowrap; }
+    .insp-btn-row .insp-btn.compact { flex: 0 0 auto; padding: 7px 14px; }
+
+    /* Live Obsidian Dynamic Island Mini Widget */
+    .mini-island-pill {
+      background: linear-gradient(180deg, #131c2e 0%, #070b13 100%);
+      border: 1px solid rgba(140, 184, 255, 0.24);
+      border-radius: 999px;
+      padding: 8px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      color: #f3f7ff;
+      box-shadow: 0 8px 20px rgba(7, 11, 20, 0.28);
+    }
+    .mini-island-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .mini-island-title {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mini-island-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #36d399;
+      box-shadow: 0 0 8px rgba(54, 211, 153, 0.75);
+      flex-shrink: 0;
+    }
+    .mini-island-dot.off { background: #64748b; box-shadow: none; }
+
+    .insp-action-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .insp-flow-item {
+      border: 1px solid var(--line);
+      background: var(--glass-subtle);
+      color: var(--text);
+      border-radius: 11px;
+      padding: 7.5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .insp-flow-item:hover { background: var(--glass-strong); border-color: var(--line-strong); }
+    .insp-wt-item {
+      border: 1px solid var(--warn-container);
+      background: var(--warn-container);
+      color: var(--warn);
+      border-radius: 10px;
+      padding: 6.5px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      text-align: left;
+    }
+    .insp-wt-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* =====================================================================
+       SHARED BENTO GLASS CARDS & SECONDARY PAGES
+       ===================================================================== */
+    .hero-card {
+      background: linear-gradient(125deg, var(--glass-strong) 0%, var(--glass) 58%, var(--secondary-container) 100%);
+      backdrop-filter: blur(20px) saturate(140%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
       padding: 20px 24px;
-      box-shadow: var(--shadow-md);
-      margin-bottom: 18px;
+      box-shadow: var(--shadow-glass);
+      margin-bottom: 16px;
       display: grid;
       grid-template-columns: 1fr 270px;
       align-items: center;
@@ -281,22 +1006,23 @@
       overflow: hidden;
       position: relative;
     }
-    .hero-title { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.3px; }
+    .hero-title { margin: 0; font-size: 21px; font-weight: 800; letter-spacing: 0.3px; }
     .hero-sub { margin: 6px 0 14px; font-size: 13px; color: var(--muted); line-height: 1.55; }
     .hero-chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .hero-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 12px;
+      padding: 5.5px 12px;
       border-radius: 999px;
-      background: var(--surface-variant);
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
       font-size: 12px;
       font-weight: 600;
       color: var(--text);
     }
-    .hero-chip.accent { background: var(--secondary-container); color: var(--on-secondary-container); }
-    .hero-chip.ok { background: var(--tertiary-container); color: var(--tertiary); }
+    .hero-chip.accent { background: var(--secondary-container); border-color: transparent; color: var(--on-secondary-container); }
+    .hero-chip.ok { background: var(--tertiary-container); border-color: transparent; color: var(--tertiary); }
     .horizon-box {
       width: 270px;
       height: 146px;
@@ -316,8 +1042,10 @@
     .warn-banner {
       display: none;
       background: var(--warn-container);
+      backdrop-filter: blur(16px);
       color: var(--warn);
-      border-radius: var(--radius-md);
+      border: 1px solid rgba(245, 158, 11, 0.24);
+      border-radius: var(--radius-lg);
       padding: 13px 18px;
       margin-bottom: 16px;
       font-size: 13px;
@@ -335,11 +1063,12 @@
       margin-bottom: 16px;
     }
     .stat-card {
-      background: var(--surface);
+      background: var(--glass);
+      backdrop-filter: blur(18px) saturate(135%);
       border: 1px solid var(--line);
-      border-radius: var(--radius-md);
-      padding: 15px 16px;
-      box-shadow: var(--shadow-sm);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-glass);
     }
     .stat-k { font-size: 12px; color: var(--muted); font-weight: 500; }
     .stat-v { font-size: 15px; font-weight: 800; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -347,31 +1076,32 @@
 
     .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .card {
-      background: var(--surface);
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(140%);
       border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 20px 22px;
-      box-shadow: var(--shadow-sm);
+      border-radius: var(--radius-xl);
+      padding: 19px 21px;
+      box-shadow: var(--shadow-glass);
       margin-bottom: 16px;
     }
     .card h2 {
       margin: 0 0 14px;
-      font-size: 16px;
-      font-weight: 700;
+      font-size: 15.5px;
+      font-weight: 800;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
     }
 
-    /* Buttons matching Android PilotTheme (Obsidian primary pills + soft tinted pills) */
+    /* Buttons */
     .btn {
-      border: 1px solid var(--line);
-      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      background: var(--glass-strong);
       color: var(--text);
       border-radius: 999px;
-      padding: 8.5px 16px;
-      font-size: 13px;
+      padding: 7.5px 15px;
+      font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
@@ -403,41 +1133,43 @@
 
     .seg {
       display: inline-flex;
-      background: var(--surface-variant);
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
       border-radius: 999px;
-      padding: 3px;
+      padding: 2.5px;
       gap: 2px;
     }
     .seg button {
       border: 0;
       background: transparent;
       color: var(--muted);
-      padding: 5.5px 11px;
+      padding: 4.5px 11px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       cursor: pointer;
       transition: 0.14s;
     }
     .seg button.active {
-      background: var(--surface);
+      background: var(--glass-strong);
       color: var(--secondary);
+      font-weight: 700;
       box-shadow: var(--shadow-sm);
     }
     .seg button:disabled { opacity: 0.35; cursor: not-allowed; }
 
     .input {
-      background: var(--surface-variant);
-      border: 1.5px solid transparent;
+      background: var(--glass-subtle);
+      border: 1.5px solid var(--line);
       color: var(--text);
       border-radius: 13px;
-      padding: 9px 13px;
+      padding: 8.5px 13px;
       font-size: 13px;
       outline: none;
       width: 100%;
       transition: border-color 0.14s, background 0.14s;
     }
-    .input:focus { border-color: var(--secondary); background: var(--surface); }
+    .input:focus { border-color: var(--secondary); background: var(--glass-strong); }
     .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
     /* QR Panel */
@@ -458,23 +1190,24 @@
     .mono {
       font-family: "Cascadia Code", Consolas, monospace;
       font-size: 12px;
-      background: var(--surface-variant);
+      background: var(--glass-subtle);
+      border: 1px solid var(--line);
       border-radius: 11px;
       padding: 8px 11px;
       word-break: break-all;
       color: var(--text);
     }
 
-    /* Pills & Mobile-style Material 3 Switch */
+    /* Pills & Switches */
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3.5px 9.5px;
+      padding: 3px 9px;
       border-radius: 999px;
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
-      background: var(--surface-variant);
+      background: var(--glass-subtle);
       color: var(--muted);
     }
     .pill.ok { background: var(--tertiary-container); color: var(--tertiary); }
@@ -512,12 +1245,12 @@
     .switch input:checked + .slider { background: var(--secondary); }
     .switch input:checked + .slider:before { transform: translateX(19px); background: #ffffff; }
 
-    /* AI Tool Cards — Exact Android AgentBadge rounded-square brand icons! */
+    /* AI Tool Cards */
     .tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .tool-card {
-      background: var(--bg);
+      background: var(--glass-subtle);
       border: 1px solid var(--line);
-      border-radius: 18px;
+      border-radius: 16px;
       padding: 15px 16px;
       display: flex;
       flex-direction: column;
@@ -535,7 +1268,7 @@
       flex-shrink: 0;
       font-size: 16px;
       font-weight: 800;
-      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
     }
     .tool-name { font-size: 14.5px; font-weight: 700; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
     .tool-model { font-size: 11.5px; color: var(--secondary); font-weight: 600; margin-top: 2px; }
@@ -549,17 +1282,17 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      background: var(--bg);
+      background: var(--glass-subtle);
       border: 1px solid var(--line);
-      border-radius: 15px;
+      border-radius: 14px;
       padding: 12px 15px;
     }
     .role-item select {
-      background: var(--surface);
+      background: var(--glass-strong);
       color: var(--text);
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-strong);
       border-radius: 10px;
-      padding: 6.5px 11px;
+      padding: 6px 10px;
       font-size: 12.5px;
       font-weight: 600;
       min-width: 132px;
@@ -568,16 +1301,17 @@
 
     /* Island Preview Stage */
     .island-stage {
-      background: radial-gradient(circle at 50% 0%, var(--secondary-container), transparent 72%), var(--surface);
+      background: radial-gradient(circle at 50% 0%, var(--secondary-container), transparent 72%), var(--glass);
+      backdrop-filter: blur(20px);
       border: 1px solid var(--line);
-      border-radius: var(--radius-lg);
-      padding: 30px 20px;
+      border-radius: var(--radius-xl);
+      padding: 28px 20px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 16px;
       margin-bottom: 16px;
-      box-shadow: var(--shadow-sm);
+      box-shadow: var(--shadow-glass);
     }
     .mock-island {
       background: linear-gradient(180deg, #162136 0%, #0b111d 100%);
@@ -646,9 +1380,9 @@
       right: 24px;
       background: var(--primary);
       color: var(--on-primary);
-      padding: 10px 18px;
+      padding: 9.5px 17px;
       border-radius: 999px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       box-shadow: var(--shadow-md);
       opacity: 0;
@@ -659,327 +1393,7 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    /* Sidebar AI Quick Dock (Ferdium-style fast window switcher + split snap) */
-    .dock-box {
-      border-top: 1px solid var(--line);
-      padding-top: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-    .dock-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 4px;
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--muted);
-    }
-    .dock-reset {
-      border: 0;
-      background: transparent;
-      color: var(--secondary);
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-      padding: 2px 5px;
-      border-radius: 6px;
-    }
-    .dock-reset:hover { background: var(--secondary-container); }
-    .dock-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px;
-    }
-    .dock-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 4px;
-      background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 5px 6px;
-      min-width: 0;
-    }
-    .dock-main {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      border: 0;
-      background: transparent;
-      color: var(--text);
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-      padding: 0;
-      min-width: 0;
-      flex: 1;
-      text-align: left;
-    }
-    .dock-main span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .dock-dot {
-      width: 18px;
-      height: 18px;
-      border-radius: 6px;
-      color: #fff;
-      font-size: 10px;
-      font-weight: 800;
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-    }
-    .dock-split {
-      border: 0;
-      background: var(--surface-variant);
-      color: var(--muted);
-      border-radius: 6px;
-      width: 20px;
-      height: 20px;
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      font-size: 11px;
-      flex-shrink: 0;
-      padding: 0;
-    }
-    .dock-split:hover { background: var(--secondary-container); color: var(--secondary); }
-
-    /* Multi-AI Unified Workbench */
-    .wb-top-card {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-md);
-      padding: 12px 15px;
-      box-shadow: var(--shadow-sm);
-      margin-bottom: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      flex-shrink: 0;
-    }
-    .wb-agent-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-      align-items: center;
-    }
-    .wb-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      border: 1.5px solid var(--line);
-      background: var(--bg);
-      color: var(--text);
-      border-radius: 999px;
-      padding: 5.5px 12px 5.5px 7px;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: border-color 0.14s, background 0.14s, transform 0.08s;
-    }
-    .wb-pill:hover { background: var(--surface-hover); }
-    .wb-pill.selected {
-      border-color: var(--secondary);
-      background: var(--secondary-container);
-      color: var(--on-secondary-container);
-    }
-    .wb-pill.unavailable { opacity: 0.45; }
-    .wb-pill-badge {
-      width: 21px;
-      height: 21px;
-      border-radius: 50%;
-      color: #fff;
-      font-size: 10.5px;
-      font-weight: 800;
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
-    }
-    .wb-pill-tag {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 1.5px 6px;
-      border-radius: 999px;
-      background: rgba(127, 127, 127, 0.12);
-      color: var(--muted);
-    }
-    .wb-controls {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .wb-select {
-      background: var(--surface-variant);
-      color: var(--text);
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      padding: 5px 11px;
-      font-size: 12px;
-      font-weight: 600;
-      outline: none;
-    }
-    .wb-check {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4.5px 10px;
-      border-radius: 999px;
-      background: var(--surface-variant);
-      color: var(--text);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .wb-check.disabled { opacity: 0.55; cursor: not-allowed; }
-    .wb-feed {
-      flex: 1;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding-right: 4px;
-      min-height: 180px;
-    }
-    .wb-empty {
-      margin: auto;
-      text-align: center;
-      color: var(--muted);
-      padding: 36px 20px;
-      max-width: 520px;
-    }
-    .wb-msg, .wb-compare-card {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 14px 16px;
-      box-shadow: var(--shadow-sm);
-    }
-    .wb-msg-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 9px;
-      flex-wrap: wrap;
-    }
-    .wb-msg-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .wb-prompt {
-      background: var(--bg);
-      border-left: 3px solid var(--secondary);
-      border-radius: 10px;
-      padding: 8px 12px;
-      font-size: 13px;
-      line-height: 1.55;
-      margin-bottom: 10px;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .wb-reply {
-      font-size: 13.5px;
-      line-height: 1.65;
-      color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .wb-reply pre {
-      background: #0f1522;
-      color: #e6edf7;
-      padding: 11px 13px;
-      border-radius: 12px;
-      overflow-x: auto;
-      font-family: "Cascadia Code", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.5;
-      margin: 8px 0;
-    }
-    .wb-reply code {
-      font-family: "Cascadia Code", Consolas, monospace;
-      font-size: 12px;
-      background: var(--surface-variant);
-      padding: 1.5px 5px;
-      border-radius: 6px;
-    }
-    .wb-reply pre code { background: transparent; padding: 0; color: inherit; }
-    .wb-actions {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-wrap: wrap;
-      margin-top: 11px;
-      padding-top: 9px;
-      border-top: 1px solid var(--line);
-    }
-    .btn-xs {
-      padding: 5px 10.5px;
-      font-size: 11.5px;
-      border-radius: 999px;
-    }
-    .wb-compare-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 10px;
-      margin-top: 8px;
-    }
-    .wb-compare-col {
-      background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 12px 13px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .wb-composer {
-      margin-top: 12px;
-      background: var(--surface);
-      border: 1.5px solid var(--line);
-      border-radius: 18px;
-      padding: 10px 12px;
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .wb-composer:focus-within { border-color: var(--secondary); }
-    .wb-textarea {
-      width: 100%;
-      min-height: 52px;
-      max-height: 150px;
-      border: 0;
-      background: transparent;
-      color: var(--text);
-      font-family: inherit;
-      font-size: 13.5px;
-      line-height: 1.5;
-      resize: none;
-      outline: none;
-    }
-    .wb-comp-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .quick-chip {
-      border: 0;
-      background: var(--surface-variant);
-      color: var(--muted);
-      border-radius: 999px;
-      padding: 4.5px 10px;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .quick-chip:hover { color: var(--text); background: var(--secondary-container); }
-
-    /* 3-Column Task Kanban (Vibe Kanban + Orca inspired) */
+    /* 3-Column Task Kanban */
     .kanban-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -987,11 +1401,12 @@
       align-items: start;
     }
     .kanban-col {
-      background: var(--surface);
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(140%);
       border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 13px;
-      box-shadow: var(--shadow-sm);
+      border-radius: var(--radius-xl);
+      padding: 14px;
+      box-shadow: var(--shadow-glass);
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -1001,19 +1416,30 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 800;
       padding-bottom: 8px;
       border-bottom: 1px solid var(--line);
     }
     .kanban-card {
-      background: var(--bg);
+      background: var(--glass-strong);
       border: 1px solid var(--line);
       border-radius: 14px;
       padding: 11px 12px;
       display: flex;
       flex-direction: column;
       gap: 6px;
+    }
+    .dock-dot {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
     }
     .kanban-title {
       font-size: 12.5px;
@@ -1038,7 +1464,7 @@
       position: fixed;
       inset: 0;
       background: rgba(10, 15, 25, 0.56);
-      backdrop-filter: blur(4px);
+      backdrop-filter: blur(6px);
       display: none;
       align-items: center;
       justify-content: center;
@@ -1047,8 +1473,9 @@
     }
     .modal-backdrop.show { display: flex; }
     .modal-box {
-      background: var(--surface);
-      border: 1px solid var(--line);
+      background: var(--glass-strong);
+      backdrop-filter: blur(24px);
+      border: 1px solid var(--line-strong);
       border-radius: 22px;
       width: min(820px, 100%);
       max-height: 84vh;
@@ -1094,135 +1521,201 @@
     .diff-del { color: #fda4af; background: rgba(244, 63, 94, 0.14); display: block; }
     .diff-hunk { color: #93c5fd; display: block; font-weight: 700; }
 
+    @media (max-width: 1060px) {
+      .bento-grid { grid-template-columns: 196px minmax(0, 1fr); }
+      .bento-inspector { display: none; }
+    }
     @media (max-width: 960px) {
       .hero-card, .stats-grid, .two-col, .tool-grid, .role-grid, .kanban-grid { grid-template-columns: 1fr; }
       .horizon-box { width: 100%; height: 120px; }
+      .topbar { flex-wrap: wrap; padding: 10px 14px 8px; }
     }
   </style>
 </head>
 <body>
   <div class="app">
-    <aside class="sidebar">
-      <!-- Exact PilotWordmark from Android Horizon.kt -->
-      <div class="brand">
-        <div class="wordmark">
-          <svg width="31" height="31" viewBox="0 0 36 36" fill="none">
+    <!-- Floating Maritime Glass Topbar (Scheme B) -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-emblem">
+          <svg width="20" height="20" viewBox="0 0 36 36" fill="none">
             <path d="M1 25 C10 20 14 8 23 2 C20 9 18 16 20 22 Q9 22 1 25 Z" fill="var(--sail-ink)"/>
             <path d="M25 6 Q25 16 34 24 L23 22 Q21 15 25 6 Z" fill="var(--sail-blue)"/>
             <path d="M1 28 C12 22 23 27 35 26 C23 36 14 28 1 28 Z" fill="var(--sail-ink)"/>
           </svg>
-          <span class="wordmark-text">掌舵</span>
         </div>
-        <span class="ver-tag" id="sbVer">v0.7.0</span>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <span class="wordmark-text">掌舵</span>
+            <span class="ver-tag" id="sbVer">v0.7.1</span>
+          </div>
+          <div class="live-sub" id="sbLiveBadge">
+            <span class="live-dot"></span>
+            <span id="sbLiveText">本机在线 · :8790</span>
+          </div>
+        </div>
       </div>
 
-      <div class="live-pill" id="sbLiveBadge">
-        <span class="live-dot"></span>
-        <span id="sbLiveText">服务在线 · :8790</span>
-      </div>
-
-      <nav class="nav">
+      <!-- Centered Frosted Segmented Navigation Capsule -->
+      <nav class="topbar-nav" aria-label="主导航">
         <button class="nav-btn active" data-page="workbench">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
-          多 AI 工作台
-        </button>
-        <button class="nav-btn" data-page="home">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
-          概览与扫码
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          工作台
         </button>
         <button class="nav-btn" data-page="tasks">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="14" rx="1.5"/></svg>
           任务看板
         </button>
+        <button class="nav-btn" data-page="home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM19 19h2v2h-2z"/></svg>
+          扫码控屏
+        </button>
         <button class="nav-btn" data-page="orca">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L14.8 8.6L22 9.4L16.6 14L18.2 21L12 17.3L5.8 21L7.4 14L2 9.4L9.2 8.6L12 2Z"/></svg>
-          AI 工具中心
+          AI 中心
         </button>
         <button class="nav-btn" data-page="island">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/><path d="M13.5 10v4M16.5 11v2"/></svg>
-          桌面灵动岛
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/></svg>
+          灵动岛
         </button>
         <button class="nav-btn" data-page="settings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          设备与设置
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+          设置
         </button>
       </nav>
 
-      <div class="dock-box">
-        <div class="dock-head">
-          <span>AI 窗口停靠分屏</span>
-          <button class="dock-reset" id="dockRestoreBtn" title="恢复掌舵窗口居中">居中</button>
-        </div>
-        <div class="dock-grid" id="dockGrid"></div>
-      </div>
-
-      <div class="sidebar-foot">
-        <button class="estop-pill" id="estopBtn">
+      <!-- Right Controls: Theme + Tray + Coral Emergency Stop -->
+      <div class="topbar-actions">
+        <button class="glass-icon-pill" id="themeBtn" title="切换日间瓷白 / 夜间曜石主题">夜间</button>
+        <button class="glass-icon-pill" id="hideTrayBtn" title="最小化到托盘保持手机连接">托盘</button>
+        <button class="estop-pill" id="estopBtn" title="全局硬件级急停（立即拦截远程输入并终止任务）">
           <span class="estop-sq"></span>
           <span id="estopLabel">急停</span>
         </button>
-        <div class="foot-row">
-          <button class="icon-pill" id="themeBtn">深色模式</button>
-          <button class="icon-pill" id="hideTrayBtn" title="最小化到托盘保持手机连接">隐藏托盘</button>
-        </div>
       </div>
-    </aside>
+    </header>
 
-    <main class="main">
-      <!-- Page 0: Multi-AI Collaborative Workbench (AionUi + ChatALL + Orca unified) -->
+    <main class="main wb-active" id="mainScroll">
+      <!-- Page 0: 3-Pane Bento Glass Multi-AI Cockpit -->
       <section class="page wb-page active" id="page-workbench">
-        <div class="page-head" style="margin-bottom:12px;align-items:center;">
-          <div style="min-width:0;">
-            <h1 class="page-title">多 AI 协同工作台</h1>
-            <p class="page-sub">Ollama 流式对话 · 同屏群发对比 · 跨 AI 复查 · 手机/电脑实时同步</p>
-          </div>
-          <div class="row" style="flex-wrap:nowrap;flex-shrink:0;gap:8px;">
-            <span class="pill ok" id="wbSsePill" style="white-space:nowrap;">实时同步中</span>
-            <div class="seg" id="wbModeSeg" style="flex-shrink:0;">
-              <button data-mode="single" class="active">单助手对话</button>
-              <button data-mode="compare">同屏群发对比</button>
+        <div class="bento-grid">
+          <!-- Left Bento: AI Crew Dock (Full Names + Hover Split-Screen + Compare Multi-Select) -->
+          <aside class="bento-pane crew-pane">
+            <div class="crew-head">
+              <div class="crew-title">
+                <span>AI 船员坞</span>
+                <span class="crew-count" id="wbCrewCount">检测中</span>
+              </div>
+              <button class="dock-reset" id="dockRestoreBtn" title="恢复掌舵窗口居中">居中</button>
             </div>
-            <button class="btn" style="padding:6.5px 12px;font-size:12px;white-space:nowrap;" id="jumpPairBtn">扫码连手机</button>
-          </div>
-        </div>
-
-        <div class="wb-top-card">
-          <div class="wb-agent-pills" id="wbAgentPills">
-            <span style="font-size:12px;color:var(--muted);">正在检测本机 AI…</span>
-          </div>
-          <div class="wb-controls" id="wbControls">
-            <span id="wbModeHint">点击上方 AI 胶囊切换目标助手</span>
-            <select class="wb-select" id="wbModelSelect" style="display:none;"></select>
-            <label class="wb-check" id="wbWorktreeWrap" style="display:none;" title="为 Codex 编程任务自动开辟独立 Git 分支与隔离目录，并行改代码互不覆盖">
-              <input type="checkbox" id="wbUseWorktree" />
-              <span id="wbWorktreeLabel">独立 Git Worktree 隔离</span>
-            </label>
-            <span class="pill accent" id="wbReplyChip" style="display:none;">
-              <span id="wbReplyText"></span>
-              <button type="button" id="wbClearReplyBtn" style="border:0;background:transparent;color:inherit;cursor:pointer;font-weight:800;padding:0 2px;">×</button>
-            </span>
-          </div>
-        </div>
-
-        <div class="wb-feed" id="wbFeed">
-          <div class="wb-empty">
-            <div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
-            <div style="font-size:13px;line-height:1.65;">选一个助手直接对话（支持本机 Ollama 离线免费流式回复），或切到「同屏群发对比」一句提问同时发给多个 AI 分栏对比；收到回复后可一键「转交其他 AI 复查」。</div>
-          </div>
-        </div>
-
-        <div class="wb-composer">
-          <textarea id="wbInput" class="wb-textarea" placeholder="输入指令或问题…（Enter 发送，Shift+Enter 换行；支持直连 Codex / Ollama / Antigravity 或投递豆包 / Gemini / DeepSeek）"></textarea>
-          <div class="wb-comp-bar">
-            <div class="row" style="gap:6px;">
-              <button class="quick-chip" data-tpl="帮我从架构、风险和落地成本三个角度分析这个方案：">分析方案</button>
-              <button class="quick-chip" data-tpl="请帮我把下面这段文字润色得更自然简洁：">润色文案</button>
-              <button class="quick-chip" data-tpl="检查当前仓库最近改动有没有隐藏 Bug 或边界遗漏">审查代码</button>
+            <div class="crew-list" id="wbAgentPills">
+              <div style="font-size:12px;color:var(--muted);padding:12px 8px;">正在检测本机 AI…</div>
             </div>
-            <div class="row" style="gap:8px;">
-              <button class="btn btn-primary" id="wbSendBtn">发送指令</button>
+          </aside>
+
+          <!-- Center Bento: Frosted Conversation & Parallel Compare Canvas -->
+          <div class="bento-pane chat-pane">
+            <div class="chat-head">
+              <div class="chat-head-left">
+                <span class="chat-active-badge" id="wbActiveBadge" style="background:#54627A;">⬡</span>
+                <span class="chat-active-title" id="wbActiveTitle">多 AI 协同工作台</span>
+                <span class="pill ok" id="wbSsePill" style="white-space:nowrap;">SSE 同步</span>
+              </div>
+              <div class="chat-head-right">
+                <select class="wb-select" id="wbModelSelect" style="display:none;" title="选择本地 Ollama 模型"></select>
+                <label class="wb-check" id="wbWorktreeWrap" style="display:none;" title="为 Codex 编程任务自动开辟独立 Git 分支与隔离目录，并行改代码互不覆盖">
+                  <input type="checkbox" id="wbUseWorktree" />
+                  <span id="wbWorktreeLabel">Worktree 隔离</span>
+                </label>
+                <div class="seg" id="wbModeSeg">
+                  <button data-mode="single" class="active">单聊</button>
+                  <button data-mode="compare">对比</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="wb-feed" id="wbFeed">
+              <div class="wb-empty">
+                <div style="font-size:16px;font-weight:800;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
+                <div style="font-size:12.5px;line-height:1.7;">在左侧点选任意助手直接对话，或切到「对比」一句提问同时发给多个 AI 分栏对照；鼠标悬停任意回复即可续聊或一键转交复查。</div>
+              </div>
+            </div>
+
+            <div class="wb-composer-wrap">
+              <div class="wb-reply-bar" id="wbReplyBar" style="display:none;">
+                <span class="pill accent" id="wbReplyChip">
+                  <span id="wbReplyText"></span>
+                  <button type="button" id="wbClearReplyBtn" style="border:0;background:transparent;color:inherit;cursor:pointer;font-weight:800;padding:0 2px;">×</button>
+                </span>
+              </div>
+              <div class="wb-composer">
+                <textarea id="wbInput" class="wb-textarea" placeholder="下达指令给当前助手，Enter 发送，Shift+Enter 换行…"></textarea>
+                <div class="wb-comp-bar">
+                  <div class="row" style="gap:6px;min-width:0;flex:1;">
+                    <button class="quick-chip" data-tpl="帮我从架构、风险和落地成本三个角度分析这个方案：">分析方案</button>
+                    <button class="quick-chip" data-tpl="请帮我把下面这段文字润色得更自然简洁：">润色文案</button>
+                    <button class="quick-chip" data-tpl="检查当前仓库最近改动有没有隐藏 Bug 或边界遗漏">审查代码</button>
+                    <span class="wb-comp-hint" id="wbModeHint">点击左侧 AI 切换目标</span>
+                  </div>
+                  <button class="btn btn-primary" style="padding:6.5px 15px;font-size:12px;" id="wbSendBtn">发送 ↑</button>
+                </div>
+              </div>
             </div>
           </div>
+
+          <!-- Right Bento: Live Cockpit Inspector (Remote Link + Dynamic Island + Worktree/Quick Flow) -->
+          <aside class="bento-inspector">
+            <!-- Card 1: Mobile Remote Link -->
+            <div class="insp-card">
+              <div class="insp-head">
+                <span class="insp-title">手机遥控链路</span>
+                <span class="pill ok" id="inspNetPill">在线</span>
+              </div>
+              <div class="insp-kv">
+                <div class="insp-kv-row"><span>Wi-Fi 直连</span><span class="insp-kv-val mono-v" id="inspLan">检测中</span></div>
+                <div class="insp-kv-row"><span>异地组网</span><span class="insp-kv-val accent" id="inspVpn">检测中</span></div>
+                <div class="insp-kv-row"><span>已配对手机</span><span class="insp-kv-val" id="inspDevs">0 台</span></div>
+              </div>
+              <button class="insp-btn" id="jumpPairBtn">展开配对二维码</button>
+            </div>
+
+            <!-- Card 2: Live Dynamic Island -->
+            <div class="insp-card">
+              <div class="insp-head">
+                <span class="insp-title">桌面灵动岛</span>
+                <span class="pill accent" id="inspIslAnchor">检测中</span>
+              </div>
+              <div class="mini-island-pill">
+                <div class="mini-island-left">
+                  <svg width="14" height="14" viewBox="0 0 36 36" fill="none" style="flex-shrink:0;">
+                    <path d="M1 25 C10 20 14 8 23 2 C20 9 18 16 20 22 Q9 22 1 25 Z" fill="#EEF4FF"/>
+                    <path d="M25 6 Q25 16 34 24 L23 22 Q21 15 25 6 Z" fill="#5C9EFF"/>
+                    <path d="M1 28 C12 22 23 27 35 26 C23 36 14 28 1 28 Z" fill="#EEF4FF"/>
+                  </svg>
+                  <span class="mini-island-title" id="inspIslTitle">掌舵就绪</span>
+                </div>
+                <span class="mini-island-dot" id="inspIslDot"></span>
+              </div>
+              <div class="insp-btn-row">
+                <button class="insp-btn" id="inspPreviewIslandBtn">演示 10 秒动效</button>
+                <button class="insp-btn compact" id="inspOpenIslandBtn">设置</button>
+              </div>
+            </div>
+
+            <!-- Card 3: Active Worktrees & Quick Workflows -->
+            <div class="insp-card grow">
+              <div class="insp-head">
+                <span class="insp-title">快捷工作流</span>
+                <span class="pill warn" id="inspWtCount" style="display:none;">0 分支</span>
+              </div>
+              <div id="inspWorktreeList" class="insp-action-list"></div>
+              <div class="insp-action-list">
+                <button class="insp-flow-item" id="inspToggleCompareBtn"><span>⚡ 切换同屏群发对比</span><span style="color:var(--muted);">→</span></button>
+                <button class="insp-flow-item" id="inspQuickSplitBtn"><span>◫ 左右分屏打开豆包</span><span style="color:var(--muted);">→</span></button>
+                <button class="insp-flow-item" id="inspOpenKanbanBtn"><span>▦ 查看三列任务看板</span><span style="color:var(--muted);">→</span></button>
+              </div>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -1688,6 +2181,11 @@
     function switchPage(page) {
       document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
       document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+      const mainEl = $("mainScroll");
+      if (mainEl) {
+        mainEl.classList.toggle("wb-active", page === "workbench");
+        if (page !== "workbench") mainEl.scrollTop = 0;
+      }
       if (page === "workbench") loadWorkbench();
       if (page === "orca") loadTools();
       if (page === "tasks") loadTasksAndDiag();
@@ -1697,16 +2195,27 @@
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
     $("jumpPairBtn").addEventListener("click", () => switchPage("home"));
+    $("inspOpenIslandBtn").addEventListener("click", () => switchPage("island"));
+    $("inspOpenKanbanBtn").addEventListener("click", () => switchPage("tasks"));
+    $("inspPreviewIslandBtn").addEventListener("click", () => $("previewIslandBtn").click());
+    $("inspToggleCompareBtn").addEventListener("click", () => {
+      const next = wbMode === "compare" ? "single" : "compare";
+      const btn = document.querySelector(`#wbModeSeg button[data-mode="${next}"]`);
+      if (btn) btn.click();
+    });
 
-    // Day (Light) default matching Android PilotTheme!
+    // Day (Porcelain Aurora) default matching Android PilotTheme!
+    function syncThemeBtn(theme) {
+      $("themeBtn").textContent = theme === "dark" ? "☀ 日间" : "☾ 夜间";
+    }
     const savedTheme = localStorage.getItem("pilot_desktop_theme") || "light";
     document.documentElement.dataset.theme = savedTheme;
-    $("themeBtn").textContent = savedTheme === "dark" ? "浅色模式" : "深色模式";
+    syncThemeBtn(savedTheme);
     $("themeBtn").addEventListener("click", () => {
       const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       localStorage.setItem("pilot_desktop_theme", next);
-      $("themeBtn").textContent = next === "dark" ? "浅色模式" : "深色模式";
+      syncThemeBtn(next);
     });
 
     $("hideTrayBtn").addEventListener("click", () => {
@@ -1736,7 +2245,8 @@
 
       const locked = !!d.estop_locked;
       $("sbLiveBadge").classList.toggle("locked", locked);
-      $("sbLiveText").textContent = locked ? "急停已锁定（已阻输入）" : `服务在线 · :${d.port}`;
+      const aiReadySuffix = (typeof wbAvailCount === "number" && wbAvailCount > 0) ? ` · ${wbAvailCount} AI 就绪` : "";
+      $("sbLiveText").textContent = locked ? "急停已锁定（已拦截输入）" : `本机在线 · :${d.port}${aiReadySuffix}`;
       const ebtn = $("estopBtn");
       ebtn.classList.toggle("resume", locked);
       $("estopLabel").textContent = locked ? "恢复控制" : "急停";
@@ -1761,6 +2271,16 @@
       const activeDevs = (d.devices || []).filter((x) => !x.revoked);
       $("stDevCount").textContent = `${activeDevs.length} 台`;
       $("stViewers").textContent = `实时看屏连接：${d.active_viewers || 0}`;
+
+      // Sync Right Bento Cockpit Inspector — Remote Link Card
+      const inspNetPill = $("inspNetPill");
+      if (inspNetPill) {
+        inspNetPill.textContent = locked ? "急停中" : (d.active_viewers > 0 ? `看屏 ${d.active_viewers}` : "在线");
+        inspNetPill.className = `pill ${locked ? "danger" : "ok"}`;
+        $("inspLan").textContent = lanClean;
+        $("inspVpn").textContent = ep.vpn_provider === "pgy" ? "蒲公英在线" : (ep.vpn_provider === "tailscale" ? "Tailscale 在线" : (pubUrl ? "公网穿透" : "未开启"));
+        $("inspDevs").textContent = `${activeDevs.length} 台${d.active_viewers ? ` · 看屏 ${d.active_viewers}` : ""}`;
+      }
 
       const wWarn = $("workdirWarn");
       const hideWarn = localStorage.getItem("pilot_hide_workdir_warn") === "1";
@@ -1806,6 +2326,15 @@
       $("islAnchorPill").textContent = `锚点：${isl.anchor_mode || "standalone_top"}`;
       $("islMockTitle").textContent = isl.enabled ? (isl.title || "掌舵灵动岛已开启") : "桌面灵动岛当前未开启";
       $("islMockSub").textContent = isl.lume_detected ? "已识别你的 Lume，将在正下方丝滑跟随" : "不依赖 Lume，独立悬浮于屏幕顶部正中";
+
+      // Sync Right Bento Cockpit Inspector — Dynamic Island Card
+      const inspIslAnchor = $("inspIslAnchor");
+      if (inspIslAnchor) {
+        inspIslAnchor.textContent = !isl.enabled ? "已关闭" : (isl.lume_detected ? "Lume 跟随" : "顶部居中");
+        inspIslAnchor.className = `pill ${isl.enabled ? "accent" : ""}`;
+        $("inspIslTitle").textContent = isl.enabled ? (isl.title || "掌舵 · 灵动岛就绪") : "桌面灵动岛未开启";
+        $("inspIslDot").classList.toggle("off", !isl.enabled);
+      }
 
       // Devices list
       const dl = $("deviceList");
@@ -2097,18 +2626,21 @@
     });
 
     // =========================================================================
-    // Multi-AI Collaborative Workbench + AI Quick Dock + 3-Column Task Kanban
+    // Multi-AI Collaborative Workbench (Scheme B Bento Glass) + 3-Column Kanban
     // =========================================================================
     let wbMode = "single"; // "single" | "compare"
     let wbTools = [];
+    let wbWakeApps = [];
     let wbTasks = [];
     let wbGit = { is_git: false };
     let wbSelectedAgent = "";
     let wbCompareAgents = [];
     let wbReplyTarget = null; // { local_id, agent }
+    let wbAvailCount = 0;
     let activeDiffTaskId = null;
     let activeHandoffSourceId = null;
     let wbRefreshTimer = null;
+    let quickSplitTarget = { id: "doubao", label: "豆包" };
 
     function brandOf(id) {
       return AGENT_BRANDS[String(id || "").toLowerCase()] || { color: "#225CC4", glyph: "✦" };
@@ -2119,6 +2651,27 @@
       if (t) return t.short_name || t.name || id;
       const fallback = { codex: "Codex", antigravity: "Antigravity", ollama: "Ollama", gemini: "Gemini", dsh: "DeepSeek", doubao: "豆包", workbuddy: "WorkBuddy", freefall: "Freefall" };
       return fallback[String(id || "").toLowerCase()] || id;
+    }
+
+    function formatRelativeTime(iso) {
+      if (!iso) return "";
+      const dt = new Date(iso);
+      if (Number.isNaN(dt.getTime())) return String(iso);
+      const now = new Date();
+      const diffSec = Math.floor((now.getTime() - dt.getTime()) / 1000);
+      const hh = String(dt.getHours()).padStart(2, "0");
+      const mm = String(dt.getMinutes()).padStart(2, "0");
+      if (diffSec >= 0 && diffSec < 60) return "刚刚";
+      if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+      const isSameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
+      if (isSameDay) return `今天 ${hh}:${mm}`;
+      const yest = new Date(now);
+      yest.setDate(now.getDate() - 1);
+      const isYest = dt.getFullYear() === yest.getFullYear() && dt.getMonth() === yest.getMonth() && dt.getDate() === yest.getDate();
+      if (isYest) return `昨天 ${hh}:${mm}`;
+      const mo = String(dt.getMonth() + 1).padStart(2, "0");
+      const da = String(dt.getDate()).padStart(2, "0");
+      return `${mo}-${da} ${hh}:${mm}`;
     }
 
     function formatReplyHtml(raw) {
@@ -2135,45 +2688,37 @@
       return html;
     }
 
-    function statusBadge(t) {
+    function statusMeta(t) {
       const st = String(t.state || "");
       const out = String(t.outcome || "");
-      if (st === "active") return ['<span class="pill accent">生成中…</span>', true];
-      if (st === "queued") return ['<span class="pill warn">排队中</span>', true];
-      if (st === "failed") return ['<span class="pill danger">执行失败</span>', false];
-      if (st === "stopped") return ['<span class="pill danger">已急停</span>', false];
-      if (st === "stale_unknown") return ['<span class="pill warn">待核查</span>', false];
-      if (out === "relayed" || out === "launch_requested") return ['<span class="pill accent">已投递到桌面窗</span>', false];
-      if (out === "previewed") return ['<span class="pill warn">演练预览</span>', false];
-      return ['<span class="pill ok">已完成</span>', false];
+      if (st === "active") return ["生成中…", "accent", true];
+      if (st === "queued") return ["排队中", "warn", true];
+      if (st === "failed") return ["执行失败", "danger", false];
+      if (st === "stopped") return ["已急停", "danger", false];
+      if (st === "stale_unknown") return ["待核查", "warn", false];
+      if (out === "relayed" || out === "launch_requested") return ["已投递窗口", "accent", false];
+      if (out === "previewed") return ["演练预览", "warn", false];
+      return ["已完成", "ok", false];
     }
 
-    const SPLIT_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="8" y1="2.5" x2="8" y2="13.5"/></svg>';
-    const DOCK_LABELS = { doubao: "豆包", gemini: "Gemini", dsh: "DeepSeek", workbuddy: "办公搭子", antigravity: "反重力", chatgpt: "ChatGPT" };
+    function statusBadge(t) {
+      const [label, cls, busy] = statusMeta(t);
+      return [`<span class="pill ${cls}">${label}</span>`, busy];
+    }
+
+    const SPLIT_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><line x1="8" y1="2.5" x2="8" y2="13.5"/></svg>';
+    const DOCK_LABELS = { doubao: "豆包", gemini: "Gemini", dsh: "DeepSeek", workbuddy: "WorkBuddy", antigravity: "Antigravity", chatgpt: "ChatGPT" };
 
     function renderDock(wakeApps) {
-      const grid = $("dockGrid");
-      if (!grid) return;
+      wbWakeApps = Array.isArray(wakeApps) ? wakeApps : [];
       const order = ["doubao", "gemini", "dsh", "workbuddy", "antigravity", "chatgpt"];
-      const byId = Object.fromEntries((wakeApps || []).map((w) => [w.app_id, w]));
-      const items = order.map((id) => byId[id]).filter((w) => w && (w.installed || w.running));
-      if (!items.length) {
-        grid.innerHTML = `<div style="grid-column:1/-1;font-size:11px;color:var(--muted);padding:2px 4px;">未检测到可分屏桌面 AI</div>`;
-        return;
+      const byId = Object.fromEntries(wbWakeApps.map((w) => [w.app_id, w]));
+      const firstAvail = order.map((id) => byId[id]).find((w) => w && (w.installed || w.running));
+      if (firstAvail) {
+        quickSplitTarget = { id: firstAvail.app_id, label: DOCK_LABELS[firstAvail.app_id] || firstAvail.short_label || firstAvail.name };
+        const qbtn = $("inspQuickSplitBtn");
+        if (qbtn) qbtn.innerHTML = `<span>◫ 左右分屏打开${esc(quickSplitTarget.label)}</span><span style="color:var(--muted);">→</span>`;
       }
-      grid.innerHTML = items.map((w) => {
-        const b = brandOf(w.app_id);
-        const label = DOCK_LABELS[w.app_id] || w.short_label || w.name;
-        return `
-          <div class="dock-item" title="${esc(w.name)}：点击切过去，点右侧分屏图标可左右并排">
-            <button class="dock-main" onclick="dockApp('${esc(w.app_id)}', 'focus')">
-              <span class="dock-dot" style="background:${b.color};">${b.glyph}</span>
-              <span>${esc(label)}</span>
-            </button>
-            <button class="dock-split" title="一键左右分屏（左掌舵 / 右 ${esc(label)}）" onclick="dockApp('${esc(w.app_id)}', 'split')">${SPLIT_SVG}</button>
-          </div>
-        `;
-      }).join("");
     }
 
     window.dockApp = async (appId, action) => {
@@ -2190,6 +2735,7 @@
       }
     };
     $("dockRestoreBtn").addEventListener("click", () => window.dockApp("", "restore"));
+    $("inspQuickSplitBtn").addEventListener("click", () => window.dockApp(quickSplitTarget.id, "split"));
 
     function syncWorkbenchControls() {
       const modelSel = $("wbModelSelect");
@@ -2198,26 +2744,44 @@
       const wtLabel = $("wbWorktreeLabel");
       const hint = $("wbModeHint");
       const sendBtn = $("wbSendBtn");
+      const activeTitle = $("wbActiveTitle");
+      const activeBadge = $("wbActiveBadge");
+      const cmpToggleBtn = $("inspToggleCompareBtn");
+
+      if (cmpToggleBtn) {
+        cmpToggleBtn.innerHTML = wbMode === "compare"
+          ? `<span>↩ 返回单助手对话</span><span style="color:var(--muted);">→</span>`
+          : `<span>⚡ 切换同屏群发对比</span><span style="color:var(--muted);">→</span>`;
+      }
 
       if (wbMode === "compare") {
         modelSel.style.display = "none";
+        activeBadge.style.background = "var(--secondary)";
+        activeBadge.textContent = "⇄";
+        activeTitle.textContent = `同屏群发对比（已选 ${wbCompareAgents.length} 个 AI）`;
         const hasCodex = wbCompareAgents.includes("codex");
         wtWrap.style.display = hasCodex ? "inline-flex" : "none";
         wtChk.disabled = !wbGit.is_git;
         wtWrap.classList.toggle("disabled", !wbGit.is_git);
-        wtLabel.textContent = wbGit.is_git ? `Codex 隔离 Worktree (${wbGit.branch || "git"})` : "需先配置 Git 项目目录";
-        hint.textContent = `已选 ${wbCompareAgents.length} 个 AI 并行对比（建议勾选可回传结果的 Ollama / Codex / Antigravity）`;
+        wtLabel.textContent = wbGit.is_git ? `Codex 隔离 (${wbGit.branch || "git"})` : "需配置 Git 目录";
+        hint.textContent = `左侧勾选 2–4 个 AI 并行对照回复`;
         sendBtn.textContent = `并行群发 (${wbCompareAgents.length})`;
       } else {
         const tool = wbTools.find((t) => t.id === wbSelectedAgent);
-        sendBtn.textContent = wbReplyTarget ? `续聊 #${wbReplyTarget.local_id}` : "发送指令";
+        sendBtn.textContent = wbReplyTarget ? `续聊 #${wbReplyTarget.local_id}` : "发送 ↑";
         if (tool) {
+          const b = brandOf(tool.id);
+          activeBadge.style.background = b.color;
+          activeBadge.textContent = b.glyph;
           const isRelay = tool.transport === "window_relay";
+          activeTitle.textContent = `${tool.short_name || tool.name} · ${isRelay ? "窗口投递" : "直连回传"}`;
+          const cleanModel = (tool.model_label && !/未回传/.test(tool.model_label)) ? tool.model_label : "";
           hint.textContent = isRelay
-            ? `窗口投递模式：将核验前台窗口后投递给 ${tool.short_name}（结果在桌面窗口查看，可在左侧点分屏图标左右并排）`
-            : `${tool.short_name} · ${tool.model_label || tool.detail || "原生直连回传"}`;
+            ? `投递至 ${tool.short_name} 窗口，悬停左侧可一键分屏`
+            : cleanModel;
         } else {
-          hint.textContent = "请选择上方任意可用 AI 助手";
+          activeTitle.textContent = "多 AI 协同工作台";
+          hint.textContent = "请在左侧选择可用 AI 助手";
         }
         // Populate model selector for Ollama (exact installed models)
         if (tool && tool.id === "ollama" && Array.isArray(tool.available_models) && tool.available_models.length) {
@@ -2236,24 +2800,31 @@
           wtWrap.classList.toggle("disabled", !wbGit.is_git);
           if (!wbGit.is_git) wtChk.checked = false;
           wtLabel.textContent = wbGit.is_git
-            ? `独立 Git Worktree 隔离 (${wbGit.branch || "git"})`
-            : `Git 隔离不可用：${wbGit.reason || "非 Git 仓库"}`;
+            ? `Worktree (${wbGit.branch || "git"})`
+            : `非 Git 仓库`;
         } else {
           wtWrap.style.display = "none";
         }
       }
 
       if (wbReplyTarget && wbMode === "single") {
-        $("wbReplyChip").style.display = "inline-flex";
+        $("wbReplyBar").style.display = "flex";
         $("wbReplyText").textContent = `↳ 续聊 #${wbReplyTarget.local_id} (${shortNameOf(wbReplyTarget.agent)})`;
       } else {
-        $("wbReplyChip").style.display = "none";
+        $("wbReplyBar").style.display = "none";
       }
     }
 
     function renderWorkbenchAgents() {
       const box = $("wbAgentPills");
       const usable = wbTools.filter((t) => !t.custom);
+      wbAvailCount = usable.filter((t) => t.available).length;
+      const crewCnt = $("wbCrewCount");
+      if (crewCnt) crewCnt.textContent = `${wbAvailCount} 在线`;
+      if (lastLocalInfo && !lastLocalInfo.estop_locked) {
+        $("sbLiveText").textContent = `本机在线 · :${lastLocalInfo.port}${wbAvailCount > 0 ? ` · ${wbAvailCount} AI 就绪` : ""}`;
+      }
+
       if (!wbSelectedAgent || !usable.some((t) => t.id === wbSelectedAgent && t.available)) {
         const pref = usable.find((t) => t.available && t.capabilities?.can_read_reply) || usable.find((t) => t.available);
         if (pref) wbSelectedAgent = pref.id;
@@ -2263,25 +2834,79 @@
         wbCompareAgents = replyReady.length >= 2 ? replyReady.slice(0, 3) : usable.filter((t) => t.available && t.id !== "freefall").slice(0, 2).map((t) => t.id);
       }
 
-      box.innerHTML = usable.map((t) => {
+      const dockableMap = Object.fromEntries(wbWakeApps.filter((w) => w.installed || w.running).map((w) => [w.app_id, w]));
+      const renderedIds = new Set(usable.map((t) => t.id));
+
+      let html = usable.map((t) => {
         const b = brandOf(t.id);
         const sel = wbMode === "single" ? (wbSelectedAgent === t.id) : wbCompareAgents.includes(t.id);
-        const tag = t.available ? (t.capabilities?.can_read_reply ? "直连" : "窗口") : (t.status === "installed_needs_setup" ? "待配目录" : "未就绪");
+        const dotCls = t.available ? "on" : (t.status === "installed_needs_setup" ? "warn" : "off");
+        const subText = t.available
+          ? (t.id === "ollama" && t.model_name ? t.model_name : (t.capabilities?.can_read_reply ? "本地直连回传" : "桌面窗口投递"))
+          : (t.status === "installed_needs_setup" ? "待配工作目录" : "未就绪");
+        const canSplit = !!dockableMap[t.id];
         return `
-          <button type="button" class="wb-pill ${sel ? "selected" : ""} ${t.available ? "" : "unavailable"}" data-aid="${esc(t.id)}" title="${esc(t.detail || t.role_desc || "")}">
-            <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
-            <span>${esc(t.short_name || t.name)}</span>
-            <span class="wb-pill-tag">${esc(tag)}</span>
-          </button>
+          <div class="crew-row ${sel ? "selected" : ""} ${t.available ? "" : "unavailable"}" data-aid="${esc(t.id)}" title="${esc(t.detail || t.role_desc || "")}">
+            <div class="crew-left">
+              <span class="crew-badge" style="background:${b.color};">${b.glyph}</span>
+              <div class="crew-info">
+                <div class="crew-name-row">
+                  <span class="crew-name">${esc(t.short_name || t.name)}</span>
+                  <span class="crew-dot ${dotCls}"></span>
+                </div>
+                <div class="crew-sub">${esc(subText)}</div>
+              </div>
+            </div>
+            <div class="crew-right">
+              ${wbMode === "compare" && t.available ? `<span class="crew-check">✓</span>` : ""}
+              ${canSplit ? `<button type="button" class="crew-split" data-split-id="${esc(t.id)}" title="一键左右分屏（左掌舵 / 右 ${esc(t.short_name || t.name)}）">${SPLIT_SVG}</button>` : ""}
+            </div>
+          </div>
         `;
       }).join("");
 
-      box.querySelectorAll(".wb-pill").forEach((el) => {
+      // Include any extra installed desktop dock apps not already in wbTools (e.g. ChatGPT)
+      const extraDocks = wbWakeApps.filter((w) => (w.installed || w.running) && !renderedIds.has(w.app_id));
+      if (extraDocks.length) {
+        html += `<div class="crew-divider">窗口快捷停靠</div>` + extraDocks.map((w) => {
+          const b = brandOf(w.app_id);
+          const label = DOCK_LABELS[w.app_id] || w.short_label || w.name;
+          return `
+            <div class="crew-row" data-dock-focus="${esc(w.app_id)}" title="${esc(w.name)}：点击切到窗口，点右侧图标左右分屏">
+              <div class="crew-left">
+                <span class="crew-badge" style="background:${b.color};">${b.glyph}</span>
+                <div class="crew-info">
+                  <div class="crew-name-row"><span class="crew-name">${esc(label)}</span></div>
+                  <div class="crew-sub">桌面窗口切换</div>
+                </div>
+              </div>
+              <div class="crew-right">
+                <button type="button" class="crew-split" data-split-id="${esc(w.app_id)}" title="一键左右分屏">${SPLIT_SVG}</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      box.innerHTML = html;
+
+      box.querySelectorAll(".crew-split").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          window.dockApp(btn.dataset.splitId, "split");
+        });
+      });
+
+      box.querySelectorAll(".crew-row[data-dock-focus]").forEach((el) => {
+        el.addEventListener("click", () => window.dockApp(el.dataset.dockFocus, "focus"));
+      });
+
+      box.querySelectorAll(".crew-row[data-aid]").forEach((el) => {
         el.addEventListener("click", () => {
           const aid = el.dataset.aid;
           const tool = wbTools.find((x) => x.id === aid);
           if (!tool || !tool.available) {
-            toast(`${tool ? tool.short_name : aid} 当前不可用：${tool?.detail || "请先在 AI 工具中心配置"}`);
+            toast(`${tool ? tool.short_name : aid} 当前不可用：${tool?.detail || "请先在 AI 中心配置"}`);
             return;
           }
           if (wbMode === "single") {
@@ -2303,18 +2928,38 @@
       syncWorkbenchControls();
     }
 
+    function renderInspectorWorktrees() {
+      const listEl = $("inspWorktreeList");
+      const cntEl = $("inspWtCount");
+      if (!listEl || !cntEl) return;
+      const wts = wbTasks.filter((t) => t.worktree_path);
+      if (!wts.length) {
+        cntEl.style.display = "none";
+        listEl.innerHTML = "";
+        return;
+      }
+      cntEl.style.display = "inline-flex";
+      cntEl.textContent = `${wts.length} 待审分支`;
+      listEl.innerHTML = wts.slice(0, 3).map((t) => `
+        <button type="button" class="insp-wt-item" onclick="openDiffModal(${t.local_id})" title="查看任务 #${t.local_id} 的隔离分支 Diff 并合并">
+          <span>⎇ ${esc(t.worktree_branch || `task-${t.local_id}`)}</span>
+          <span>Diff</span>
+        </button>
+      `).join("");
+    }
+
     function renderWorkbenchFeed() {
       const feed = $("wbFeed");
+      renderInspectorWorktrees();
       if (!wbTasks.length) {
         feed.innerHTML = `
           <div class="wb-empty">
-            <div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
-            <div style="font-size:13px;line-height:1.65;">选一个助手直接对话（支持本机 Ollama 离线免费流式回复），或切到「同屏群发对比」一句提问同时发给多个 AI 分栏对比；收到回复后可一键「转交其他 AI 复查」。</div>
+            <div style="font-size:16px;font-weight:800;color:var(--text);margin-bottom:6px;">把桌面上的 AI 真正串起来</div>
+            <div style="font-size:12.5px;line-height:1.7;">在左侧点选任意助手直接对话，或切到「对比」一句提问同时发给多个 AI 分栏对照；鼠标悬停任意回复即可续聊或一键转交复查。</div>
           </div>`;
         return;
       }
 
-      // Group compare_group tasks into side-by-side cards while keeping chronological order (newest at bottom or top? Top = newest is clearest for command center!)
       const seenGroups = new Set();
       const blocks = [];
       for (const t of wbTasks.slice(0, 40)) {
@@ -2331,35 +2976,36 @@
 
       feed.innerHTML = blocks.map((blk) => {
         if (blk.kind === "compare") {
+          const relTime = formatRelativeTime(blk.created_ts);
           return `
             <div class="wb-compare-card">
-              <div class="wb-msg-head">
-                <div class="wb-msg-left">
-                  <span class="pill accent">同屏群发对比 · ${blk.peers.length} 个 AI</span>
-                  <span style="font-size:11.5px;color:var(--muted);">${esc(blk.created_ts || "")}</span>
-                </div>
+              <div class="msg-meta" style="justify-content:space-between;">
+                <span class="pill accent">同屏群发对比 · ${blk.peers.length} 个 AI</span>
+                <span title="${esc(blk.created_ts || "")}">${esc(relTime)}</span>
               </div>
-              <div class="wb-prompt selectable">${esc(blk.prompt)}</div>
+              <div class="msg-user-wrap">
+                <div class="msg-user-bubble selectable">${esc(blk.prompt)}</div>
+              </div>
               <div class="wb-compare-grid">
                 ${blk.peers.map((p) => {
                   const b = brandOf(p.agent);
-                  const [sb] = statusBadge(p);
+                  const [sLabel, sCls] = statusMeta(p);
                   return `
                     <div class="wb-compare-col">
-                      <div class="wb-msg-head" style="margin-bottom:4px;">
-                        <div class="wb-msg-left">
-                          <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
-                          <b>${esc(shortNameOf(p.agent))}</b>
-                          <span style="font-size:11px;color:var(--muted);">#${p.local_id}</span>
-                          ${sb}
+                      <div class="msg-meta" style="justify-content:space-between;">
+                        <div class="row" style="gap:7px;">
+                          <span class="dock-dot" style="background:${b.color};">${b.glyph}</span>
+                          <span class="msg-agent-name">${esc(shortNameOf(p.agent))}</span>
+                          <span>#${p.local_id}</span>
                         </div>
+                        <span class="msg-status-tag ${sCls}">${esc(sLabel)}</span>
                       </div>
-                      <div style="font-size:11px;color:var(--secondary);">${esc(p.provider || "")}</div>
+                      ${p.provider ? `<div style="font-size:11px;color:var(--muted);">${esc(p.provider)}</div>` : ""}
                       <div class="wb-reply selectable" style="flex:1;">${p.reply ? formatReplyHtml(p.reply) : `<span style="color:var(--muted);">等待回复…</span>`}</div>
-                      <div class="wb-actions" style="margin-top:6px;padding-top:7px;">
-                        <button class="btn btn-xs" onclick="copyTaskReply(${p.local_id})">采纳复制</button>
-                        <button class="btn btn-xs btn-accent" onclick="openHandoffModal(${p.local_id})">转交复查</button>
-                        ${p.worktree_path ? `<button class="btn btn-xs" onclick="openDiffModal(${p.local_id})">看 Diff</button>` : ""}
+                      <div class="wb-actions">
+                        ${p.reply ? `<button class="action-chip" onclick="copyTaskReply(${p.local_id})">采纳复制</button>` : ""}
+                        <button class="action-chip accent" onclick="openHandoffModal(${p.local_id})">转交复查</button>
+                        ${p.worktree_path ? `<button class="action-chip primary" onclick="openDiffModal(${p.local_id})">看 Diff</button>` : ""}
                       </div>
                     </div>
                   `;
@@ -2370,31 +3016,38 @@
 
         const t = blk.task;
         const b = brandOf(t.agent);
-        const [sb] = statusBadge(t);
+        const [sLabel, sCls] = statusMeta(t);
         const canResume = ["codex", "ollama", "freefall"].includes(String(t.agent || "").toLowerCase());
-        const originLabel = (t.actor === "local-pc") ? "电脑工作台" : "手机遥控";
+        const originLabel = (t.actor === "local-pc") ? "工作台" : "手机遥控";
+        const relTime = formatRelativeTime(t.created_ts);
+        const showStatusTag = !(sCls === "ok");
+        const metaParts = [`#${t.local_id}`, originLabel];
+        if (t.provider) metaParts.push(t.provider);
+        if (relTime) metaParts.push(relTime);
+        const hasDiff = !!t.worktree_path;
         return `
           <div class="wb-msg">
-            <div class="wb-msg-head">
-              <div class="wb-msg-left">
-                <span class="wb-pill-badge" style="background:${b.color};">${b.glyph}</span>
-                <b>${esc(shortNameOf(t.agent))}</b>
-                <span style="font-size:11.5px;color:var(--muted);">#${t.local_id}</span>
-                ${sb}
-                <span class="pill">${esc(originLabel)}</span>
-                ${t.provider ? `<span class="pill">${esc(t.provider)}</span>` : ""}
-                ${t.worktree_branch ? `<span class="pill warn">⎇ ${esc(t.worktree_branch)}</span>` : ""}
-                ${t.parent_local_id ? `<span class="pill">↳ 接力 #${t.parent_local_id}</span>` : ""}
-              </div>
-              <span style="font-size:11.5px;color:var(--muted);">${esc(t.created_ts || "")}</span>
+            <div class="msg-user-wrap">
+              <div class="msg-user-bubble selectable">${esc(t.text)}</div>
             </div>
-            <div class="wb-prompt selectable">${esc(t.text)}</div>
-            <div class="wb-reply selectable">${t.reply ? formatReplyHtml(t.reply) : `<span style="color:var(--muted);">${t.state === "active" ? "正在思考并流式输出中…" : "暂无文本回复"}</span>`}</div>
-            <div class="wb-actions">
-              ${canResume ? `<button class="btn btn-xs" onclick="startReplyTo(${t.local_id}, '${esc(t.agent)}')">追问续聊</button>` : ""}
-              <button class="btn btn-xs btn-accent" onclick="openHandoffModal(${t.local_id})">转交其他 AI 复查</button>
-              ${t.worktree_path ? `<button class="btn btn-xs btn-primary" onclick="openDiffModal(${t.local_id})">查看代码 Diff / 合并</button>` : ""}
-              ${t.reply ? `<button class="btn btn-xs" onclick="copyTaskReply(${t.local_id})">复制回复</button>` : ""}
+            <div class="msg-ai-row">
+              <div class="msg-ai-avatar" style="background:${b.color};">${b.glyph}</div>
+              <div class="msg-ai-body">
+                <div class="msg-meta" title="${esc(t.created_ts || "")}">
+                  <span class="msg-agent-name">${esc(shortNameOf(t.agent))}</span>
+                  ${showStatusTag ? `<span class="msg-status-tag ${sCls}">${esc(sLabel)}</span>` : ""}
+                  <span>${esc(metaParts.join(" · "))}</span>
+                  ${t.worktree_branch ? `<span class="msg-status-tag warn">⎇ ${esc(t.worktree_branch)}</span>` : ""}
+                  ${t.parent_local_id ? `<span>↳ 接力 #${t.parent_local_id}</span>` : ""}
+                </div>
+                <div class="wb-reply selectable">${t.reply ? formatReplyHtml(t.reply) : `<span style="color:var(--muted);">${t.state === "active" ? "正在思考并流式输出中…" : "暂无文本回复"}</span>`}</div>
+                <div class="wb-actions ${hasDiff ? "always-visible" : ""}">
+                  ${canResume ? `<button class="action-chip" onclick="startReplyTo(${t.local_id}, '${esc(t.agent)}')">追问续聊</button>` : ""}
+                  <button class="action-chip accent" onclick="openHandoffModal(${t.local_id})">转交复查</button>
+                  ${hasDiff ? `<button class="action-chip primary" onclick="openDiffModal(${t.local_id})">查看代码 Diff / 合并</button>` : ""}
+                  ${t.reply ? `<button class="action-chip" onclick="copyTaskReply(${t.local_id})">复制</button>` : ""}
+                </div>
+              </div>
             </div>
           </div>`;
       }).join("");
@@ -2689,7 +3342,7 @@
       const pill = $("wbSsePill");
       try {
         const es = new EventSource("/api/v1/workbench/events");
-        es.onopen = () => { pill.textContent = "实时同步中"; pill.className = "pill ok"; };
+        es.onopen = () => { pill.textContent = "SSE 同步"; pill.className = "pill ok"; };
         es.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data || "{}");

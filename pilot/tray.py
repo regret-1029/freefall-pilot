@@ -619,12 +619,12 @@ def main(argv: list[str] | None = None) -> int:
             title=window_title,
             url=desktop_url,
             js_api=DesktopJsApi(),
-            width=1120,
-            height=740,
-            min_size=(860, 580),
+            width=1200,
+            height=760,
+            min_size=(900, 600),
             resizable=True,
             hidden=start_hidden,
-            background_color="#F7F8FA",
+            background_color="#F4F7FB",
             text_select=True,
         )
         window_ref["win"] = win
